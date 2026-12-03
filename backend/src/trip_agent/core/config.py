@@ -7,6 +7,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
 
+_PLACEHOLDER_KEYS = {"", "your_deepseek_api_key_here", "your_api_key_here"}
+
+
+def _has_real_key(val: str) -> bool:
+    return val.strip() not in _PLACEHOLDER_KEYS
+
 
 class Settings(BaseSettings):
     """全局应用配置，支持 .env 与环境变量覆盖。"""
@@ -26,6 +32,10 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="deepseek-chat", description="默认对话/规划模型名")
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_mode: Literal["auto", "live", "mock"] = Field(
+        default="auto",
+        description="auto=有有效Key走真实LLM否则Mock; live=强制真实LLM; mock=强制离线Mock",
+    )
 
     # 高德地图 MCP 配置
     amap_api_key: str = Field(default="", description="高德开放平台 Web 服务 Key")
@@ -44,8 +54,25 @@ class Settings(BaseSettings):
         description="高德 MCP 并发调用上限，用于避免触发 QPS 限流",
     )
 
-    # 缓存配置
+    # 多日气象配置
+    weather_mode: Literal["auto", "open_meteo", "amap", "mock"] = Field(
+        default="auto",
+        description="auto/open_meteo=默认免费Open-Meteo 16天预报; amap=高德天气; mock=离线Mock",
+    )
+
+    # 联网搜索配置
+    search_mode: Literal["auto", "bocha", "tavily", "duckduckgo", "mock"] = Field(
+        default="auto",
+        description="auto=按 bocha->tavily->duckduckgo 顺序选择，异常自动熔断降级至 mock",
+    )
+    bocha_api_key: str = Field(default="", description="博查 Web Search API Key（国内直连优先）")
+    tavily_api_key: str = Field(default="", description="Tavily Search API Key")
+    search_ddg_timeout_seconds: float = Field(default=3.0, gt=0.0, le=15.0)
+
+    # 存储与缓存配置
     cache_db_path: str = Field(default="./data/cache.db")
+    app_db_path: str = Field(default="./data/app.db")
+    checkpoint_db_path: str = Field(default="./data/checkpoints.db")
     cache_ttl_seconds: int = Field(default=86400, ge=0)
 
     # 服务配置
@@ -54,12 +81,40 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
 
     @property
+    def effective_llm_mode(self) -> Literal["live", "mock"]:
+        if self.llm_mode == "mock":
+            return "mock"
+        if self.llm_mode == "live":
+            return "live"
+        return "live" if _has_real_key(self.llm_api_key) else "mock"
+
+    @property
     def effective_amap_mode(self) -> Literal["mcp", "mock"]:
         if self.amap_mode == "mock":
             return "mock"
         if self.amap_mode == "mcp":
             return "mcp"
-        return "mcp" if self.amap_api_key.strip() else "mock"
+        return "mcp" if _has_real_key(self.amap_api_key) else "mock"
+
+    @property
+    def effective_weather_mode(self) -> Literal["open_meteo", "amap", "mock"]:
+        if self.weather_mode == "mock":
+            return "mock"
+        if self.weather_mode == "amap":
+            return "amap"
+        return "open_meteo"
+
+    @property
+    def effective_search_mode(self) -> Literal["bocha", "tavily", "duckduckgo", "mock"]:
+        if self.search_mode == "mock":
+            return "mock"
+        if self.search_mode in ("bocha", "tavily", "duckduckgo"):
+            return self.search_mode
+        if _has_real_key(self.bocha_api_key):
+            return "bocha"
+        if _has_real_key(self.tavily_api_key):
+            return "tavily"
+        return "duckduckgo"
 
     @property
     def amap_mcp_endpoint(self) -> str:
@@ -68,12 +123,23 @@ class Settings(BaseSettings):
             return base
         return f"{base}?key={self.amap_api_key.strip()}"
 
-    @property
-    def resolved_cache_db_path(self) -> Path:
-        p = Path(self.cache_db_path)
+    def _resolve_path(self, raw_path: str) -> Path:
+        p = Path(raw_path)
         if not p.is_absolute():
             p = BACKEND_ROOT / p
         return p
+
+    @property
+    def resolved_cache_db_path(self) -> Path:
+        return self._resolve_path(self.cache_db_path)
+
+    @property
+    def resolved_app_db_path(self) -> Path:
+        return self._resolve_path(self.app_db_path)
+
+    @property
+    def resolved_checkpoint_db_path(self) -> Path:
+        return self._resolve_path(self.checkpoint_db_path)
 
 
 @lru_cache(maxsize=1)
