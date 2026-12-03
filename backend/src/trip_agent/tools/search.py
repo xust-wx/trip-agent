@@ -241,13 +241,14 @@ class MockSearchProvider(SearchProvider):
 
     async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
         q = query.strip()
-        matched = [
+        city_hits = [item for item in _MOCK_GUIDES if item["city"] in q]
+        token_hits = [
             item
             for item in _MOCK_GUIDES
-            if item["city"] in q or any(tok in item["title"] + item["snippet"] for tok in q.split())
+            if item not in city_hits
+            and any(tok in item["title"] + item["snippet"] for tok in q.split())
         ]
-        if not matched:
-            matched = _MOCK_GUIDES[:max_results]
+        matched = (city_hits + token_hits) or _MOCK_GUIDES[:max_results]
         return [
             SearchResult(
                 title=item["title"],

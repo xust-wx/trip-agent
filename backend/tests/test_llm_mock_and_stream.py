@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import BaseModel
+
+from trip_agent.core import Settings
+from trip_agent.llm import LLMUsage, MockLLMClient, create_llm_client
+from trip_agent.schemas import EditPatch, POICandidate, TripIntent
+
+
+class SimpleReply(BaseModel):
+    city: str
+    greeting: str
+
+
+class CandidateListWrapper(BaseModel):
+    candidates: list[POICandidate]
+
+
+@pytest.mark.asyncio
+async def test_create_llm_client_returns_mock_and_records_usage() -> None:
+    usages: list[LLMUsage] = []
+    client = create_llm_client(
+        settings=Settings(llm_mode="mock"),
+        on_usage=usages.append,
+    )
+    assert isinstance(client, MockLLMClient)
+
+    intent = await client.complete_structured(
+        system_prompt="意图解析",
+        user_prompt="下周想从上海去杭州玩3天，预算3000，不吃辣",
+        response_model=TripIntent,
+    )
+    assert intent.destination == "杭州"
+    assert intent.origin_city == "上海"
+    assert intent.days == 3
+    assert "不吃辣" in intent.dietary_restrictions
+    assert len(usages) == 1
+    assert usages[0].total_tokens > 0
+
+
+@pytest.mark.asyncio
+async def test_mock_llm_stream_text_edit_patch_and_nested_candidates() -> None:
+    client = create_llm_client(settings=Settings(llm_mode="mock"))
+    chunks = [
+        chunk
+        async for chunk in client.stream_text(
+            system_prompt="攻略合成",
+            user_prompt="请生成杭州3日行程总结",
+        )
+    ]
+    assert len(chunks) >= 2
+    assert "杭州" in "".join(chunks)
+
+    patch = await client.complete_structured(
+        system_prompt="局部修改",
+        user_prompt="第2天下午太累了改成室内，顺便把第2天晚饭换成火锅",
+        response_model=EditPatch,
+    )
+    assert 2 in patch.target_days
+    assert 2 in patch.indoor_only_days
+
+    wrapped = await client.complete_structured(
+        system_prompt="景点召回",
+        user_prompt="推荐杭州核心景点",
+        response_model=CandidateListWrapper,
+    )
+    assert len(wrapped.candidates) >= 3
+
+    generic = await client.complete_structured(
+        system_prompt="测试",
+        user_prompt="返回北京问候语",
+        response_model=SimpleReply,
+    )
+    assert generic.city != ""
