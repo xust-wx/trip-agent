@@ -79,3 +79,10 @@ def test_edit_patch_and_user_preferences_defaults() -> None:
     assert patch.target_days == [2]
     prefs = UserPreferences(user_id="u-1", origin_city="北京", dietary_restrictions=["不吃辣"])
     assert prefs.origin_city == "北京"
+
+
+def test_trip_request_rejects_invalid_iso_start_date() -> None:
+    with pytest.raises(ValidationError):
+        TripRequest(destination="杭州", days=3, start_date="abcdefgh")
+    with pytest.raises(ValidationError):
+        TripRequest(destination="杭州", days=3, start_date="2026-02-30")

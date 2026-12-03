@@ -10,7 +10,7 @@ from typing import TypeVar
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
-from trip_agent.core.config import Settings, get_settings
+from trip_agent.core.config import Settings, _has_real_key, get_settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -53,8 +53,7 @@ class LLMClient:
 
     @property
     def is_configured(self) -> bool:
-        key = self.settings.llm_api_key.strip()
-        return bool(key) and key != "your_deepseek_api_key_here"
+        return self.settings.llm_mode != "mock" and _has_real_key(self.settings.llm_api_key)
 
     def _get_client(self) -> AsyncOpenAI:
         if not self.is_configured:

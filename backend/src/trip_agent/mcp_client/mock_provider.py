@@ -12,7 +12,11 @@ _CATEGORY_SYNONYMS: dict[str, tuple[str, ...]] = {
     "住宿": ("住宿", "宾馆酒店", "酒店"),
     "餐厅": ("餐饮服务", "中餐厅", "小吃", "火锅"),
     "美食": ("餐饮服务", "中餐厅", "小吃", "火锅"),
-    "景点": ("风景名胜", "博物馆", "美术馆", "公园", "历史街区", "古迹"),
+    "景点": ("风景名胜", "博物馆", "美术馆", "公园", "历史街区", "古迹", "植物园", "海滩", "海岛"),
+    "交通枢纽": ("交通设施", "火车站", "飞机场"),
+    "火车站": ("火车站", "交通设施"),
+    "高铁站": ("火车站", "交通设施"),
+    "机场": ("飞机场", "交通设施"),
 }
 
 
@@ -77,10 +81,7 @@ class MockMapProvider(MapProvider):
         if kw in type_l:
             return 60
         for trigger, synonyms in _CATEGORY_SYNONYMS.items():
-            is_cat_query = trigger == kw or (
-                trigger in kw and len(kw.replace(city_l, "").strip()) <= len(trigger) + 2
-            )
-            if is_cat_query and any(syn in type_l for syn in synonyms):
+            if trigger in kw and any(syn in type_l for syn in synonyms):
                 return 55
         # 剔除城市名与通用停用字后再计算核心实体字重叠，防止幻觉词因同带城市名误命中
         stop_chars = set(city_l) | set("市省区县店馆园景酒公")

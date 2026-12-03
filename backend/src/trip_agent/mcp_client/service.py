@@ -80,11 +80,16 @@ def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICatego
     return fallback
 
 
+def _as_dict(val: Any) -> dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
 def _extract_verified_cost(merged: dict[str, Any]) -> float | None:
+    biz_ext = _as_dict(merged.get("biz_ext"))
     raw_cost = (
         merged.get("cost")
         if merged.get("cost") not in (None, "", [])
-        else merged.get("biz_ext", {}).get("cost")
+        else biz_ext.get("cost")
     )
     if raw_cost in (None, "", []):
         return None
@@ -127,6 +132,8 @@ class MapService:
     def check_city_support(self, city: str) -> tuple[bool, str]:
         """检查目的地是否在国内支持范围及当前地图源覆盖范围内。"""
         clean = city.strip().removesuffix("市").removesuffix("特别行政区")
+        if not clean:
+            return False, "请提供有效的国内目的地城市名称。"
         if any(fk in clean for fk in _FOREIGN_KEYWORDS):
             return (
                 False,
@@ -237,7 +244,12 @@ class MapService:
     ) -> GroundedPOI | None:
         poi_id = str(raw_item.get("poi_id") or "")
         detail = await self.get_poi_detail(poi_id) if poi_id else None
-        merged = {**raw_item, **(detail or {})}
+        nested_raw = _as_dict(raw_item.get("raw"))
+        merged: dict[str, Any] = {**nested_raw, **raw_item, **_as_dict(detail)}
+        biz_ext = {**_as_dict(nested_raw.get("biz_ext")), **_as_dict(merged.get("biz_ext"))}
+        business = {**_as_dict(nested_raw.get("business")), **_as_dict(merged.get("business"))}
+        merged["biz_ext"] = biz_ext
+        merged["business"] = business
 
         loc_str = str(merged.get("location") or raw_item.get("location") or "")
         if "," not in loc_str:
@@ -249,8 +261,8 @@ class MapService:
         open_raw = (
             merged.get("open_time")
             or merged.get("opentime2")
-            or merged.get("business", {}).get("opentime_today")
-            or merged.get("biz_ext", {}).get("open_time")
+            or business.get("opentime_today")
+            or biz_ext.get("open_time")
         )
         open_window = parse_open_window(str(open_raw) if open_raw else None, category=category)
 
@@ -258,7 +270,7 @@ class MapService:
         if not isinstance(closed_weekdays, list):
             closed_weekdays = [0] if category == "museum" else []
 
-        rating_val = merged.get("rating") or merged.get("biz_ext", {}).get("rating")
+        rating_val = merged.get("rating") or biz_ext.get("rating")
         try:
             rating = float(rating_val) if rating_val not in (None, "", []) else None
         except (TypeError, ValueError):

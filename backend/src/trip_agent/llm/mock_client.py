@@ -15,11 +15,19 @@ from trip_agent.schemas import EditPatch, POICandidate, TripIntent, UserPreferen
 T = TypeVar("T", bound=BaseModel)
 
 _CITIES = ("北京", "杭州", "成都", "西安", "厦门", "上海", "大理", "东京", "曼谷")
+_VAGUE_DEST_WORDS = (
+    "哪里", "哪儿", "什么", "海边", "暖和", "南方", "北方",
+    "周边", "推荐", "地方", "城市", "国内", "古镇", "山里",
+)
 _ORIGIN_RE = re.compile(r"从([\u4e00-\u9fa5]{2,5}?)(?:出发|去|到|飞)")
 _DEST_RE = re.compile(r"(?:去|到|前往)([\u4e00-\u9fa5]{2,5}?)(?:玩|游|旅|待|\d|$|[，,。 ])")
 _DAYS_RE = re.compile(r"(\d+)\s*天")
 _BUDGET_RE = re.compile(r"预算\s*(\d+(?:\.\d+)?)")
 _DAY_IDX_RE = re.compile(r"第\s*(\d+)\s*天")
+_EXPLICIT_DATE_EXPR_RE = re.compile(
+    r"\d{4}-\d{1,2}-\d{1,2}(?:\s*(?:到|至|-|~)\s*\d{4}-\d{1,2}-\d{1,2})?"
+    r"|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]?(?:\s*(?:到|至|-|~)\s*(?:\d{4}年)?(?:\d{1,2}月)?\d{1,2}[日号]?)?"
+)
 
 
 def _detect_city(text: str, default: str = "杭州") -> str:
@@ -46,7 +54,13 @@ def _build_default_value(annotation: Any, prompt: str) -> Any:
         if elem_type is POICandidate:
             city = _detect_city(prompt, default="杭州")
             raw_list = MOCK_POIS.get(city, MOCK_POIS["杭州"])
-            scenics = [p for p in raw_list if "住宿" not in p["type"] and "餐饮" not in p["type"]]
+            scenics = [
+                p
+                for p in raw_list
+                if "住宿" not in p["type"]
+                and "餐饮" not in p["type"]
+                and "交通" not in p["type"]
+            ]
             return [
                 POICandidate(
                     name=item["name"],
@@ -192,6 +206,8 @@ class MockLLMClient:
         origin = self._extract_origin(text)
         dest_match = _DEST_RE.search(text)
         dest: str | None = dest_match.group(1) if dest_match else None
+        if dest and any(vw in dest for vw in _VAGUE_DEST_WORDS):
+            dest = None
         if dest is None and "推荐" not in text:
             for c in _CITIES:
                 if c in text and c != origin:
@@ -199,17 +215,24 @@ class MockLLMClient:
                     break
 
         days_match = _DAYS_RE.search(text)
-        days = int(days_match.group(1)) if days_match else 3
+        days = max(1, min(14, int(days_match.group(1)))) if days_match else 3
         budget_match = _BUDGET_RE.search(text)
-        budget = float(budget_match.group(1)) if budget_match else None
+        raw_budget = float(budget_match.group(1)) if budget_match else None
+        budget = raw_budget if (raw_budget is not None and raw_budget > 0) else None
         budget_scope: Literal["total", "per_person"] = (
             "per_person" if "人均" in text else "total"
         )
-        raw_date: str | None = None
-        for expr in ("下周末", "这周末", "本周末", "下周", "明天", "后天", "元旦"):
-            if expr in text:
-                raw_date = expr
-                break
+        explicit_m = _EXPLICIT_DATE_EXPR_RE.search(text)
+        raw_date: str | None = explicit_m.group(0) if explicit_m else None
+        if raw_date is None:
+            for expr in (
+                "下周末", "这周末", "本周末", "周末",
+                "下周", "本周", "这周",
+                "今天", "明天", "后天", "元旦", "近期", "最近",
+            ):
+                if expr in text:
+                    raw_date = expr
+                    break
 
         return TripIntent(
             destination=dest,

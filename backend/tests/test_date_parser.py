@@ -48,3 +48,26 @@ def test_new_year_day_rolls_to_next_year_in_december() -> None:
     assert res.window_start == dt.date(2027, 1, 1)
     assert res.window_end == dt.date(2027, 1, 3)
     assert res.is_unique_window is True
+
+
+def test_cn_date_ranges_invalid_calendar_and_jan2_new_year() -> None:
+    today = dt.date(2026, 12, 3)
+    r_full = parse_date_expression("12月6日到12月12日", days=3, today=today)
+    assert r_full.window_start == dt.date(2026, 12, 6)
+    assert r_full.window_end == dt.date(2026, 12, 12)
+    assert r_full.is_unique_window is False
+
+    r_short = parse_date_expression("12月6日至10日", days=3, today=today)
+    assert r_short.window_start == dt.date(2026, 12, 6)
+    assert r_short.window_end == dt.date(2026, 12, 10)
+    assert r_short.is_unique_window is False
+
+    # 非法历法日期（2026年无2月29日、2026-02-30）不得抛异常崩溃
+    r_bad1 = parse_date_expression("2026-02-30", days=3, today=today)
+    assert r_bad1.is_unique_window is False
+    r_bad2 = parse_date_expression("2月29日", days=2, today=dt.date(2024, 5, 1))
+    assert r_bad2.window_end >= r_bad2.window_start
+
+    # 1月2日再问“元旦”，不应返回过去的前一天（1月1日），而应滚入次年
+    r_ny_after = parse_date_expression("元旦", days=3, today=dt.date(2027, 1, 2))
+    assert r_ny_after.window_start == dt.date(2028, 1, 1)

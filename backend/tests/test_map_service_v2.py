@@ -62,3 +62,37 @@ async def test_search_around_returns_nearby_or_empty_safely(tmp_path: Path) -> N
         GeoPoint(lng=125.0, lat=20.0), keywords="酒店", radius_m=1000
     )
     assert empty == []
+
+
+@pytest.mark.asyncio
+async def test_amap_null_pois_list_biz_ext_and_compound_hotel_keywords(tmp_path: Path) -> None:
+    service = MapService(
+        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m4.db"))
+    )
+    ok_empty, _ = service.check_city_support("   ")
+    assert ok_empty is False
+
+    hotels_compound = await service.search_category_pois(
+        "北京", category="hotel", keywords="高分舒适", limit=3
+    )
+    assert len(hotels_compound) >= 2
+
+    hubs_xm = await service.search_poi("交通枢纽", "厦门")
+    assert len(hubs_xm) >= 1
+
+    # 验证高德真实返回中 business=None, biz_ext=[], raw.biz_ext.cost 嵌套结构不会抛 AttributeError
+    weird_raw = {
+        "poi_id": "",
+        "name": "测试景点",
+        "city": "北京",
+        "location": "116.397026,39.918058",
+        "type": "风景名胜;公园",
+        "business": None,
+        "biz_ext": [],
+        "raw": {"biz_ext": {"cost": "88.0", "rating": "4.7", "open_time": "08:00-17:30"}},
+    }
+    grounded = await service._raw_to_grounded(weird_raw, city="北京")
+    assert grounded is not None
+    assert grounded.estimated_cost_cny == 88.0
+    assert grounded.price_source == "amap_verified"
+    assert grounded.rating == 4.7

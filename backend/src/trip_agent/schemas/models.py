@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import datetime as dt
 import math
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def hhmm_to_minutes(hhmm: str) -> int:
@@ -137,6 +138,13 @@ class TripRequest(BaseModel):
     hotel_name: str | None = Field(default=None, description="已订酒店名称或锚点位置")
     return_departure_minute: int | None = Field(default=None, ge=360, le=1440)
     return_hub: str | None = Field(default=None)
+
+    @field_validator("start_date")
+    @classmethod
+    def validate_iso_start_date(cls, v: str) -> str:
+        clean = v.strip()
+        dt.date.fromisoformat(clean)
+        return clean
 
     @classmethod
     def from_intent(

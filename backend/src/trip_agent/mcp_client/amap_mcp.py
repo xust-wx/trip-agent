@@ -90,7 +90,7 @@ class AMapMCPProvider(MapProvider):
             "maps_text_search",
             {"keywords": keywords, "city": city, "citylimit": True},
         )
-        pois = data.get("pois", []) if isinstance(data, dict) else []
+        pois = (data.get("pois") or []) if isinstance(data, dict) else []
         normalized: list[dict[str, Any]] = []
         for item in pois:
             loc = item.get("location")
@@ -120,7 +120,7 @@ class AMapMCPProvider(MapProvider):
                 "radius": str(max(100, min(50000, int(radius_m)))),
             },
         )
-        pois = data.get("pois", []) if isinstance(data, dict) else []
+        pois = (data.get("pois") or []) if isinstance(data, dict) else []
         normalized: list[dict[str, Any]] = []
         for item in pois:
             loc = item.get("location")

@@ -15,7 +15,7 @@ from trip_agent.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-_TAG_ESCAPE_RE = re.compile(r"</?\s*external_search_data\s*>", re.IGNORECASE)
+_TAG_ESCAPE_RE = re.compile(r"</?\s*external_search_data\b[^>]*>", re.IGNORECASE)
 
 HttpPostFn = Callable[
     [str, dict[str, str], dict[str, Any], float], Awaitable[dict[str, Any]]
@@ -86,6 +86,8 @@ class BochaSearchProvider(SearchProvider):
         self._http_post = http_post or _default_http_post
 
     async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
+        if not self.api_key:
+            raise ValueError("BOCHA_API_KEY is required for BochaSearchProvider")
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -96,7 +98,9 @@ class BochaSearchProvider(SearchProvider):
             "summary": True,
         }
         payload = await self._http_post(self.ENDPOINT, headers, body, self.timeout_seconds)
-        items = payload.get("data", {}).get("webPages", {}).get("value") or []
+        data_obj = payload.get("data") if isinstance(payload, dict) else None
+        web_pages = data_obj.get("webPages") if isinstance(data_obj, dict) else None
+        items = (web_pages.get("value") if isinstance(web_pages, dict) else None) or []
         results: list[SearchResult] = []
         for raw in items[:max_results]:
             url = str(raw.get("url") or "").strip()
@@ -123,6 +127,8 @@ class TavilySearchProvider(SearchProvider):
         self.timeout_seconds = timeout_seconds
 
     async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
+        if not self.api_key:
+            raise ValueError("TAVILY_API_KEY is required for TavilySearchProvider")
         from tavily import AsyncTavilyClient
 
         client = AsyncTavilyClient(api_key=self.api_key)
@@ -159,8 +165,10 @@ class DuckDuckGoSearchProvider(SearchProvider):
     async def _run_ddgs(self, query: str, max_results: int) -> list[SearchResult]:
         from ddgs import DDGS
 
+        ddg_timeout = max(1, int(self.timeout_seconds))
+
         def _sync_call() -> list[dict[str, Any]]:
-            with DDGS() as ddgs:
+            with DDGS(timeout=ddg_timeout) as ddgs:
                 return list(ddgs.text(query, max_results=max_results))
 
         raw_items = await asyncio.to_thread(_sync_call)
@@ -317,16 +325,7 @@ class SearchService:
                 ttl=self.CACHE_TTL_SECONDS,
             )
             return hits
-        except (
-            httpx.HTTPError,
-            TimeoutError,
-            ValueError,
-            KeyError,
-            TypeError,
-            RuntimeError,
-            OSError,
-            ImportError,
-        ) as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Search provider %s failed for query '%s', circuit-breaking to mock: %s",
                 self.provider.provider_name,

@@ -132,3 +132,57 @@ async def test_open_meteo_passes_shanghai_tz_and_degrades_on_timeout(tmp_path: P
     days = await service.get_forecast("杭州", GeoPoint(lng=120.15, lat=30.28))
     assert captured_params.get("timezone") == "Asia/Shanghai"
     assert len(days) == 16  # 超时后自动降级至 Mock 兜底，不崩溃
+
+
+@pytest.mark.asyncio
+async def test_amap_weather_mode_empty_guard_and_partial_far_window_ranking(
+    tmp_path: Path,
+) -> None:
+    today = dt.date(2026, 12, 3)
+    # 构造 16 天有轻度降雨的真实预报（得分约 70），验证超出 16 天的 climate_only 不会反超排第一
+    rainy_forecast = [
+        WeatherDay(
+            date=(today + dt.timedelta(days=i)).isoformat(),
+            day_weather="中雨",
+            temp_max_c=15.0,
+            temp_min_c=8.0,
+            precipitation_prob=70,
+            precipitation_mm=12.0,
+            is_rainy=True,
+            confidence="high" if i < 7 else "medium",
+        )
+        for i in range(16)
+    ]
+    mixed = rank_date_windows(
+        rainy_forecast,
+        window_start=today + dt.timedelta(days=13),
+        window_end=today + dt.timedelta(days=18),
+        trip_days=3,
+        top_k=4,
+    )
+    # 完整有实时预报的窗口 (day 13..15) 应排在无实时数据的 climate_only 窗口之前，且部分命中天保留在 weather_days
+    assert mixed[0].confidence != "climate_only"
+    partial_opt = next(o for o in mixed if o.start_date == (today + dt.timedelta(days=14)).isoformat())
+    assert len(partial_opt.weather_days) == 2
+
+    # 验证空列表响应不会被缓存，且自动降级到兜底源
+    async def empty_get(url: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        return {"daily": {"time": []}}
+
+    svc_empty = WeatherService(
+        settings=Settings(weather_mode="open_meteo", cache_db_path=str(tmp_path / "w_emp.db")),
+        provider=OpenMeteoProvider(http_get=empty_get),
+        cache=SQLiteCache(tmp_path / "w_emp.db"),
+    )
+    fallback_days = await svc_empty.get_forecast("北京", GeoPoint(lng=116.39, lat=39.91))
+    assert len(fallback_days) >= 4
+    assert svc_empty.last_used_provider == "mock"
+
+    # 验证 weather_mode="amap" 走高德天气分支（而非直接变 mock）
+    svc_amap = WeatherService(
+        settings=Settings(weather_mode="amap", cache_db_path=str(tmp_path / "w_amap.db")),
+        cache=SQLiteCache(tmp_path / "w_amap.db"),
+    )
+    amap_days = await svc_amap.get_forecast("北京", GeoPoint(lng=116.39, lat=39.91))
+    assert len(amap_days) >= 3
+    assert svc_amap.provider.provider_name == "amap"

@@ -10,6 +10,7 @@ from trip_agent.tools.search import (
     format_search_results_for_prompt,
 )
 from trip_agent.tools.weather import (
+    AMapWeatherProvider,
     MockWeatherProvider,
     OpenMeteoProvider,
     WeatherProvider,
@@ -19,6 +20,7 @@ from trip_agent.tools.weather import (
 )
 
 __all__ = [
+    "AMapWeatherProvider",
     "BochaSearchProvider",
     "DuckDuckGoSearchProvider",
     "MockSearchProvider",
