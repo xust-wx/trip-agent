@@ -20,6 +20,20 @@ class MapProvider(ABC):
         """关键词搜索 POI，返回标准化字典列表。"""
 
     @abstractmethod
+    async def search_around(
+        self, location: GeoPoint, keywords: str, radius_m: int = 5000
+    ) -> list[dict[str, Any]]:
+        """按中心坐标与半径(m)周边搜索 POI。"""
+
+    @abstractmethod
+    async def geocode_city(self, city: str) -> GeoPoint | None:
+        """获取城市中心地理坐标（供多日气象查询与地图初始视野使用）。"""
+
+    def supported_cities(self) -> list[str] | None:
+        """返回支持的城市列表；返回 None 表示支持全国所有高德覆盖城市。"""
+        return None
+
+    @abstractmethod
     async def get_poi_detail(self, poi_id: str) -> dict[str, Any] | None:
         """按 POI ID 查询详情（含营业时间、评分等）。"""
 

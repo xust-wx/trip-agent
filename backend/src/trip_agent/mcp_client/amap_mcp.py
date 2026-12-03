@@ -109,6 +109,49 @@ class AMapMCPProvider(MapProvider):
             )
         return normalized
 
+    async def search_around(
+        self, location: GeoPoint, keywords: str, radius_m: int = 5000
+    ) -> list[dict[str, Any]]:
+        data = await self._call_tool(
+            "maps_around_search",
+            {
+                "location": location.to_amap_str(),
+                "keywords": keywords,
+                "radius": str(max(100, min(50000, int(radius_m)))),
+            },
+        )
+        pois = data.get("pois", []) if isinstance(data, dict) else []
+        normalized: list[dict[str, Any]] = []
+        for item in pois:
+            loc = item.get("location")
+            if not loc or "," not in str(loc):
+                continue
+            normalized.append(
+                {
+                    "poi_id": str(item.get("id") or ""),
+                    "name": str(item.get("name") or ""),
+                    "address": str(item.get("address") or ""),
+                    "city": str(item.get("cityname") or ""),
+                    "location": str(loc),
+                    "type": str(item.get("type") or item.get("typecode") or ""),
+                    "raw": item,
+                }
+            )
+        return normalized
+
+    async def geocode_city(self, city: str) -> GeoPoint | None:
+        data = await self._call_tool("maps_geo", {"address": city, "city": city})
+        results = (
+            (data.get("results") or data.get("geocodes") or [])
+            if isinstance(data, dict)
+            else []
+        )
+        for item in results:
+            loc = item.get("location") if isinstance(item, dict) else None
+            if loc and "," in str(loc):
+                return GeoPoint.from_amap_str(str(loc))
+        return None
+
     async def get_poi_detail(self, poi_id: str) -> dict[str, Any] | None:
         if not poi_id:
             return None

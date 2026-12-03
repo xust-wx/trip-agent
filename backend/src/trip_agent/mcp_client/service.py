@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any
+from typing import Any, Literal
 
 from trip_agent.core.cache import SQLiteCache
 from trip_agent.core.config import Settings, get_settings
@@ -15,6 +15,8 @@ from trip_agent.schemas import (
     GroundedPOI,
     POICandidate,
     POICategory,
+    PriceConfidence,
+    PriceSource,
     TimeWindow,
     TransitLeg,
     TransportMode,
@@ -24,6 +26,16 @@ from trip_agent.schemas import (
 logger = logging.getLogger(__name__)
 
 _TIME_RANGE_RE = re.compile(r"(\d{1,2}:\d{2})\s*[-~至]\s*(\d{1,2}:\d{2})")
+
+_FOREIGN_KEYWORDS: tuple[str, ...] = (
+    "东京", "大阪", "京都", "北海道", "冲绳", "日本",
+    "首尔", "釜山", "济州", "韩国",
+    "曼谷", "普吉", "清迈", "芭提雅", "泰国",
+    "新加坡", "吉隆坡", "巴厘岛", "越南", "芽庄", "马尔代夫",
+    "巴黎", "伦敦", "罗马", "米兰", "巴塞罗那", "瑞士", "冰岛", "欧洲",
+    "纽约", "洛杉矶", "旧金山", "美国", "加拿大",
+    "悉尼", "墨尔本", "新西兰", "迪拜", "埃及",
+)
 
 
 def parse_open_window(raw_time: str | None, category: POICategory = "scenic") -> TimeWindow:
@@ -53,19 +65,34 @@ def parse_open_window(raw_time: str | None, category: POICategory = "scenic") ->
 
 def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICategory:
     t = type_str or ""
+    if "住宿" in t or "酒店" in t or "宾馆" in t:
+        return "hotel"
+    if "餐饮" in t or "餐厅" in t or "小吃" in t or "火锅" in t:
+        return "food"
     if "博物馆" in t or "美术馆" in t or "科技馆" in t:
         return "museum"
-    if "餐饮" in t or "餐厅" in t or "小吃" in t:
-        return "food"
     if "购物" in t or "商业" in t or "商圈" in t:
         return "shopping"
-    if "公园" in t or "湿地" in t or "湖" in t or "山" in t:
+    if "公园" in t or "湿地" in t or "湖" in t or "山" in t or "植物园" in t or "海滩" in t:
         return "nature"
     if "酒吧" in t or "夜市" in t:
         return "nightlife"
-    if "酒店" in t or "宾馆" in t:
-        return "hotel"
     return fallback
+
+
+def _extract_verified_cost(merged: dict[str, Any]) -> float | None:
+    raw_cost = (
+        merged.get("cost")
+        if merged.get("cost") not in (None, "", [])
+        else merged.get("biz_ext", {}).get("cost")
+    )
+    if raw_cost in (None, "", []):
+        return None
+    try:
+        val = float(raw_cost)
+        return val if val >= 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 class MapService:
@@ -97,6 +124,26 @@ class MapService:
     def mode(self) -> str:
         return self.provider.provider_name
 
+    def check_city_support(self, city: str) -> tuple[bool, str]:
+        """检查目的地是否在国内支持范围及当前地图源覆盖范围内。"""
+        clean = city.strip().removesuffix("市").removesuffix("特别行政区")
+        if any(fk in clean for fk in _FOREIGN_KEYWORDS):
+            return (
+                False,
+                f"当前仅专注中国国内真实路网与高德 POI 数据，暂不支持境外目的地「{city}」。",
+            )
+        supported = self.provider.supported_cities()
+        if supported is not None and clean not in supported:
+            cities_str = "/".join(supported)
+            return (
+                False,
+                (
+                    f"当前处于离线 Mock 演示模式，仅内置 {cities_str} 6 城真值数据；"
+                    f"如需规划「{city}」，请在配置中填入 AMAP_API_KEY 解锁全国城市。"
+                ),
+            )
+        return True, ""
+
     async def list_tools(self) -> list[str]:
         return await self.provider.list_tools()
 
@@ -108,6 +155,34 @@ class MapService:
         res = await self.provider.search_poi(keywords=keywords, city=city)
         await self.cache.set("poi_search", payload, res)
         return res
+
+    async def search_around(
+        self, location: GeoPoint, keywords: str, radius_m: int = 5000
+    ) -> list[dict[str, Any]]:
+        payload = {
+            "provider": self.mode,
+            "location": location.to_amap_str(),
+            "keywords": keywords.strip(),
+            "radius_m": radius_m,
+        }
+        cached = await self.cache.get("poi_around", payload)
+        if cached is not None:
+            return cached
+        res = await self.provider.search_around(
+            location=location, keywords=keywords, radius_m=radius_m
+        )
+        await self.cache.set("poi_around", payload, res)
+        return res
+
+    async def geocode_city(self, city: str) -> GeoPoint | None:
+        payload = {"provider": self.mode, "city": city.strip()}
+        cached = await self.cache.get("geocode_city", payload)
+        if cached is not None:
+            return GeoPoint.model_validate(cached)
+        pt = await self.provider.geocode_city(city=city)
+        if pt is not None:
+            await self.cache.set("geocode_city", payload, pt.model_dump())
+        return pt
 
     async def get_poi_detail(self, poi_id: str) -> dict[str, Any] | None:
         payload = {"provider": self.mode, "poi_id": poi_id}
@@ -125,7 +200,6 @@ class MapService:
         if cached is not None:
             return [WeatherDay.model_validate(item) for item in cached]
         res = await self.provider.get_weather(city=city)
-        # 天气缓存 TTL 缩短为 3 小时
         await self.cache.set("weather", payload, [w.model_dump() for w in res], ttl=10800)
         return res
 
@@ -152,25 +226,26 @@ class MapService:
         await self.cache.set("route", payload, leg.model_dump())
         return leg
 
-    async def ground_candidate(self, candidate: POICandidate, city: str) -> GroundedPOI | None:
-        """将单个 LLM 候选 POI 与地图真值库对齐；查无此地返回 None（过滤幻觉）。"""
-        hits = await self.search_poi(keywords=candidate.name, city=city)
-        if not hits:
-            logger.info("POI grounding miss (filtered hallucination): %s in %s", candidate.name, city)
-            return None
-
-        best = hits[0]
-        poi_id = str(best.get("poi_id") or "")
+    async def _raw_to_grounded(
+        self,
+        raw_item: dict[str, Any],
+        city: str,
+        fallback_category: POICategory = "scenic",
+        duration_min: int = 90,
+        fallback_cost: float = 0.0,
+        priority: int = 3,
+    ) -> GroundedPOI | None:
+        poi_id = str(raw_item.get("poi_id") or "")
         detail = await self.get_poi_detail(poi_id) if poi_id else None
-        merged = {**best, **(detail or {})}
+        merged = {**raw_item, **(detail or {})}
 
-        loc_str = str(merged.get("location") or best.get("location") or "")
+        loc_str = str(merged.get("location") or raw_item.get("location") or "")
         if "," not in loc_str:
             return None
         location = GeoPoint.from_amap_str(loc_str)
 
         type_str = str(merged.get("type") or "")
-        category = infer_category(type_str, fallback=candidate.category)
+        category = infer_category(type_str, fallback=fallback_category)
         open_raw = (
             merged.get("open_time")
             or merged.get("opentime2")
@@ -181,7 +256,6 @@ class MapService:
 
         closed_weekdays = merged.get("closed_weekdays")
         if not isinstance(closed_weekdays, list):
-            # 国内绝大多数博物馆周一闭馆，作为兜底启发式规则
             closed_weekdays = [0] if category == "museum" else []
 
         rating_val = merged.get("rating") or merged.get("biz_ext", {}).get("rating")
@@ -190,11 +264,24 @@ class MapService:
         except (TypeError, ValueError):
             rating = None
 
-        indoor = bool(merged.get("indoor", category in ("museum", "food", "shopping")))
+        verified_cost = _extract_verified_cost(merged)
+        if verified_cost is not None:
+            cost_cny = verified_cost
+            p_source: PriceSource = "amap_verified"
+            p_conf: PriceConfidence = "high"
+        elif fallback_cost > 0:
+            cost_cny = fallback_cost
+            p_source = "llm_estimated"
+            p_conf = "medium"
+        else:
+            cost_cny = 0.0
+            p_source = "default_heuristic"
+            p_conf = "low"
 
+        indoor = bool(merged.get("indoor", category in ("museum", "food", "shopping", "hotel")))
         return GroundedPOI(
-            poi_id=poi_id or f"{self.mode}_{merged.get('name', candidate.name)}",
-            name=str(merged.get("name") or candidate.name),
+            poi_id=poi_id or f"{self.mode}_{merged.get('name', 'poi')}",
+            name=str(merged.get("name") or ""),
             city=str(merged.get("city") or city),
             address=str(merged.get("address") or ""),
             location=location,
@@ -202,13 +289,66 @@ class MapService:
             rating=rating,
             open_window=open_window,
             closed_weekdays=closed_weekdays,
-            suggested_duration_min=candidate.suggested_duration_min,
-            estimated_cost_cny=candidate.estimated_cost_cny,
-            priority=candidate.priority,
+            suggested_duration_min=duration_min,
+            estimated_cost_cny=cost_cny,
+            price_source=p_source,
+            price_confidence=p_conf,
+            priority=priority,
             indoor=indoor,
-            source="amap_mcp" if self.mode == "mcp" else "mock",
+            source="amap_mcp" if self.mode == "amap_mcp" else "mock",
             raw_metadata=merged,
         )
+
+    async def ground_candidate(self, candidate: POICandidate, city: str) -> GroundedPOI | None:
+        """将单个 LLM 候选 POI 与地图真值库对齐；查无此地返回 None（过滤幻觉）。"""
+        hits = await self.search_poi(keywords=candidate.name, city=city)
+        if not hits:
+            logger.info("POI grounding miss (filtered hallucination): %s in %s", candidate.name, city)
+            return None
+        return await self._raw_to_grounded(
+            raw_item=hits[0],
+            city=city,
+            fallback_category=candidate.category,
+            duration_min=candidate.suggested_duration_min,
+            fallback_cost=candidate.estimated_cost_cny,
+            priority=candidate.priority,
+        )
+
+    async def search_category_pois(
+        self,
+        city: str,
+        category: Literal["hotel", "food", "scenic"],
+        keywords: str = "",
+        limit: int = 6,
+    ) -> list[GroundedPOI]:
+        """按大类（酒店/餐厅/景点）批量检索并对齐真实高分 POI。"""
+        default_kw = {"hotel": "酒店", "food": "餐厅", "scenic": "景点"}[category]
+        query = f"{keywords} {default_kw}".strip() if keywords else default_kw
+        hits = await self.search_poi(keywords=query, city=city)
+        default_dur = 60 if category == "food" else (30 if category == "hotel" else 120)
+
+        out: list[GroundedPOI] = []
+        seen: set[str] = set()
+        for item in hits:
+            grounded = await self._raw_to_grounded(
+                raw_item=item,
+                city=city,
+                fallback_category=category,
+                duration_min=default_dur,
+            )
+            if grounded is None or grounded.poi_id in seen:
+                continue
+            if category == "hotel" and grounded.category != "hotel":
+                continue
+            if category == "food" and grounded.category != "food":
+                continue
+            if category == "scenic" and grounded.category in ("hotel", "food"):
+                continue
+            seen.add(grounded.poi_id)
+            out.append(grounded)
+            if len(out) >= limit:
+                break
+        return out
 
     async def ground_candidates(
         self, candidates: list[POICandidate], city: str
@@ -235,10 +375,7 @@ class MapService:
         pois: list[GroundedPOI],
         mode: TransportMode,
     ) -> tuple[list[list[int]], list[list[int]]]:
-        """
-        构建 N x N 真实通行矩阵：(distance_matrix_m, duration_matrix_min)。
-        按目标点列并发调用批量测距接口，将 N^2 次网络请求压缩为 N 次，并走本地缓存。
-        """
+        """构建 N x N 真实通行矩阵：(distance_matrix_m, duration_matrix_min)。"""
         n = len(pois)
         dist_matrix = [[0] * n for _ in range(n)]
         dur_matrix = [[0] * n for _ in range(n)]
@@ -265,10 +402,7 @@ class MapService:
         cols = await asyncio.gather(*(_fetch_col(j) for j in range(n)))
         for j, pairs in cols:
             for i, (dist_m, dur_min) in enumerate(pairs):
-                if i == j:
-                    dist_matrix[i][j] = 0
-                    dur_matrix[i][j] = 0
-                else:
+                if i != j:
                     dist_matrix[i][j] = dist_m
                     dur_matrix[i][j] = dur_min
         return dist_matrix, dur_matrix
