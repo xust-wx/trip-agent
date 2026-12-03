@@ -1,4 +1,14 @@
 from trip_agent.tools.date_parser import ParsedDateRange, parse_date_expression, shanghai_today
+from trip_agent.tools.search import (
+    BochaSearchProvider,
+    DuckDuckGoSearchProvider,
+    MockSearchProvider,
+    SearchProvider,
+    SearchResult,
+    SearchService,
+    TavilySearchProvider,
+    format_search_results_for_prompt,
+)
 from trip_agent.tools.weather import (
     MockWeatherProvider,
     OpenMeteoProvider,
@@ -9,11 +19,19 @@ from trip_agent.tools.weather import (
 )
 
 __all__ = [
+    "BochaSearchProvider",
+    "DuckDuckGoSearchProvider",
+    "MockSearchProvider",
     "MockWeatherProvider",
     "OpenMeteoProvider",
     "ParsedDateRange",
+    "SearchProvider",
+    "SearchResult",
+    "SearchService",
+    "TavilySearchProvider",
     "WeatherProvider",
     "WeatherService",
+    "format_search_results_for_prompt",
     "parse_date_expression",
     "rank_date_windows",
     "score_weather_day",
