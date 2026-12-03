@@ -74,25 +74,108 @@ class TimeWindow(BaseModel):
 
 TransportMode = Literal["driving", "transit", "walking"]
 PaceMode = Literal["relaxed", "balanced", "intensive"]
-POICategory = Literal["scenic", "museum", "food", "shopping", "nature", "nightlife", "hotel", "other"]
+POICategory = Literal[
+    "scenic", "museum", "food", "shopping", "nature", "nightlife", "hotel", "other"
+]
+BudgetScope = Literal["total", "per_person"]
+PriceSource = Literal["amap_verified", "llm_estimated", "default_heuristic"]
+PriceConfidence = Literal["high", "medium", "low"]
+WeatherConfidence = Literal["high", "medium", "climate_only"]
+ReviseScope = Literal["pois", "hotels", "restaurants", "all"]
+TripStatus = Literal["planning", "waiting_hitl", "completed", "failed", "cancelled"]
+MealSlot = Literal["lunch", "dinner"]
+
+
+class TripIntent(BaseModel):
+    """由 Intent Router/Parser 产出的全可选中间态意图（支持无目的地的入口 B 与相对日期）。"""
+
+    destination: str | None = Field(default=None, description="目的地城市（入口 B 可为空）")
+    days: int | None = Field(default=None, ge=1, le=14, description="游玩天数")
+    start_date: str | None = Field(default=None, description="显式出发日期 YYYY-MM-DD")
+    date_window_start: str | None = Field(default=None, description="候选出发区间起点 YYYY-MM-DD")
+    date_window_end: str | None = Field(default=None, description="候选出发区间终点 YYYY-MM-DD")
+    raw_date_expr: str | None = Field(default=None, description="原始相对日期表达，如下周/这周末")
+    origin_city: str | None = Field(default=None, description="出发城市（可选）")
+    budget_cny: float | None = Field(default=None, gt=0, description="预算金额（人民币）")
+    budget_scope: BudgetScope = Field(default="total", description="预算统计口径：总预算或人均")
+    traveler_count: int = Field(default=1, ge=1, le=20, description="同行人数")
+    travelers: str = Field(default="成人自由行", description="出行人群画像")
+    pace: PaceMode = Field(default="balanced", description="行程节奏")
+    transport_mode: TransportMode = Field(default="transit", description="主要市内交通方式")
+    day_start_minute: int = Field(default=540, ge=360, le=780)
+    day_end_minute: int = Field(default=1260, ge=900, le=1440)
+    must_visit: list[str] = Field(default_factory=list)
+    avoid: list[str] = Field(default_factory=list)
+    preferences: list[str] = Field(default_factory=list)
+    dietary_restrictions: list[str] = Field(default_factory=list, description="饮食忌口/偏好")
+    hotel_name: str | None = Field(default=None, description="用户指定酒店名称")
+    return_departure_minute: int | None = Field(
+        default=None, ge=360, le=1440, description="最后一天返程发车/起飞分钟数"
+    )
+    return_hub: str | None = Field(default=None, description="最后一天返程枢纽，如杭州东站")
 
 
 class TripRequest(BaseModel):
-    """用户结构化旅游需求（可由表单直传或由 Intent Parser 从自然语言解析）。"""
+    """经 HITL #1 确认或直接完整解析后冻结生成的执行契约。"""
 
-    destination: str = Field(..., min_length=1, description="目的地城市，如 北京 / 杭州")
+    destination: str = Field(..., min_length=1, description="已确认国内目的地城市")
     days: int = Field(..., ge=1, le=14, description="游玩天数")
-    start_date: str | None = Field(default=None, description="出发日期 YYYY-MM-DD")
-    budget_cny: float | None = Field(default=None, gt=0, description="人均或总预算（人民币）")
-    travelers: str = Field(default="成人自由行", description="出行人群画像，如 亲子/带老人/情侣")
+    start_date: str = Field(..., min_length=8, description="已确认出发日期 YYYY-MM-DD")
+    origin_city: str | None = Field(default=None, description="出发城市（可选）")
+    budget_cny: float | None = Field(default=None, gt=0, description="预算金额（人民币）")
+    budget_scope: BudgetScope = Field(default="total", description="total 或 per_person")
+    traveler_count: int = Field(default=1, ge=1, le=20, description="同行人数")
+    travelers: str = Field(default="成人自由行", description="出行人群画像")
     pace: PaceMode = Field(default="balanced", description="行程节奏")
     transport_mode: TransportMode = Field(default="transit", description="主要市内交通方式")
     day_start_minute: int = Field(default=540, ge=360, le=780, description="每日出发时间，默认 09:00")
     day_end_minute: int = Field(default=1260, ge=900, le=1440, description="每日结束时间，默认 21:00")
     must_visit: list[str] = Field(default_factory=list, description="必去景点列表")
     avoid: list[str] = Field(default_factory=list, description="避雷/不想去的类型或地点")
-    preferences: list[str] = Field(default_factory=list, description="兴趣标签，如 历史/美食/摄影")
+    preferences: list[str] = Field(default_factory=list, description="兴趣标签")
+    dietary_restrictions: list[str] = Field(default_factory=list, description="饮食忌口/偏好")
     hotel_name: str | None = Field(default=None, description="已订酒店名称或锚点位置")
+    return_departure_minute: int | None = Field(default=None, ge=360, le=1440)
+    return_hub: str | None = Field(default=None)
+
+    @classmethod
+    def from_intent(
+        cls,
+        intent: TripIntent,
+        destination: str | None = None,
+        start_date: str | None = None,
+        days: int | None = None,
+    ) -> TripRequest:
+        final_dest = (destination or intent.destination or "").strip()
+        final_start = (start_date or intent.start_date or "").strip()
+        final_days = days if days is not None else intent.days
+        if not final_dest:
+            raise ValueError("destination is required to build TripRequest")
+        if not final_start:
+            raise ValueError("start_date is required to build TripRequest")
+        if final_days is None:
+            raise ValueError("days is required to build TripRequest")
+        return cls(
+            destination=final_dest,
+            days=final_days,
+            start_date=final_start,
+            origin_city=intent.origin_city,
+            budget_cny=intent.budget_cny,
+            budget_scope=intent.budget_scope,
+            traveler_count=intent.traveler_count,
+            travelers=intent.travelers,
+            pace=intent.pace,
+            transport_mode=intent.transport_mode,
+            day_start_minute=intent.day_start_minute,
+            day_end_minute=intent.day_end_minute,
+            must_visit=list(intent.must_visit),
+            avoid=list(intent.avoid),
+            preferences=list(intent.preferences),
+            dietary_restrictions=list(intent.dietary_restrictions),
+            hotel_name=intent.hotel_name,
+            return_departure_minute=intent.return_departure_minute,
+            return_hub=intent.return_hub,
+        )
 
 
 class POICandidate(BaseModel):
@@ -124,9 +207,11 @@ class GroundedPOI(BaseModel):
     )
     suggested_duration_min: int = Field(default=90, ge=20, le=480)
     estimated_cost_cny: float = Field(default=0.0, ge=0.0)
+    price_source: PriceSource = "default_heuristic"
+    price_confidence: PriceConfidence = "low"
     priority: int = Field(default=3, ge=1, le=5)
     indoor: bool = Field(default=False, description="是否室内场所，用于雨天重规划")
-    source: Literal["amap_mcp", "mock"] = "amap_mcp"
+    source: Literal["amap_mcp", "mock", "search"] = "amap_mcp"
     raw_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -150,6 +235,7 @@ class ScheduledStop(BaseModel):
     departure_minute: int = Field(..., ge=0, le=1440)
     wait_minute: int = Field(default=0, ge=0, description="提前到达等待开门的分钟数")
     transit_from_prev: TransitLeg | None = None
+    meal_slot: MealSlot | None = None
     notes: str = ""
 
     @property
@@ -181,35 +267,134 @@ class ConstraintViolation(BaseModel):
 
 
 class WeatherDay(BaseModel):
-    """单日天气信息，用于雨天室内替换等约束。"""
+    """单日天气信息，用于选日期与雨天室内替换等约束。"""
 
     date: str
     day_weather: str
     night_weather: str = ""
     day_temp: str = ""
     night_temp: str = ""
+    temp_max_c: float | None = None
+    temp_min_c: float | None = None
+    precipitation_prob: int = Field(default=0, ge=0, le=100)
+    precipitation_mm: float = Field(default=0.0, ge=0.0)
+    suitability_score: int = Field(default=80, ge=0, le=100)
+    confidence: WeatherConfidence = "high"
     is_rainy: bool = False
 
 
+class DateWindowOption(BaseModel):
+    """气象评分推荐的连续出行日期窗口。"""
+
+    start_date: str
+    end_date: str
+    score: int = Field(..., ge=0, le=100)
+    confidence: WeatherConfidence = "high"
+    rainy_days: int = Field(default=0, ge=0)
+    reason: str = ""
+    weather_days: list[WeatherDay] = Field(default_factory=list)
+
+
+class DestinationOption(BaseModel):
+    """入口 B 目的地推荐项。"""
+
+    city: str
+    reason: str
+    best_window: DateWindowOption | None = None
+    estimated_budget_cny: float | None = None
+    highlights: list[str] = Field(default_factory=list)
+
+
+class LogisticsAdvice(BaseModel):
+    """城际大交通与枢纽接驳建议。"""
+
+    origin_city: str | None = None
+    intercity_options: list[dict[str, Any]] = Field(default_factory=list)
+    hub_transfer_tips: str = ""
+    estimated_intercity_cost_cny: float = Field(default=0.0, ge=0.0)
+
+
+class UserPreferences(BaseModel):
+    """用户跨会话结构化长期偏好画像。"""
+
+    user_id: str
+    origin_city: str | None = None
+    travelers: str | None = None
+    pace: PaceMode | None = None
+    budget_cny: float | None = None
+    budget_scope: BudgetScope = "total"
+    dietary_restrictions: list[str] = Field(default_factory=list)
+    preferences: list[str] = Field(default_factory=list)
+    avoid: list[str] = Field(default_factory=list)
+    transport_mode: TransportMode | None = None
+
+
+class EditPatch(BaseModel):
+    """自然语言局部微调解析出的增量补丁。"""
+
+    target_days: list[int] = Field(default_factory=list)
+    add_pois: list[str] = Field(default_factory=list)
+    remove_poi_ids: list[str] = Field(default_factory=list)
+    replace_hotel: str | None = None
+    meal_preference_override: str | None = None
+    pace_override: PaceMode | None = None
+    indoor_only_days: list[int] = Field(default_factory=list)
+
+
+class HITL1Payload(BaseModel):
+    """HITL #1 确认目的地与出行日期窗口交互卡数据。"""
+
+    destinations: list[DestinationOption] = Field(default_factory=list)
+    date_windows: list[DateWindowOption] = Field(default_factory=list)
+    suggested_origin_city: str | None = None
+    prompt_message: str = ""
+
+
+class HITL2Payload(BaseModel):
+    """HITL #2 确认候选景点、锚定酒店与饮食忌口交互卡数据。"""
+
+    pois: list[GroundedPOI] = Field(default_factory=list)
+    hotels: list[GroundedPOI] = Field(default_factory=list)
+    default_hotel_id: str | None = None
+    dietary_options: list[str] = Field(default_factory=list)
+    validation_errors: list[str] = Field(default_factory=list)
+
+
+class BaselineMetrics(BaseModel):
+    """单条对比基线的评测统计。"""
+
+    baseline_name: str
+    total_transit_min: int = 0
+    avg_transit_per_stop_min: float = 0.0
+    violation_count: int = 0
+    grounded_rate: float = 0.0
+
+
 class ItineraryMetrics(BaseModel):
-    """行程量化评测指标（可用于前端对比展示和简历数据）。"""
+    """行程量化评测指标。"""
 
     total_candidates: int = 0
     grounded_count: int = 0
     poi_grounded_rate: float = 0.0
+    itinerary_grounded_rate: float = 1.0
     total_transit_min: int = 0
+    avg_transit_per_stop_min: float = 0.0
     total_distance_km: float = 0.0
     violation_count: int = 0
     baseline_transit_min: int | None = None
     transit_saved_percent: float | None = None
+    baselines: list[BaselineMetrics] = Field(default_factory=list)
 
 
 class TripItinerary(BaseModel):
     """最终输出的完整旅游规划方案。"""
 
     request: TripRequest
+    hotel_anchor: GroundedPOI | None = None
+    logistics: LogisticsAdvice | None = None
     days: list[DayPlan] = Field(default_factory=list)
     weather: list[WeatherDay] = Field(default_factory=list)
     violations: list[ConstraintViolation] = Field(default_factory=list)
     metrics: ItineraryMetrics = Field(default_factory=ItineraryMetrics)
+    sources: list[dict[str, str]] = Field(default_factory=list)
     summary_markdown: str = ""
