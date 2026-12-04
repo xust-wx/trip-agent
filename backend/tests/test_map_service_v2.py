@@ -6,7 +6,7 @@ import pytest
 
 from trip_agent.core import Settings
 from trip_agent.mcp_client import MapService
-from trip_agent.schemas import GeoPoint
+from trip_agent.schemas import GeoPoint, POICandidate
 
 
 @pytest.mark.asyncio
@@ -96,3 +96,46 @@ async def test_amap_null_pois_list_biz_ext_and_compound_hotel_keywords(tmp_path:
     assert grounded.estimated_cost_cny == 88.0
     assert grounded.price_source == "amap_verified"
     assert grounded.rating == 4.7
+
+
+@pytest.mark.asyncio
+async def test_grounding_similarity_and_category_gate_rejects_hallucinations(
+    tmp_path: Path,
+) -> None:
+    service = MapService(
+        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m5.db"))
+    )
+
+    # 反例 1：相似前缀但不同景点（“西湖梦幻水上乐园”不应被错锚定为“西湖风景名胜区”）
+    fake_westlake = await service.ground_candidate(
+        POICandidate(name="西湖梦幻水上乐园", category="scenic"), city="杭州"
+    )
+    assert fake_westlake is None
+
+    # 反例 2：“故宫太空游乐场”不应被错锚定为“故宫博物院”
+    fake_gugong = await service.ground_candidate(
+        POICandidate(name="故宫太空游乐场", category="scenic"), city="北京"
+    )
+    assert fake_gugong is None
+
+    # 反例 3：类别不一致（景点候选不得命中酒店）
+    hotel_as_scenic = await service.ground_candidate(
+        POICandidate(name="北京王府井希尔顿酒店", category="scenic"), city="北京"
+    )
+    assert hotel_as_scenic is None
+
+    # 正例：合法简称、别名、带店名餐厅、精确名称应通过门禁
+    assert (
+        await service.ground_candidate(POICandidate(name="故宫", category="museum"), "北京")
+    ) is not None
+    assert (
+        await service.ground_candidate(POICandidate(name="西湖", category="scenic"), "杭州")
+    ) is not None
+    assert (
+        await service.ground_candidate(POICandidate(name="兵马俑", category="museum"), "西安")
+    ) is not None
+    assert (
+        await service.ground_candidate(
+            POICandidate(name="四季民福烤鸭", category="food"), "北京"
+        )
+    ) is not None

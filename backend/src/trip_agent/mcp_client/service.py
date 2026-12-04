@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 import re
 from typing import Any, Literal
@@ -26,6 +27,11 @@ from trip_agent.schemas import (
 logger = logging.getLogger(__name__)
 
 _TIME_RANGE_RE = re.compile(r"(\d{1,2}:\d{2})\s*[-~至]\s*(\d{1,2}:\d{2})")
+_PARENS_RE = re.compile(r"[（(]([^）)]+)[）)]")
+_GENERIC_SUFFIX_RE = re.compile(
+    r"(风景名胜区|风景区|遗址公园|国家湿地公园|博物院|博物馆|公园|景区|旅游区)$"
+)
+_POI_SIMILARITY_THRESHOLD = 0.60
 
 _FOREIGN_KEYWORDS: tuple[str, ...] = (
     "东京", "大阪", "京都", "北海道", "冲绳", "日本",
@@ -82,6 +88,54 @@ def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICatego
 
 def _as_dict(val: Any) -> dict[str, Any]:
     return val if isinstance(val, dict) else {}
+
+
+def _is_category_compatible(candidate_cat: POICategory, target_cat: POICategory) -> bool:
+    """校验候选与目标类别是否兼容：酒店/餐厅分别严格隔离，其余游览类可互通。"""
+    if candidate_cat == "hotel" or target_cat == "hotel":
+        return candidate_cat == "hotel" and target_cat == "hotel"
+    if candidate_cat == "food" or target_cat == "food":
+        return candidate_cat == "food" and target_cat == "food"
+    return True
+
+
+def _normalize_poi_token(name: str, city: str = "") -> str:
+    s = re.sub(r"\s+", "", name).lower()
+    c = city.strip().removesuffix("市").removesuffix("特别行政区").lower()
+    if c and s.startswith(c) and len(s) > len(c) + 1:
+        s = s[len(c) :]
+    return s
+
+
+def _poi_name_similarity(query: str, target_name: str, city: str = "") -> float:
+    """计算候选名与高德真实 POI 名称的相似度（0.0~1.0），用于过滤模糊错配。"""
+    q_norm = _normalize_poi_token(query, city)
+    if not q_norm or not target_name.strip():
+        return 0.0
+
+    aliases = [_normalize_poi_token(m, city) for m in _PARENS_RE.findall(target_name)]
+    main_raw = _PARENS_RE.sub("", target_name)
+    main_norm = _normalize_poi_token(main_raw, city)
+    stem_norm = _GENERIC_SUFFIX_RE.sub("", main_norm)
+
+    variants = [v for v in (main_norm, *aliases) if v]
+    stems = [v for v in (stem_norm, *aliases) if v and len(v) >= 2]
+
+    best = 0.0
+    for variant in variants:
+        if q_norm == variant:
+            return 1.0
+        if len(q_norm) >= 2 and q_norm in variant:
+            best = max(best, 0.85)
+        best = max(best, difflib.SequenceMatcher(None, q_norm, variant).ratio())
+
+    for stem in stems:
+        if q_norm == stem:
+            return 1.0
+        if stem in q_norm:
+            best = max(best, len(stem) / len(q_norm))
+        best = max(best, difflib.SequenceMatcher(None, q_norm, stem).ratio())
+    return best
 
 
 def _extract_verified_cost(merged: dict[str, Any]) -> float | None:
@@ -312,13 +366,37 @@ class MapService:
         )
 
     async def ground_candidate(self, candidate: POICandidate, city: str) -> GroundedPOI | None:
-        """将单个 LLM 候选 POI 与地图真值库对齐；查无此地返回 None（过滤幻觉）。"""
+        """将单个 LLM 候选 POI 与地图真值库对齐；不满足类别或名称相似度门槛则过滤。"""
         hits = await self.search_poi(keywords=candidate.name, city=city)
         if not hits:
             logger.info("POI grounding miss (filtered hallucination): %s in %s", candidate.name, city)
             return None
+
+        best_item: dict[str, Any] | None = None
+        best_score = -1.0
+        for item in hits[:5]:
+            raw_name = str(item.get("name") or "")
+            target_cat = infer_category(str(item.get("type") or ""), fallback=candidate.category)
+            if not _is_category_compatible(candidate.category, target_cat):
+                continue
+            sim = _poi_name_similarity(candidate.name, raw_name, city=city)
+            if sim < _POI_SIMILARITY_THRESHOLD:
+                continue
+            if sim > best_score:
+                best_score = sim
+                best_item = item
+
+        if best_item is None:
+            logger.info(
+                "POI grounding rejected by similarity/category gate: %s in %s (top=%s)",
+                candidate.name,
+                city,
+                hits[0].get("name"),
+            )
+            return None
+
         return await self._raw_to_grounded(
-            raw_item=hits[0],
+            raw_item=best_item,
             city=city,
             fallback_category=candidate.category,
             duration_min=candidate.suggested_duration_min,
