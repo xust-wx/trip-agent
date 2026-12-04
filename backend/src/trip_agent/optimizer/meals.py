@@ -106,8 +106,8 @@ _RESTRICTION_CONFLICT_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
     ),
 )
 
-_MEAT_SAFE_VEG_MARKERS = ("素食", "素菜", "斋菜", "全素", "vegetarian", "vegan")
-_HALAL_MARKERS = ("清真", "牛羊肉", "穆斯林", "halal")
+_SPLIT_RESTRICTION_RE = re.compile(r"[,，、;；/|]+")
+_RESTRICTION_PREFIXES = ("不吃", "不要", "忌口", "忌", "免", "过敏", "no ")
 
 
 @dataclass
@@ -156,31 +156,35 @@ def _restaurant_search_text(poi: GroundedPOI) -> str:
     return " ".join(parts).lower()
 
 
-def _conflicts_with_restriction(text: str, restriction: str) -> bool:
-    """Return True when a restaurant's text violates a normalized dietary restriction."""
-    clean = restriction.strip().lower()
+def _single_clause_conflicts(text: str, clause: str) -> bool:
+    """Return True when a single normalized dietary clause conflicts with restaurant text."""
+    clean = clause.strip().lower()
     if not clean:
         return False
 
+    matched_rule = False
     for triggers, bad_words in _RESTRICTION_CONFLICT_RULES:
         if any(t in clean for t in triggers):
-            if any(t in clean for t in ("素食", "吃素", "纯素", "vegetarian", "vegan")) and any(
-                m in text for m in _MEAT_SAFE_VEG_MARKERS
-            ):
-                return False
-            if any(t in clean for t in ("清真", "halal")) and any(
-                m in text for m in _HALAL_MARKERS
-            ):
-                return False
-            return any(word in text for word in bad_words)
+            matched_rule = True
+            if any(word in text for word in bad_words):
+                return True
+
+    if matched_rule:
+        return False
 
     token = clean
-    for prefix in ("不吃", "不要", "忌口", "忌", "免", "过敏", "no "):
+    for prefix in _RESTRICTION_PREFIXES:
         token = token.replace(prefix, "")
     token = token.strip()
     if token and f"无{token}" not in text:
         return token in text
     return False
+
+
+def _conflicts_with_restriction(text: str, restriction: str) -> bool:
+    """Return True when any sub-clause in a dietary restriction conflicts with text."""
+    clauses = [part.strip() for part in _SPLIT_RESTRICTION_RE.split(restriction) if part.strip()]
+    return any(_single_clause_conflicts(text, clause) for clause in clauses)
 
 
 def _preference_score(text: str, pref_clean: str, pref_tokens: list[str]) -> int:
@@ -440,32 +444,60 @@ def _select_candidate_positions(
     nodes: list[_TimelineNode],
     baseline: _TimelineEval,
     slot: MealSlot,
+    route_cache: _RouteCache,
     day_start_minute: int,
     day_end_minute: int,
+    end_anchor: GroundedPOI | None,
+    min_meal_dur: int,
 ) -> list[int]:
-    """Rank insertion indices using baseline stop times without MapService calls."""
+    """Rank insertion indices via lightweight downstream cascade without MapService calls."""
     win_start, win_end = LUNCH_WINDOW if slot == "lunch" else DINNER_WINDOW
     eff_end = min(day_end_minute, _MAX_DAY_MINUTE)
     scored: list[tuple[tuple[int, int, int], int]] = []
+    ret_dur = (
+        route_cache.get_sync(nodes[-1].poi, end_anchor)[1]
+        if end_anchor is not None and nodes
+        else 0
+    )
 
     for pos in range(len(nodes) + 1):
         prev_dep = day_start_minute if pos == 0 else baseline.stops[pos - 1].departure_minute
         est_arr = prev_dep + 10
         est_wait = max(0, win_start - est_arr)
         est_start = est_arr + est_wait
-        lateness = max(0, est_start - win_end)
+        meal_over = max(0, est_start - win_end)
+        meal_end = est_start + min_meal_dur
         prev_cap = _max_additional_reduce(nodes[pos - 1]) if pos > 0 else 0
+        next_cap = _max_additional_reduce(nodes[pos]) if pos < len(nodes) else 0
+        adj_cap = prev_cap + next_cap
 
-        # Only flag unreachable if even compressing the preceding stop by <= 15% cannot hit window.
-        out_of_win = 1 if lateness > prev_cap or est_start + 60 > eff_end else 0
-        if pos < len(nodes):
-            next_node = nodes[pos]
-            pushed_dep = max(est_start + 60 + 10, next_node.poi.open_window.open_minute) + (
-                next_node.duration_min
-            )
-            if pushed_dep > next_node.poi.open_window.close_minute:
-                lateness += pushed_dep - next_node.poi.open_window.close_minute
+        cur_time = meal_end
+        lateness = meal_over + max(0, meal_end - eff_end)
+        max_downstream_over = max(0, meal_end - eff_end)
 
+        for j in range(pos, len(nodes)):
+            if j == pos:
+                leg_dur = 10
+            else:
+                leg_dur = max(
+                    0, baseline.stops[j].arrival_minute - baseline.stops[j - 1].departure_minute
+                )
+            arr_j = cur_time + leg_dur
+            start_j = max(arr_j, nodes[j].poi.open_window.open_minute)
+            dep_j = start_j + nodes[j].duration_min
+            limit_j = min(nodes[j].poi.open_window.close_minute, eff_end)
+            over_j = max(0, dep_j - limit_j)
+            lateness += over_j
+            max_downstream_over = max(max_downstream_over, over_j)
+            cur_time = dep_j
+
+        if end_anchor is not None:
+            tail_leg = 10 if pos == len(nodes) else ret_dur
+            tail_over = max(0, cur_time + tail_leg - eff_end)
+            lateness += tail_over
+            max_downstream_over = max(max_downstream_over, tail_over)
+
+        out_of_win = 1 if (meal_over > prev_cap or max_downstream_over > adj_cap) else 0
         center = (win_start + win_end) // 2
         score = (out_of_win, lateness + est_wait, abs(est_start - center))
         scored.append((score, pos))
@@ -473,12 +505,28 @@ def _select_candidate_positions(
     scored.sort(key=lambda item: item[0])
     if len(scored) <= 1:
         return [pos for _, pos in scored]
-    # Keep at most 2 competitive positions so get_route budget stays tightly bounded.
-    best_penalty = scored[0][0][1]
+    # Keep at most 2 competitive positions with matching reachability tier.
+    best_tier, best_penalty, _ = scored[0][0]
     chosen = [scored[0][1]]
-    if scored[1][0][1] <= best_penalty + 45:
+    if scored[1][0][0] == best_tier and scored[1][0][1] <= best_penalty + 45:
         chosen.append(scored[1][1])
     return chosen
+
+
+def _is_restaurant_window_compatible(
+    restaurant: GroundedPOI,
+    slot: MealSlot,
+    day_start_minute: int,
+    day_end_minute: int,
+) -> bool:
+    """Return True if restaurant opening hours intersect the meal slot and day cutoff."""
+    win_start, win_end = LUNCH_WINDOW if slot == "lunch" else DINNER_WINDOW
+    eff_end = min(day_end_minute, _MAX_DAY_MINUTE)
+    earliest_start = max(restaurant.open_window.open_minute, win_start, day_start_minute)
+    if earliest_start > win_end:
+        return False
+    close_limit = min(restaurant.open_window.close_minute, eff_end)
+    return earliest_start + restaurant.suggested_duration_min <= close_limit
 
 
 def _haversine_detour_km(
@@ -853,9 +901,31 @@ async def _insert_single_meal(
             f"{slot_label}已跳过：无符合饮食忌口且未重复的候选餐厅",
         )
 
-    positions = _select_candidate_positions(nodes, baseline, slot, day_start_minute, day_end_minute)
+    compatible = [
+        rest
+        for rest in eligible
+        if _is_restaurant_window_compatible(rest, slot, day_start_minute, day_end_minute)
+    ]
+    if not compatible:
+        return (
+            nodes,
+            baseline,
+            f"{slot_label}已跳过：无营业时间与{slot_label}餐窗及当日行程相交的候选餐厅",
+        )
+
+    min_meal_dur = min(rest.suggested_duration_min for rest in compatible)
+    positions = _select_candidate_positions(
+        nodes=nodes,
+        baseline=baseline,
+        slot=slot,
+        route_cache=route_cache,
+        day_start_minute=day_start_minute,
+        day_end_minute=day_end_minute,
+        end_anchor=end_anchor,
+        min_meal_dur=min_meal_dur,
+    )
     top3 = _screen_top3_candidates(
-        eligible, nodes, positions, start_anchor, end_anchor, meal_preference
+        compatible, nodes, positions, start_anchor, end_anchor, meal_preference
     )
     await _prefetch_insertion_routes(top3, nodes, positions, route_cache, start_anchor, end_anchor)
 
@@ -938,6 +1008,28 @@ async def insert_meals_into_day(
     current_eval = _recompute_timeline(
         nodes, route_cache, day_start_minute, day_end_minute, start_anchor, end_anchor
     )
+    if not current_eval.stops:
+        fallback_min = sum(
+            s.transit_from_prev.duration_min for s in day_stops if s.transit_from_prev is not None
+        )
+        fallback_dist = sum(
+            s.transit_from_prev.distance_m for s in day_stops if s.transit_from_prev is not None
+        )
+        if start_anchor is not None and day_stops[0].transit_from_prev is None:
+            _, s_dur, s_dist = route_cache.get_sync(start_anchor, day_stops[0].poi)
+            fallback_min += s_dur
+            fallback_dist += s_dist
+        if end_anchor is not None:
+            _, e_dur, e_dist = route_cache.get_sync(day_stops[-1].poi, end_anchor)
+            fallback_min += e_dur
+            fallback_dist += e_dist
+        return (
+            list(day_stops),
+            fallback_min,
+            fallback_dist,
+            ["当日基础行程重算超出24:00上限，已保留原景点排程并跳过加餐"],
+        )
+
     warnings: list[str] = []
     restrictions = dietary_restrictions or []
 
@@ -965,9 +1057,11 @@ async def insert_meals_into_day(
     # Ensure final return leg to end_anchor is cached if last stop changed (e.g., dinner added).
     if end_anchor is not None and nodes:
         await route_cache.prefetch_leg(nodes[-1].poi, end_anchor)
-        current_eval = _recompute_timeline(
+        recomputed = _recompute_timeline(
             nodes, route_cache, day_start_minute, day_end_minute, start_anchor, end_anchor
         )
+        if recomputed.stops:
+            current_eval = recomputed
 
     return (
         current_eval.stops,

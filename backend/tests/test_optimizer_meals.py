@@ -327,7 +327,8 @@ async def test_tier2_15pct_compression_recovers_tight_museum_window(tmp_path: Pa
 async def test_tier3_skips_unfixable_meal_and_logs_warning(tmp_path: Path) -> None:
     svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "t3.db")))
     morning = _poi("M1", "故宫", 116.397, 39.918, open_s="08:30", close_s="17:00", dur=150)
-    # 博物馆 13:30 (810) 就闭馆！不插午餐 705+100=805 可行；插 60 分钟午餐哪怕压 15% 也必超 810
+    # 博物馆 13:30 (810) 闭馆且全天 13:50 (830) 截止：
+    # 插在馆前必破 810 闭馆线，插在馆后必破 830 截止线
     museum = _poi(
         "MUS_EARLY", "早闭馆馆", 116.401, 39.905, open_s="09:00", close_s="13:30", dur=100
     )
@@ -346,7 +347,7 @@ async def test_tier3_skips_unfixable_meal_and_logs_warning(tmp_path: Path) -> No
         mode="transit",
         city="北京",
         day_start_minute=540,
-        day_end_minute=870,
+        day_end_minute=830,
         start_anchor=None,
         end_anchor=None,
     )
@@ -624,3 +625,245 @@ async def test_long_morning_compressed_within_15pct_and_cumulative_cap_across_me
     assert 270 * 0.85 <= lm_dur <= 270
     assert 240 * 0.85 <= af_dur <= 240
     assert "弹性压缩" in lm_stop.notes
+
+
+@pytest.mark.asyncio
+async def test_window_filter_excludes_off_hours_restaurants_before_top3_quota(
+    tmp_path: Path,
+) -> None:
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "winf.db")))
+    morning = _poi("M1", "故宫", 116.397, 39.918, dur=150)
+    afternoon = _poi("A1", "天坛", 116.410, 39.882, dur=120)
+    skel = [
+        ScheduledStop(poi=morning, arrival_minute=540, departure_minute=690),
+        ScheduledStop(poi=afternoon, arrival_minute=720, departure_minute=840),
+    ]
+
+    # 3 家紧挨景点的夜间烧烤店（17:30-23:00），若未提前按营业时间过滤会占满午餐 Top-3
+    night_only = [
+        _poi(
+            f"NIGHT_{i}",
+            f"夜市烧烤{i}",
+            116.401 + i * 0.001,
+            39.900 + i * 0.001,
+            category="food",
+            open_s="17:30",
+            close_s="23:00",
+            dur=60,
+        )
+        for i in range(3)
+    ]
+    all_day_lunch = _poi(
+        "DAY_LUNCH",
+        "全日正餐厅",
+        116.425,
+        39.920,
+        category="food",
+        open_s="10:30",
+        close_s="21:30",
+        dur=60,
+    )
+    night_coords = {r.location.to_amap_str() for r in night_only}
+    queried: list[tuple[str, str]] = []
+    orig_get_route = svc.get_route
+
+    async def spy_route(origin: GeoPoint, destination: GeoPoint, mode: str, city: str = ""):
+        queried.append((origin.to_amap_str(), destination.to_amap_str()))
+        return await orig_get_route(origin, destination, mode, city)  # type: ignore[arg-type]
+
+    used: set[str] = set()
+    with patch.object(svc, "get_route", side_effect=spy_route):
+        updated, _, _, warnings = await insert_meals_into_day(
+            day_stops=skel,
+            candidate_restaurants=[*night_only, all_day_lunch],
+            used_restaurant_ids=used,
+            map_service=svc,
+            mode="transit",
+            city="北京",
+            day_start_minute=540,
+            day_end_minute=1020,
+            start_anchor=None,
+            end_anchor=None,
+        )
+
+    assert warnings == []
+    lunch = next(s for s in updated if s.meal_slot == "lunch")
+    assert lunch.poi.poi_id == "DAY_LUNCH"
+    for orig_s, dest_s in queried:
+        assert orig_s not in night_coords
+        assert dest_s not in night_coords
+
+    # 若只有早午市店（07:00-14:00），排晚餐时应在筛选阶段 0 路由跳过
+    daytime_only = _poi(
+        "MORNING_SNACK",
+        "早午小吃店",
+        116.402,
+        39.913,
+        category="food",
+        open_s="07:00",
+        close_s="14:00",
+        dur=60,
+    )
+    late_spot = _poi("L1", "夜景广场", 116.405, 39.910, open_s="10:00", close_s="22:00", dur=180)
+    late_skel = [ScheduledStop(poi=late_spot, arrival_minute=870, departure_minute=1050)]
+    queried.clear()
+    with patch.object(svc, "get_route", side_effect=spy_route):
+        late_out, _, _, late_w = await insert_meals_into_day(
+            day_stops=late_skel,
+            candidate_restaurants=[daytime_only],
+            used_restaurant_ids=set(),
+            map_service=svc,
+            mode="transit",
+            city="北京",
+            day_start_minute=840,
+            day_end_minute=1260,
+            start_anchor=None,
+            end_anchor=None,
+        )
+    assert [s for s in late_out if s.meal_slot is not None] == []
+    assert len(late_w) == 1
+    assert queried == []
+
+
+@pytest.mark.asyncio
+async def test_over_1440_recompute_preserves_original_stops_instead_of_clearing_day(
+    tmp_path: Path,
+) -> None:
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "ov1440.db")))
+    hotel = _poi(
+        "H1", "远郊酒店", 116.200, 40.050, category="hotel", open_s="00:00", close_s="23:59"
+    )
+    spot1 = _poi("S1", "夜市1", 116.400, 39.910, open_s="18:00", close_s="23:59", dur=120)
+    spot2 = _poi("S2", "夜市2", 116.405, 39.915, open_s="18:00", close_s="23:59", dur=120)
+    r1 = _poi("R1", "晚餐店", 116.402, 39.912, category="food", dur=60)
+
+    # 原始骨架接近 24:00 (1430)，加上远郊酒店到夜市1的通勤后重算将超过 1440
+    skel = [
+        ScheduledStop(poi=spot1, arrival_minute=1180, departure_minute=1300),
+        ScheduledStop(poi=spot2, arrival_minute=1310, departure_minute=1430),
+    ]
+    used: set[str] = set()
+    out, total_min, _, warnings = await insert_meals_into_day(
+        day_stops=skel,
+        candidate_restaurants=[r1],
+        used_restaurant_ids=used,
+        map_service=svc,
+        mode="transit",
+        city="北京",
+        day_start_minute=1180,
+        day_end_minute=1440,
+        start_anchor=hotel,
+        end_anchor=None,
+    )
+
+    assert [s.poi.poi_id for s in out] == ["S1", "S2"]
+    assert total_min > 0
+    assert len(warnings) >= 1
+
+
+def test_dietary_filter_handles_compound_rules_and_mixed_pork_labels() -> None:
+    seafood = _poi(
+        "R_SEA",
+        "清蒸海鲜坊",
+        116.40,
+        39.91,
+        category="food",
+        raw_metadata={"type": "餐饮服务;海鲜餐厅"},
+    )
+    mixed_halal_pork = _poi(
+        "R_MIX",
+        "老字号牛羊肉猪肉铺",
+        116.41,
+        39.91,
+        category="food",
+        raw_metadata={"type": "餐饮服务;清真牛羊肉;猪肉小吃"},
+    )
+    pure_lamb = _poi(
+        "R_LAMB",
+        "手抓羊肉馆",
+        116.42,
+        39.91,
+        category="food",
+        raw_metadata={"type": "餐饮服务;西北菜;牛羊肉"},
+    )
+    mild_veg = _poi(
+        "R_MILD",
+        "江南时蔬馆",
+        116.43,
+        39.91,
+        category="food",
+        raw_metadata={"type": "餐饮服务;江浙菜"},
+    )
+
+    # 复合字符串“不吃辣、不吃海鲜”必须同时拦截海鲜
+    res1 = filter_restaurants_by_dietary([seafood, mild_veg], ["不吃辣、不吃海鲜"])
+    assert [r.poi_id for r in res1] == ["R_MILD"]
+
+    # 复合“清真不吃辣”与“牛羊肉;猪肉”混杂标签必须拦截含猪肉餐厅，不能被牛羊肉或清真字样豁免
+    res2 = filter_restaurants_by_dietary([mixed_halal_pork, pure_lamb, mild_veg], ["清真不吃辣"])
+    assert [r.poi_id for r in res2] == ["R_LAMB", "R_MILD"]
+
+    # 即使标了“素食”若混入违禁词（猪肉/pork）依然不可放行
+    mixed_veg_pork = _poi(
+        "R_VP",
+        "素食坊(含红烧肉)",
+        116.44,
+        39.91,
+        category="food",
+        raw_metadata={"type": "餐饮服务;素食;猪肉"},
+    )
+    assert filter_restaurants_by_dietary([mixed_veg_pork], ["素食"]) == []
+
+    # 复合字符串“不吃辣、不吃香菜”同时覆盖预设大类与通用关键词
+    cilantro = _poi("R_CIL", "香菜面馆", 116.45, 39.91, category="food")
+    assert [
+        r.poi_id for r in filter_restaurants_by_dietary([cilantro, mild_veg], ["不吃辣、不吃香菜"])
+    ] == ["R_MILD"]
+
+
+@pytest.mark.asyncio
+async def test_position_selection_cascades_downstream_close_windows_and_uses_min_meal_duration(
+    tmp_path: Path,
+) -> None:
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "casc.db")))
+    # A: 09:00-11:00 (dur=120), B: 11:10-13:25 (open to 21:00, dur=135),
+    # C: 13:35-17:00 (closes at 17:00=1020, dur=205)
+    # pos=1 (A后B前) 因只看直接下站 B(21:00) 在旧逻辑下误判 lateness=0 且把 pos=2 剪枝丢弃；
+    # 实测 pos=1 级联推迟 C 至 1090 (>1020 且不可压回)，
+    # 而 pos=2 用 min_meal_dur=25 + 压缩 <=15% 可解！
+    a = _poi("A", "景点A", 116.39, 39.92, open_s="08:00", close_s="21:00", dur=120)
+    b = _poi("B", "景点B", 116.40, 39.91, open_s="08:00", close_s="21:00", dur=135)
+    c = _poi("C", "闭馆C", 116.41, 39.90, open_s="09:00", close_s="17:00", dur=205)
+    fast_lunch = _poi("FAST", "简餐店", 116.405, 39.905, category="food", dur=25)
+
+    orig_get_route = svc.get_route
+
+    async def fixed_10_route(origin: GeoPoint, destination: GeoPoint, mode: str, city: str = ""):
+        leg = await orig_get_route(origin, destination, mode, city)  # type: ignore[arg-type]
+        return leg.model_copy(update={"duration_min": 10, "distance_m": 1200})
+
+    skel = [
+        ScheduledStop(poi=a, arrival_minute=540, departure_minute=660),
+        ScheduledStop(poi=b, arrival_minute=670, departure_minute=805),
+        ScheduledStop(poi=c, arrival_minute=815, departure_minute=1020),
+    ]
+
+    used: set[str] = set()
+    with patch.object(svc, "get_route", side_effect=fixed_10_route):
+        out, _, _, warnings = await insert_meals_into_day(
+            day_stops=skel,
+            candidate_restaurants=[fast_lunch],
+            used_restaurant_ids=used,
+            map_service=svc,
+            mode="transit",
+            city="北京",
+            day_start_minute=540,
+            day_end_minute=1060,
+            start_anchor=None,
+            end_anchor=None,
+        )
+
+    assert warnings == []
+    assert [s.poi.poi_id for s in out] == ["A", "B", "FAST", "C"]
+    c_stop = next(s for s in out if s.poi.poi_id == "C")
+    assert c_stop.departure_minute <= 1020
