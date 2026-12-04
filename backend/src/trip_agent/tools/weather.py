@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+from pydantic import BaseModel, Field
 
 from trip_agent.core.cache import SQLiteCache
 from trip_agent.core.config import Settings, get_settings
@@ -19,7 +20,18 @@ logger = logging.getLogger(__name__)
 HttpGetFn = Callable[[str, dict[str, Any], float], Awaitable[dict[str, Any]]]
 
 
-async def _default_http_get(url: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+class ForecastResult(BaseModel):
+    """气象查询结果，显式携带数据来源与降级标志，避免并发下的可变状态。"""
+
+    days: list[WeatherDay] = Field(default_factory=list)
+    provider: str
+    degraded: bool = False
+    degrade_reason: str = ""
+
+
+async def _default_http_get(
+    url: str, params: dict[str, Any], timeout: float
+) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.get(url, params=params)
         resp.raise_for_status()
@@ -88,7 +100,9 @@ def rank_date_windows(
         window_end = window_start + dt.timedelta(days=days_n - 1)
 
     by_date: dict[str, WeatherDay] = {d.date: d for d in forecast}
-    max_forecast_date = max((dt.date.fromisoformat(d.date) for d in forecast), default=None)
+    max_forecast_date = max(
+        (dt.date.fromisoformat(d.date) for d in forecast), default=None
+    )
 
     total_slots = (window_end - window_start).days + 1 - days_n + 1
     options: list[DateWindowOption] = []
@@ -96,13 +110,15 @@ def rank_date_windows(
     for offset in range(max(1, total_slots)):
         s_date = window_start + dt.timedelta(days=offset)
         e_date = s_date + dt.timedelta(days=days_n - 1)
-        date_strs = [(s_date + dt.timedelta(days=k)).isoformat() for k in range(days_n)]
+        date_strs = [
+            (s_date + dt.timedelta(days=k)).isoformat() for k in range(days_n)
+        ]
 
         known_days = [by_date[d_s] for d_s in date_strs if d_s in by_date]
         if max_forecast_date is None or len(known_days) < days_n:
             known_scores = [score_weather_day(d) for d in known_days]
             missing_cnt = days_n - len(known_days)
-            blended_score = round((sum(known_scores) + 78 * missing_cnt) / days_n)
+            blended_score = round((sum(known_scores) + 75 * missing_cnt) / days_n)
             known_rainy = sum(1 for d in known_days if d.is_rainy)
             options.append(
                 DateWindowOption(
@@ -112,8 +128,8 @@ def rank_date_windows(
                     confidence="climate_only",
                     rainy_days=known_rainy,
                     reason=(
-                        f"{s_date.isoformat()} 至 {e_date.isoformat()} 超出 16 天气象预报窗口，"
-                        "当前为季节气候特征参考（非实时预报），建议临近出发前复查。"
+                        f"{s_date.isoformat()} 至 {e_date.isoformat()} 超出气象预报覆盖范围"
+                        "（无预报数据），建议临近出发前复查天气。"
                     ),
                     weather_days=known_days,
                 )
@@ -130,8 +146,8 @@ def rank_date_windows(
         summary_weather = "/".join(dict.fromkeys(d.day_weather for d in slice_days))
         far_tag = "（含 8~16 天远期参考）" if conf == "medium" else ""
         reason = (
-            f"{s_date.strftime('%m/%d')}-{e_date.strftime('%m/%d')} 主要天气 {summary_weather}，"
-            f"雨天 {rainy_cnt} 天，综合适宜度 {avg_score} 分{far_tag}"
+            f"{s_date.strftime('%m/%d')}-{e_date.strftime('%m/%d')} 主要天气 "
+            f"{summary_weather}，雨天 {rainy_cnt} 天，综合适宜度 {avg_score} 分{far_tag}"
         )
         options.append(
             DateWindowOption(
@@ -146,7 +162,11 @@ def rank_date_windows(
         )
 
     options.sort(
-        key=lambda o: (0 if o.confidence == "climate_only" else 1, o.score, -o.rainy_days),
+        key=lambda o: (
+            0 if o.confidence == "climate_only" else 1,
+            o.score,
+            -o.rainy_days,
+        ),
         reverse=True,
     )
     return options[: max(1, top_k)]
@@ -168,7 +188,9 @@ class OpenMeteoProvider(WeatherProvider):
     provider_name = "open_meteo"
     ENDPOINT = "https://api.open-meteo.com/v1/forecast"
 
-    def __init__(self, timeout_seconds: float = 8.0, http_get: HttpGetFn | None = None) -> None:
+    def __init__(
+        self, timeout_seconds: float = 8.0, http_get: HttpGetFn | None = None
+    ) -> None:
         self.timeout_seconds = timeout_seconds
         self._http_get = http_get or _default_http_get
 
@@ -197,12 +219,32 @@ class OpenMeteoProvider(WeatherProvider):
 
         result: list[WeatherDay] = []
         for idx, date_str in enumerate(times[:forecast_days]):
-            code = int(codes[idx]) if idx < len(codes) and codes[idx] is not None else 1
+            code = (
+                int(codes[idx])
+                if idx < len(codes) and codes[idx] is not None
+                else 1
+            )
             cn_weather, code_rainy = _wmo_code_to_cn(code)
-            tmax = float(tmax_list[idx]) if idx < len(tmax_list) and tmax_list[idx] is not None else 20.0
-            tmin = float(tmin_list[idx]) if idx < len(tmin_list) and tmin_list[idx] is not None else 10.0
-            pprob = int(pprob_list[idx]) if idx < len(pprob_list) and pprob_list[idx] is not None else 0
-            psum = float(psum_list[idx]) if idx < len(psum_list) and psum_list[idx] is not None else 0.0
+            tmax = (
+                float(tmax_list[idx])
+                if idx < len(tmax_list) and tmax_list[idx] is not None
+                else 20.0
+            )
+            tmin = (
+                float(tmin_list[idx])
+                if idx < len(tmin_list) and tmin_list[idx] is not None
+                else 10.0
+            )
+            pprob = (
+                int(pprob_list[idx])
+                if idx < len(pprob_list) and pprob_list[idx] is not None
+                else 0
+            )
+            psum = (
+                float(psum_list[idx])
+                if idx < len(psum_list) and psum_list[idx] is not None
+                else 0.0
+            )
             is_rainy = code_rainy or pprob >= 65 or psum >= 3.0
             conf: WeatherConfidence = "high" if idx < 7 else "medium"
 
@@ -225,7 +267,7 @@ class OpenMeteoProvider(WeatherProvider):
 
 
 class MockWeatherProvider(WeatherProvider):
-    """确定性 16 天离线气象提供者（按城市名称哈希形成稳定天气差异）。"""
+    """确定性 16 天离线气象提供者（仅在显式 mock 模式下使用）。"""
 
     provider_name = "mock"
 
@@ -241,7 +283,9 @@ class MockWeatherProvider(WeatherProvider):
         for idx in range(forecast_days):
             d_str = (base + dt.timedelta(days=idx)).isoformat()
             rainy_slot = ((idx + seed) % 6) == 2
-            cn_weather = "小雨" if rainy_slot else ("晴" if (idx + seed) % 2 == 0 else "多云")
+            cn_weather = (
+                "小雨" if rainy_slot else ("晴" if (idx + seed) % 2 == 0 else "多云")
+            )
             tmax = round(base_tmax + ((idx % 4) - 1.5), 1)
             tmin = round(tmax - 8.5, 1)
             pprob = 75 if rainy_slot else 10
@@ -286,7 +330,7 @@ class AMapWeatherProvider(WeatherProvider):
 
 
 class WeatherService:
-    """多日气象门面：封装 Open-Meteo/AMap/Mock 降级、3 小时 SQLite 缓存与窗口打分推荐。"""
+    """多日气象门面：在线失败诚实降级为 climate_only，不编造逐日天气。"""
 
     CACHE_TTL_SECONDS = 10800
 
@@ -307,13 +351,12 @@ class WeatherService:
         else:
             self.provider = MockWeatherProvider()
 
+        is_open_meteo = self.provider.provider_name == "open_meteo"
         self._amap_fallback: WeatherProvider | None = (
             AMapWeatherProvider(settings=self.settings)
-            if (self.provider.provider_name == "open_meteo" and self.settings.effective_amap_mode == "mcp")
+            if (is_open_meteo and self.settings.effective_amap_mode == "mcp")
             else None
         )
-        self._fallback = MockWeatherProvider()
-        self.last_used_provider: str = self.provider.provider_name
         self.cache = cache or SQLiteCache(
             db_path=self.settings.resolved_cache_db_path,
             default_ttl=self.CACHE_TTL_SECONDS,
@@ -321,49 +364,59 @@ class WeatherService:
 
     async def get_forecast(
         self, city: str, location: GeoPoint, days: int = 16
-    ) -> list[WeatherDay]:
+    ) -> ForecastResult:
+        p_name = self.provider.provider_name
         payload = {
-            "provider": self.provider.provider_name,
+            "provider": p_name,
             "city": city.strip(),
             "coord": f"{location.lng:.3f},{location.lat:.3f}",
             "days": days,
         }
         cached = await self.cache.get("weather_v2", payload)
         if cached:
-            self.last_used_provider = self.provider.provider_name
-            return [WeatherDay.model_validate(item) for item in cached]
+            return ForecastResult(
+                days=[WeatherDay.model_validate(item) for item in cached],
+                provider=p_name,
+                degraded=False,
+            )
 
         try:
-            res = await self.provider.get_forecast(city=city, location=location, days=days)
+            res = await self.provider.get_forecast(
+                city=city, location=location, days=days
+            )
             if not res:
                 raise RuntimeError("Upstream weather provider returned empty forecast")
-            self.last_used_provider = self.provider.provider_name
             await self.cache.set(
                 "weather_v2",
                 payload,
                 [w.model_dump() for w in res],
                 ttl=self.CACHE_TTL_SECONDS,
             )
-            return res
+            return ForecastResult(days=res, provider=p_name, degraded=False)
         except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Weather provider %s failed (%s): %s",
-                self.provider.provider_name,
-                city,
-                exc,
-            )
+            logger.warning("Weather provider %s failed (%s): %s", p_name, city, exc)
             if self._amap_fallback is not None:
                 try:
                     amap_res = await self._amap_fallback.get_forecast(
                         city=city, location=location, days=days
                     )
                     if amap_res:
-                        self.last_used_provider = self._amap_fallback.provider_name
-                        return amap_res
+                        return ForecastResult(
+                            days=amap_res,
+                            provider=self._amap_fallback.provider_name,
+                            degraded=True,
+                            degrade_reason=str(exc),
+                        )
                 except Exception as amap_exc:  # noqa: BLE001
-                    logger.warning("AMap weather fallback also failed (%s): %s", city, amap_exc)
-            self.last_used_provider = self._fallback.provider_name
-            return await self._fallback.get_forecast(city=city, location=location, days=days)
+                    logger.warning(
+                        "AMap weather fallback also failed (%s): %s", city, amap_exc
+                    )
+            return ForecastResult(
+                days=[],
+                provider="climate_only",
+                degraded=True,
+                degrade_reason=str(exc),
+            )
 
     async def recommend_date_windows(
         self,
@@ -374,9 +427,9 @@ class WeatherService:
         trip_days: int,
         top_k: int = 3,
     ) -> list[DateWindowOption]:
-        forecast = await self.get_forecast(city=city, location=location, days=16)
+        forecast_res = await self.get_forecast(city=city, location=location, days=16)
         return rank_date_windows(
-            forecast=forecast,
+            forecast=forecast_res.days,
             window_start=window_start,
             window_end=window_end,
             trip_days=trip_days,

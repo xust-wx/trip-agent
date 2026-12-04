@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +11,10 @@ from trip_agent.core import Settings, SQLiteCache
 from trip_agent.tools.search import (
     BochaSearchProvider,
     DuckDuckGoSearchProvider,
+    SearchResponse,
     SearchResult,
     SearchService,
+    TavilySearchProvider,
     format_search_results_for_prompt,
 )
 
@@ -68,26 +71,42 @@ async def test_bocha_provider_parses_real_response_structure() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ddg_timeout_circuit_breaks_to_mock(tmp_path: Path) -> None:
+async def test_ddg_timeout_opens_circuit_breaker_without_mock_fabrication(tmp_path: Path) -> None:
+    calls = 0
+
     async def slow_ddg(query: str, max_results: int) -> list[SearchResult]:
+        nonlocal calls
+        calls += 1
         await asyncio.sleep(2.0)
         return []
 
-    ddg = DuckDuckGoSearchProvider(timeout_seconds=0.1, search_fn=slow_ddg)
+    ddg = DuckDuckGoSearchProvider(
+        timeout_seconds=0.1, cooldown_seconds=60.0, search_fn=slow_ddg
+    )
     service = SearchService(
         settings=Settings(search_mode="duckduckgo", cache_db_path=str(tmp_path / "s.db")),
         provider=ddg,
         cache=SQLiteCache(tmp_path / "s.db"),
     )
-    results = await service.search("北京 故宫 预约 攻略", max_results=3)
-    assert len(results) >= 1
-    assert results[0].source_provider == "mock"
-    assert results[0].url.startswith("http")
-    assert service.last_used_provider == "mock"
+    resp1 = await service.search("北京 故宫 预约 攻略", max_results=3)
+    assert isinstance(resp1, SearchResponse)
+    assert resp1.results == []
+    assert resp1.degraded is True
+    assert resp1.provider == "duckduckgo"
+    assert calls == 1
+
+    # 冷却期内第二次调用必须立刻熔断短路，不得再进入 slow_ddg 阻塞
+    t0 = time.monotonic()
+    resp2 = await service.search("杭州 西湖 预约 攻略", max_results=3)
+    elapsed = time.monotonic() - t0
+    assert resp2.results == []
+    assert resp2.degraded is True
+    assert calls == 1
+    assert elapsed < 0.05
 
 
 @pytest.mark.asyncio
-async def test_search_service_uses_sqlite_cache(tmp_path: Path) -> None:
+async def test_mock_search_returns_empty_on_unlisted_city_and_uses_cache(tmp_path: Path) -> None:
     cache = SQLiteCache(tmp_path / "s_cache.db")
     service = SearchService(
         settings=Settings(search_mode="mock", cache_db_path=str(tmp_path / "s_cache.db")),
@@ -95,15 +114,18 @@ async def test_search_service_uses_sqlite_cache(tmp_path: Path) -> None:
     )
     r1 = await service.search("杭州 西湖 餐厅推荐", max_results=3)
     r2 = await service.search("杭州 西湖 餐厅推荐", max_results=3)
-    assert len(r1) == len(r2) >= 1
+    assert r1.degraded is False and r1.provider == "mock"
+    assert len(r1.results) == len(r2.results) >= 1
     assert cache.stats.hits == 1
+
+    # 未收录城市查询（如大理）在 Mock 下不得错返杭州/西安攻略，应返回空
+    r_dali = await service.search("大理 洱海 攻略", max_results=3)
+    assert r_dali.results == []
 
 
 @pytest.mark.asyncio
 async def test_sdk_exceptions_null_bocha_and_tag_attributes_handled(tmp_path: Path) -> None:
     from ddgs.exceptions import DDGSException
-
-    from trip_agent.tools.search import TavilySearchProvider
 
     malicious_attr = SearchResult(
         title="绕过测试",
@@ -124,7 +146,8 @@ async def test_sdk_exceptions_null_bocha_and_tag_attributes_handled(tmp_path: Pa
         cache=SQLiteCache(tmp_path / "s_err1.db"),
     )
     res_ddg = await svc_ddg.search("西安 陕历博 预约", max_results=2)
-    assert len(res_ddg) >= 1 and svc_ddg.last_used_provider == "mock"
+    assert res_ddg.results == []
+    assert res_ddg.degraded is True and res_ddg.provider == "duckduckgo"
 
     async def null_bocha_post(
         url: str, headers: dict[str, str], json_body: dict[str, Any], timeout: float
@@ -137,7 +160,8 @@ async def test_sdk_exceptions_null_bocha_and_tag_attributes_handled(tmp_path: Pa
         cache=SQLiteCache(tmp_path / "s_err2.db"),
     )
     res_bocha = await svc_bocha.search("厦门 鼓浪屿 船票", max_results=2)
-    assert len(res_bocha) >= 1 and svc_bocha.last_used_provider == "mock"
+    assert res_bocha.results == []
+    assert res_bocha.degraded is True and res_bocha.provider == "bocha"
 
     svc_empty_tavily = SearchService(
         settings=Settings(search_mode="tavily", cache_db_path=str(tmp_path / "s_err3.db")),
@@ -145,4 +169,5 @@ async def test_sdk_exceptions_null_bocha_and_tag_attributes_handled(tmp_path: Pa
         cache=SQLiteCache(tmp_path / "s_err3.db"),
     )
     res_tv = await svc_empty_tavily.search("上海 外滩 亮灯", max_results=2)
-    assert len(res_tv) >= 1 and svc_empty_tavily.last_used_provider == "mock"
+    assert res_tv.results == []
+    assert res_tv.degraded is True and res_tv.provider == "tavily"

@@ -10,6 +10,7 @@ import pytest
 from trip_agent.core import Settings, SQLiteCache
 from trip_agent.schemas import GeoPoint, WeatherDay
 from trip_agent.tools.weather import (
+    ForecastResult,
     OpenMeteoProvider,
     WeatherService,
     rank_date_windows,
@@ -60,7 +61,7 @@ def test_rank_date_windows_avoids_rain_and_handles_far_future_climate() -> None:
     assert opts[0].start_date == (today + dt.timedelta(days=4)).isoformat()
     assert opts[0].score > opts[1].score
 
-    # 超过 16 天远期窗口 -> 气候兜底
+    # 超过 16 天远期窗口 -> 诚实标注无预报数据
     far_opts = rank_date_windows(
         forecast,
         window_start=today + dt.timedelta(days=30),
@@ -69,7 +70,7 @@ def test_rank_date_windows_avoids_rain_and_handles_far_future_climate() -> None:
         top_k=1,
     )
     assert far_opts[0].confidence == "climate_only"
-    assert "非实时预报" in far_opts[0].reason
+    assert "无预报数据" in far_opts[0].reason
 
 
 @pytest.mark.asyncio
@@ -101,22 +102,26 @@ async def test_open_meteo_parses_real_daily_payload_and_caches(tmp_path: Path) -
         provider=provider,
         cache=cache,
     )
-    days = await service.get_forecast("杭州", GeoPoint(lng=120.15, lat=30.28), days=8)
-    assert len(days) == 8
-    assert days[0].confidence == "high"
-    assert days[7].confidence == "medium"
-    assert days[2].is_rainy is True
-    assert days[3].day_weather == "大雨"
+    res = await service.get_forecast("杭州", GeoPoint(lng=120.15, lat=30.28), days=8)
+    assert isinstance(res, ForecastResult)
+    assert res.provider == "open_meteo"
+    assert res.degraded is False
+    assert len(res.days) == 8
+    assert res.days[0].confidence == "high"
+    assert res.days[7].confidence == "medium"
+    assert res.days[2].is_rainy is True
+    assert res.days[3].day_weather == "大雨"
 
-    # 第二次读取命中 SQLite 缓存，不发 HTTP 请求
-    days_cached = await service.get_forecast("杭州", GeoPoint(lng=120.15, lat=30.28), days=8)
-    assert len(days_cached) == 8
+    res_cached = await service.get_forecast("杭州", GeoPoint(lng=120.15, lat=30.28), days=8)
+    assert len(res_cached.days) == 8
     assert call_count == 1
     assert cache.stats.hits == 1
 
 
 @pytest.mark.asyncio
-async def test_open_meteo_passes_shanghai_tz_and_degrades_on_timeout(tmp_path: Path) -> None:
+async def test_online_weather_failure_degrades_to_climate_only_without_mock_fabrication(
+    tmp_path: Path,
+) -> None:
     captured_params: dict[str, object] = {}
 
     async def fake_get(url: str, params: dict[str, object], timeout: float) -> dict[str, Any]:
@@ -129,9 +134,34 @@ async def test_open_meteo_passes_shanghai_tz_and_degrades_on_timeout(tmp_path: P
         provider=provider,
         cache=SQLiteCache(tmp_path / "w.db"),
     )
-    days = await service.get_forecast("杭州", GeoPoint(lng=120.15, lat=30.28))
+    res = await service.get_forecast("杭州", GeoPoint(lng=120.15, lat=30.28))
     assert captured_params.get("timezone") == "Asia/Shanghai"
-    assert len(days) == 16  # 超时后自动降级至 Mock 兜底，不崩溃
+    # 在线失败不得回落 Mock 编造逐日预报
+    assert res.degraded is True
+    assert res.provider == "climate_only"
+    assert res.days == []
+
+    today = dt.date(2026, 12, 4)
+    win_opts = await service.recommend_date_windows(
+        "杭州",
+        GeoPoint(lng=120.15, lat=30.28),
+        window_start=today + dt.timedelta(days=1),
+        window_end=today + dt.timedelta(days=5),
+        trip_days=3,
+    )
+    assert len(win_opts) >= 1
+    assert win_opts[0].confidence == "climate_only"
+    assert "无预报数据" in win_opts[0].reason
+
+    # 显式 mock 模式正常返回 16 天确定性 Mock 预报
+    mock_svc = WeatherService(
+        settings=Settings(weather_mode="mock", cache_db_path=str(tmp_path / "w_m.db")),
+        cache=SQLiteCache(tmp_path / "w_m.db"),
+    )
+    mock_res = await mock_svc.get_forecast("杭州", GeoPoint(lng=120.15, lat=30.28))
+    assert mock_res.provider == "mock"
+    assert mock_res.degraded is False
+    assert len(mock_res.days) == 16
 
 
 @pytest.mark.asyncio
@@ -139,7 +169,6 @@ async def test_amap_weather_mode_empty_guard_and_partial_far_window_ranking(
     tmp_path: Path,
 ) -> None:
     today = dt.date(2026, 12, 3)
-    # 构造 16 天有轻度降雨的真实预报（得分约 70），验证超出 16 天的 climate_only 不会反超排第一
     rainy_forecast = [
         WeatherDay(
             date=(today + dt.timedelta(days=i)).isoformat(),
@@ -160,12 +189,12 @@ async def test_amap_weather_mode_empty_guard_and_partial_far_window_ranking(
         trip_days=3,
         top_k=4,
     )
-    # 完整有实时预报的窗口 (day 13..15) 应排在无实时数据的 climate_only 窗口之前，且部分命中天保留在 weather_days
     assert mixed[0].confidence != "climate_only"
-    partial_opt = next(o for o in mixed if o.start_date == (today + dt.timedelta(days=14)).isoformat())
+    partial_opt = next(
+        o for o in mixed if o.start_date == (today + dt.timedelta(days=14)).isoformat()
+    )
     assert len(partial_opt.weather_days) == 2
 
-    # 验证空列表响应不会被缓存，且自动降级到兜底源
     async def empty_get(url: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
         return {"daily": {"time": []}}
 
@@ -174,15 +203,16 @@ async def test_amap_weather_mode_empty_guard_and_partial_far_window_ranking(
         provider=OpenMeteoProvider(http_get=empty_get),
         cache=SQLiteCache(tmp_path / "w_emp.db"),
     )
-    fallback_days = await svc_empty.get_forecast("北京", GeoPoint(lng=116.39, lat=39.91))
-    assert len(fallback_days) >= 4
-    assert svc_empty.last_used_provider == "mock"
+    empty_res = await svc_empty.get_forecast("北京", GeoPoint(lng=116.39, lat=39.91))
+    assert empty_res.degraded is True
+    assert empty_res.provider == "climate_only"
+    assert empty_res.days == []
 
-    # 验证 weather_mode="amap" 走高德天气分支（而非直接变 mock）
     svc_amap = WeatherService(
         settings=Settings(weather_mode="amap", cache_db_path=str(tmp_path / "w_amap.db")),
         cache=SQLiteCache(tmp_path / "w_amap.db"),
     )
-    amap_days = await svc_amap.get_forecast("北京", GeoPoint(lng=116.39, lat=39.91))
-    assert len(amap_days) >= 3
+    amap_res = await svc_amap.get_forecast("北京", GeoPoint(lng=116.39, lat=39.91))
+    assert len(amap_res.days) >= 3
     assert svc_amap.provider.provider_name == "amap"
+    assert amap_res.provider == "amap"

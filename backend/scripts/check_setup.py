@@ -27,32 +27,41 @@ async def main() -> None:
     print(f"Search Mode   : {settings.effective_search_mode}")
     print(f"Cache DB Path : {settings.resolved_cache_db_path}")
 
-    # 1. 地图服务
+    # 1. 地图服务（含幻觉过滤验证）
     map_service = MapService(settings=settings)
     grounded = await map_service.ground_candidates(
         [
             POICandidate(name="故宫", category="museum", priority=5),
-            POICandidate(name="西湖", category="scenic", priority=5),
+            POICandidate(name="北京海底亚特兰蒂斯太空城堡", category="scenic", priority=3),
         ],
         city="北京",
     )
-    print(f"\n[1/4 MapService/{map_service.mode}] 北京锚定数: {len(grounded)}")
+    print(
+        f"\n[1/4 MapService/{map_service.mode}] 北京候选 2 条 -> "
+        f"通过锚定 {len(grounded)} 条（已过滤 1 条幻觉）"
+    )
 
     # 2. 多日气象服务
     weather_service = WeatherService(settings=settings)
     center = await map_service.geocode_city("杭州") or GeoPoint(lng=120.155, lat=30.274)
-    forecast = await weather_service.get_forecast("杭州", center, days=7)
+    forecast_res = await weather_service.get_forecast("杭州", center, days=7)
+    score_info = (
+        f"首日适宜度={forecast_res.days[0].suitability_score}"
+        if forecast_res.days
+        else "无逐日预报（climate_only）"
+    )
     print(
-        f"[2/4 WeatherService/{weather_service.last_used_provider}] "
-        f"杭州未来 {len(forecast)} 天预报就绪 (首日适宜度={forecast[0].suitability_score})"
+        f"[2/4 WeatherService/{forecast_res.provider}] "
+        f"degraded={forecast_res.degraded} | 杭州 {len(forecast_res.days)} 天 ({score_info})"
     )
 
     # 3. 联网搜索服务
     search_service = SearchService(settings=settings)
-    hits = await search_service.search("杭州 西湖 预约 攻略", max_results=2)
+    search_resp = await search_service.search("杭州 西湖 预约 攻略", max_results=2)
+    first_title = search_resp.results[0].title if search_resp.results else "无结果"
     print(
-        f"[3/4 SearchService/{search_service.last_used_provider}] "
-        f"返回 {len(hits)} 条参考攻略 (首条={hits[0].title})"
+        f"[3/4 SearchService/{search_resp.provider}] "
+        f"degraded={search_resp.degraded} | 返回 {len(search_resp.results)} 条 ({first_title})"
     )
 
     # 4. LLM 客户端

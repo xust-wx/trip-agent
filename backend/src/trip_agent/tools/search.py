@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from trip_agent.core.cache import SQLiteCache
 from trip_agent.core.config import Settings, get_settings
@@ -16,6 +17,7 @@ from trip_agent.core.config import Settings, get_settings
 logger = logging.getLogger(__name__)
 
 _TAG_ESCAPE_RE = re.compile(r"</?\s*external_search_data\b[^>]*>", re.IGNORECASE)
+_GENERIC_QUERY_TOKENS = {"攻略", "推荐", "旅游", "预约", "美食", "餐厅", "景点", "避坑"}
 
 HttpPostFn = Callable[
     [str, dict[str, str], dict[str, Any], float], Awaitable[dict[str, Any]]
@@ -42,6 +44,15 @@ class SearchResult(BaseModel):
     url: str
     snippet: str
     source_provider: str
+
+
+class SearchResponse(BaseModel):
+    """搜索服务返回载荷，显式携带数据来源与降级标志。"""
+
+    results: list[SearchResult] = Field(default_factory=list)
+    provider: str
+    degraded: bool = False
+    degrade_reason: str = ""
 
 
 def _sanitize_text(text: str) -> str:
@@ -98,7 +109,11 @@ class BochaSearchProvider(SearchProvider):
             "summary": True,
         }
         payload = await self._http_post(self.ENDPOINT, headers, body, self.timeout_seconds)
-        data_obj = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict) or payload.get("code") not in (None, 200) or payload.get("data") is None:
+            raise RuntimeError(
+                f"Bocha API error: code={payload.get('code') if isinstance(payload, dict) else 'invalid'}"
+            )
+        data_obj = payload.get("data")
         web_pages = data_obj.get("webPages") if isinstance(data_obj, dict) else None
         items = (web_pages.get("value") if isinstance(web_pages, dict) else None) or []
         results: list[SearchResult] = []
@@ -131,11 +146,11 @@ class TavilySearchProvider(SearchProvider):
             raise ValueError("TAVILY_API_KEY is required for TavilySearchProvider")
         from tavily import AsyncTavilyClient
 
-        client = AsyncTavilyClient(api_key=self.api_key)
-        resp = await asyncio.wait_for(
-            client.search(query=query, max_results=max_results),
-            timeout=self.timeout_seconds,
-        )
+        async with AsyncTavilyClient(api_key=self.api_key) as client:
+            resp = await asyncio.wait_for(
+                client.search(query=query, max_results=max_results),
+                timeout=self.timeout_seconds,
+            )
         items = resp.get("results") or []
         return [
             SearchResult(
@@ -150,17 +165,20 @@ class TavilySearchProvider(SearchProvider):
 
 
 class DuckDuckGoSearchProvider(SearchProvider):
-    """免费 DuckDuckGo 兜底（国内无代理易不可达，强制 3 秒严格超时熔断）。"""
+    """免费 DuckDuckGo 兜底（国内无代理易不可达，带严格超时与进程内熔断冷却）。"""
 
     provider_name = "duckduckgo"
 
     def __init__(
         self,
         timeout_seconds: float = 3.0,
+        cooldown_seconds: float = 300.0,
         search_fn: DdgSearchFn | None = None,
     ) -> None:
         self.timeout_seconds = timeout_seconds
+        self.cooldown_seconds = cooldown_seconds
         self._search_fn = search_fn or self._run_ddgs
+        self._circuit_open_until: float = 0.0
 
     async def _run_ddgs(self, query: str, max_results: int) -> list[SearchResult]:
         from ddgs import DDGS
@@ -184,79 +202,98 @@ class DuckDuckGoSearchProvider(SearchProvider):
         ]
 
     async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
-        return await asyncio.wait_for(
-            self._search_fn(query, max_results),
-            timeout=self.timeout_seconds,
-        )
+        now = time.monotonic()
+        if now < self._circuit_open_until:
+            raise RuntimeError("DDG circuit breaker open (cooling down)")
+        try:
+            return await asyncio.wait_for(
+                self._search_fn(query, max_results),
+                timeout=self.timeout_seconds,
+            )
+        except Exception:
+            self._circuit_open_until = time.monotonic() + self.cooldown_seconds
+            raise
 
 
 _MOCK_GUIDES: list[dict[str, str]] = [
     {
         "city": "北京",
-        "title": "北京故宫与国家博物馆最新预约与避坑指南",
-        "url": "https://www.dpm.org.cn/Visit.html",
-        "snippet": "故宫博物院与国家博物馆均实行实名预约制，提前7天放票，周一例行闭馆；建议携带身份证从东华门绕行午门安检更快。",
+        "title": "北京故宫与国家博物馆预约与游览提示（离线示例）",
+        "url": "https://www.dpm.org.cn/",
+        "snippet": (
+            "故宫博物院与国家博物馆均实行实名预约制，周一例行闭馆；"
+            "建议携带身份证原件按预约时段从午门或东华门步行前往。"
+        ),
     },
     {
         "city": "北京",
-        "title": "北京地道烤鸭与铜锅涮肉口碑清单",
-        "url": "https://travel.example.com/beijing-food-guide",
-        "snippet": "四季民福故宫店景观佳但需提前线上取号；南门涮肉天坛店适合游览天坛后就餐。",
+        "title": "北京烤鸭与铜锅涮肉口碑餐厅参考（离线示例）",
+        "url": "https://www.visitbeijing.com.cn/",
+        "snippet": "四季民福故宫店与南门涮肉天坛店常需排队，建议错峰或提前线上取号。",
     },
     {
         "city": "杭州",
-        "title": "杭州西湖、灵隐寺出行与预约避坑攻略",
-        "url": "https://westlake.hangzhou.gov.cn/guide",
-        "snippet": "西湖景区周末实行机动车单双号限行，强烈建议地铁+共享单车/步行；灵隐飞来峰建议早8点前抵达避开旅行团。",
+        "title": "杭州西湖与灵隐寺出行预约提示（离线示例）",
+        "url": "https://westlake.hangzhou.gov.cn/",
+        "snippet": (
+            "西湖景区周末实行机动车限行，建议地铁换乘或骑行；"
+            "灵隐飞来峰建议早 8 点前抵达避开人流。"
+        ),
     },
     {
         "city": "杭州",
-        "title": "杭州杭帮菜本地人口碑餐厅推荐",
-        "url": "https://travel.example.com/hangzhou-dining",
-        "snippet": "福缘居酒楼（脆皮大肠）、新白鹿及湖滨银泰片区餐厅性价比高，西湖醋鱼建议谨慎点单。",
+        "title": "杭州杭帮菜口碑餐厅参考（离线示例）",
+        "url": "https://wgly.hangzhou.gov.cn/",
+        "snippet": "福缘居酒楼（河坊街）与新白鹿湖滨银泰店性价比高，靠近西湖景区。",
     },
     {
         "city": "成都",
-        "title": "成都大熊猫基地与三星堆预约交通提示",
-        "url": "https://www.panda.org.cn/visit",
-        "snippet": "熊猫基地上午花花等大熊猫活跃度最高，建议7:30入园；春熙路/太古里周边地铁直达各核心景点。",
+        "title": "成都大熊猫基地预约与交通提示（离线示例）",
+        "url": "https://www.panda.org.cn/",
+        "snippet": "熊猫基地上午大熊猫活跃度更高，建议早间入园；春熙路地铁可直达多个核心商圈。",
     },
     {
         "city": "西安",
-        "title": "西安陕西历史博物馆与兵马俑预约攻略",
-        "url": "https://www.sxhm.com/guide",
-        "snippet": "陕历博门票极紧俏需提前预约（周一闭馆）；大唐不夜城适合晚间19:00后游览。",
+        "title": "西安陕西历史博物馆与兵马俑预约提示（离线示例）",
+        "url": "https://www.sxhm.com/",
+        "snippet": "陕历博实行预约购票且周一闭馆；大唐不夜城适合 19:00 后夜间游览。",
     },
     {
         "city": "厦门",
-        "title": "厦门鼓浪屿船票官方购买避坑提示",
-        "url": "https://xmferry.com/notice",
-        "snippet": "游客前往鼓浪屿须从邮轮中心厦鼓码头或第一码头乘船，切勿轻信黄牛高价套票；八市海鲜注意明码标价。",
+        "title": "厦门鼓浪屿船票官方购票避坑提示（离线示例）",
+        "url": "https://www.xmferry.com/",
+        "snippet": "前往鼓浪屿请通过官方码头购票乘船，勿轻信黄牛高价套票。",
     },
     {
         "city": "上海",
-        "title": "上海外滩、上博东馆预约与夜景观赏时间",
-        "url": "https://www.shanghaimuseum.net/visit",
-        "snippet": "外滩万国建筑群景观灯通常18:00/19:00开启至22:00；上海博物馆周二闭馆需注意区分。",
+        "title": "上海外滩、上博东馆预约与闭馆提示（离线示例）",
+        "url": "https://www.shanghaimuseum.net/",
+        "snippet": (
+            "外滩景观灯通常晚间开启至 22:00；"
+            "上海博物馆东馆每周二闭馆（人民广场馆每周一闭馆，国定节假日除外）。"
+        ),
     },
 ]
 
 
 class MockSearchProvider(SearchProvider):
-    """离线高保真攻略与口碑检索兜底源。"""
+    """离线高保真攻略与口碑检索兜底源（仅在显式 mock 模式下使用）。"""
 
     provider_name = "mock"
 
     async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
         q = query.strip()
         city_hits = [item for item in _MOCK_GUIDES if item["city"] in q]
+        specific_tokens = [
+            tok for tok in q.split() if tok and tok not in _GENERIC_QUERY_TOKENS
+        ]
         token_hits = [
             item
             for item in _MOCK_GUIDES
             if item not in city_hits
-            and any(tok in item["title"] + item["snippet"] for tok in q.split())
+            and any(tok in item["title"] + item["snippet"] for tok in specific_tokens)
         ]
-        matched = (city_hits + token_hits) or _MOCK_GUIDES[:max_results]
+        matched = city_hits + token_hits
         return [
             SearchResult(
                 title=item["title"],
@@ -269,7 +306,7 @@ class MockSearchProvider(SearchProvider):
 
 
 class SearchService:
-    """多源联网搜索门面：支持博查/Tavily/DDG(3s熔断)/Mock 自动降级与 6 小时 SQLite 缓存。"""
+    """多源联网搜索门面：在线失败返回空结果与 degraded=True，不伪造来源 URL。"""
 
     CACHE_TTL_SECONDS = 21600
 
@@ -295,42 +332,43 @@ class SearchService:
             else:
                 self.provider = MockSearchProvider()
 
-        self._fallback = MockSearchProvider()
-        self.last_used_provider: str = self.provider.provider_name
         self.cache = cache or SQLiteCache(
             db_path=self.settings.resolved_cache_db_path,
             default_ttl=self.CACHE_TTL_SECONDS,
         )
 
-    async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
+    async def search(self, query: str, max_results: int = 5) -> SearchResponse:
+        p_name = self.provider.provider_name
         payload = {
-            "provider": self.provider.provider_name,
+            "provider": p_name,
             "query": query.strip(),
             "max_results": max_results,
         }
         cached = await self.cache.get("web_search", payload)
-        if cached is not None:
-            self.last_used_provider = self.provider.provider_name
-            return [SearchResult.model_validate(item) for item in cached]
+        if cached:
+            return SearchResponse(
+                results=[SearchResult.model_validate(item) for item in cached],
+                provider=p_name,
+                degraded=False,
+            )
 
         try:
             hits = await self.provider.search(query=query, max_results=max_results)
-            if not hits and self.provider.provider_name != "mock":
-                raise RuntimeError("Empty search response from upstream provider")
-            self.last_used_provider = self.provider.provider_name
-            await self.cache.set(
-                "web_search",
-                payload,
-                [h.model_dump() for h in hits],
-                ttl=self.CACHE_TTL_SECONDS,
-            )
-            return hits
+            if hits:
+                await self.cache.set(
+                    "web_search",
+                    payload,
+                    [h.model_dump() for h in hits],
+                    ttl=self.CACHE_TTL_SECONDS,
+                )
+            return SearchResponse(results=hits, provider=p_name, degraded=False)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
-                "Search provider %s failed for query '%s', circuit-breaking to mock: %s",
-                self.provider.provider_name,
-                query,
-                exc,
+                "Search provider %s failed for query '%s': %s", p_name, query, exc
             )
-            self.last_used_provider = self._fallback.provider_name
-            return await self._fallback.search(query=query, max_results=max_results)
+            return SearchResponse(
+                results=[],
+                provider=p_name,
+                degraded=True,
+                degrade_reason=str(exc),
+            )

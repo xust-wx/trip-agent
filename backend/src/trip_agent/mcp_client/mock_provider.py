@@ -6,6 +6,7 @@ from typing import Any
 from trip_agent.mcp_client.base import MapProvider
 from trip_agent.mcp_client.mock_data import CITY_CENTERS, MOCK_POIS
 from trip_agent.schemas import GeoPoint, TransitLeg, TransportMode, WeatherDay
+from trip_agent.tools.date_parser import shanghai_today
 
 _CATEGORY_SYNONYMS: dict[str, tuple[str, ...]] = {
     "酒店": ("住宿", "宾馆酒店", "酒店"),
@@ -131,7 +132,7 @@ class MockMapProvider(MapProvider):
         return self._id_index.get(poi_id)
 
     async def get_weather(self, city: str) -> list[WeatherDay]:
-        today = dt.date.today()
+        today = shanghai_today()
         samples = [
             ("晴", "晴", "22", "11", False),
             ("多云", "阴", "20", "12", False),
