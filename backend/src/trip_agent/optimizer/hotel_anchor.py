@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -164,17 +165,44 @@ async def select_or_enrich_hotels(
         return ranked
 
     merged_by_id: dict[str, GroundedPOI] = {hotel.poi_id: hotel for hotel in deduped}
-    for raw_item in raw_hits:
-        grounded = await map_service._raw_to_grounded(
-            raw_item,
-            city=city,
-            fallback_category="hotel",
-            duration_min=30,
+    if raw_hits:
+        grounded_results = await asyncio.gather(
+            *(
+                map_service._raw_to_grounded(
+                    raw_item,
+                    city=city,
+                    fallback_category="hotel",
+                    duration_min=30,
+                )
+                for raw_item in raw_hits
+            ),
+            return_exceptions=True,
         )
-        if grounded is None or grounded.category != "hotel":
-            continue
-        if grounded.poi_id not in merged_by_id:
-            merged_by_id[grounded.poi_id] = grounded
+        for grounded in grounded_results:
+            if isinstance(grounded, BaseException):
+                if isinstance(
+                    grounded,
+                    (
+                        AMapAPIError,
+                        httpx.HTTPError,
+                        TimeoutError,
+                        RuntimeError,
+                        OSError,
+                        ValueError,
+                    ),
+                ):
+                    logger.warning(
+                        "Hotel grounding failed during around-search near %s: %s", city, grounded
+                    )
+                    continue
+                if isinstance(grounded, Exception):
+                    logger.warning("Unexpected hotel grounding error near %s: %s", city, grounded)
+                    continue
+                raise grounded
+            if grounded is None or grounded.category != "hotel":
+                continue
+            if grounded.poi_id not in merged_by_id:
+                merged_by_id[grounded.poi_id] = grounded
 
     enriched_ranked, _ = rank_hotels_by_centroid(
         list(merged_by_id.values()),

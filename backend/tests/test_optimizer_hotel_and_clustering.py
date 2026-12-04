@@ -8,6 +8,7 @@ import pytest
 
 from trip_agent.core import Settings
 from trip_agent.mcp_client import MapService
+from trip_agent.mcp_client.amap_mcp import AMapAPIError
 from trip_agent.optimizer.hotel_anchor import (
     rank_hotels_by_centroid,
     select_or_enrich_hotels,
@@ -154,3 +155,54 @@ async def test_select_or_enrich_hotels_handles_empty_candidates_and_empty_pois(
     res_no_pois = await select_or_enrich_hotels(svc, [], [h1], city="北京", days=2)
     assert [h.poi_id for h in res_no_pois] == ["H1"]
     spy_around.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_select_or_enrich_hotels_degrades_on_around_and_detail_errors(
+    tmp_path: Path,
+) -> None:
+    pois = [_make_poi("P1", "故宫", 116.397, 39.918, priority=5)]
+    far_hotel = _make_poi(
+        "H_FAR",
+        "远郊酒店",
+        116.150,
+        40.100,
+        category="hotel",
+        rating=4.9,
+        estimated_cost_cny=500,
+    )
+
+    # 1. search_around 抛出瞬态异常时降级保留现有候选
+    svc_around_fail = MapService(
+        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "h_fail1.db"))
+    )
+    svc_around_fail.search_around = AsyncMock(  # type: ignore[method-assign]
+        side_effect=AMapAPIError("rate limited")
+    )
+    res_around_fail = await select_or_enrich_hotels(
+        svc_around_fail, pois, [far_hotel], city="北京", days=3
+    )
+    assert [h.poi_id for h in res_around_fail] == ["H_FAR"]
+
+    # 2. search_around 成功但某家酒店 get_poi_detail 抛异常时，跳过失败项并保留其余成功对齐酒店
+    svc_detail_fail = MapService(
+        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "h_fail2.db"))
+    )
+    orig_get_detail = svc_detail_fail.get_poi_detail
+    failed_once = False
+
+    async def flaky_get_detail(poi_id: str) -> dict[str, object] | None:
+        nonlocal failed_once
+        if not failed_once:
+            failed_once = True
+            raise AMapAPIError("detail timeout")
+        return await orig_get_detail(poi_id)
+
+    svc_detail_fail.get_poi_detail = flaky_get_detail  # type: ignore[method-assign]
+    res_detail_fail = await select_or_enrich_hotels(
+        svc_detail_fail, pois, [far_hotel], city="北京", days=3
+    )
+    assert failed_once
+    assert len(res_detail_fail) >= 2
+    assert res_detail_fail[0].poi_id != "H_FAR"
+    assert any(h.poi_id == "H_FAR" for h in res_detail_fail)
