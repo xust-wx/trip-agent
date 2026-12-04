@@ -3,7 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from typing import Any, Self
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -13,9 +16,22 @@ from trip_agent.schemas import GeoPoint, TransitLeg, TransportMode, WeatherDay
 
 logger = logging.getLogger(__name__)
 
+_AMAP_TEXT_ERROR_CODES = (
+    "INVALID_USER_KEY",
+    "CUQPS_HAS_EXCEEDED_THE_LIMIT",
+    "DAILY_QUERY_OVER_LIMIT",
+    "INSUFFICIENT_PRIVILEGES",
+)
+
+TransportFactory = Callable[[str], AbstractAsyncContextManager[tuple[Any, Any]]]
+
+
+class AMapAPIError(RuntimeError):
+    """高德开放平台返回的业务错误（如限流、配额耗尽、Key 失效）。"""
+
 
 def _parse_mcp_result(result: Any) -> Any:
-    """将 MCP CallToolResult 统一解析为 Python dict / list。"""
+    """将 MCP CallToolResult 统一解析为 Python dict / list，并校验高德业务状态码。"""
     if getattr(result, "isError", False):
         texts = [getattr(c, "text", str(c)) for c in getattr(result, "content", [])]
         raise RuntimeError(f"AMap MCP tool error: {' '.join(texts)}")
@@ -27,9 +43,23 @@ def _parse_mcp_result(result: Any) -> Any:
             continue
         text = text.strip()
         try:
-            return json.loads(text)
+            data = json.loads(text)
         except json.JSONDecodeError:
+            if any(code in text for code in _AMAP_TEXT_ERROR_CODES):
+                raise AMapAPIError(f"AMap API error: {text}")
             return {"raw_text": text}
+
+        if isinstance(data, dict):
+            status = data.get("status")
+            infocode = data.get("infocode")
+            info = data.get("info") or data.get("errmsg") or ""
+            if (status is not None and str(status) == "0") or (
+                infocode is not None and str(infocode).strip() not in ("", "10000")
+            ):
+                raise AMapAPIError(
+                    f"AMap API error: status={status}, infocode={infocode}, info={info}"
+                )
+        return data
     return {}
 
 
@@ -54,36 +84,172 @@ def _parse_polyline(raw_polyline: str) -> list[GeoPoint]:
     return points
 
 
+@dataclass
+class _SessionRequest:
+    op: str  # "call_tool" | "list_tools"
+    tool_name: str
+    arguments: dict[str, Any]
+    future: asyncio.Future[Any]
+
+
 class AMapMCPProvider(MapProvider):
-    """通过官方 MCP Streamable HTTP 协议对接高德地图 MCP Server。"""
+    """通过官方 MCP Streamable HTTP 协议对接高德地图 MCP Server（支持长连接会话复用）。"""
 
     provider_name = "amap_mcp"
 
-    def __init__(self, endpoint_url: str, max_concurrency: int = 5) -> None:
-        if not endpoint_url or "key=" not in endpoint_url or endpoint_url.endswith("key="):
+    def __init__(
+        self,
+        endpoint_url: str,
+        max_concurrency: int = 5,
+        transport_factory: TransportFactory | None = None,
+        session_cls: type[Any] = ClientSession,
+    ) -> None:
+        if (
+            not endpoint_url
+            or "key=" not in endpoint_url
+            or endpoint_url.endswith("key=")
+        ):
             raise ValueError("AMap MCP endpoint requires a valid AMAP_API_KEY.")
         self.endpoint_url = endpoint_url
+        self._max_concurrency = max_concurrency
         self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._transport_factory: TransportFactory = (
+            transport_factory or streamable_http_client
+        )
+        self._session_cls = session_cls
+        self._session_lock = asyncio.Lock()
+        self._queue: asyncio.Queue[_SessionRequest | None] | None = None
+        self._owner_task: asyncio.Task[None] | None = None
+        self._ready_event: asyncio.Event | None = None
+        self._startup_error: BaseException | None = None
+
+    async def __aenter__(self) -> Self:
+        await self._ensure_session()
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.aclose()
+
+    async def _ensure_session(self) -> asyncio.Queue[_SessionRequest | None]:
+        async with self._session_lock:
+            if (
+                self._owner_task is not None
+                and not self._owner_task.done()
+                and self._queue is not None
+            ):
+                return self._queue
+
+            self._queue = asyncio.Queue()
+            self._ready_event = asyncio.Event()
+            self._startup_error = None
+            self._owner_task = asyncio.create_task(
+                self._run_session_owner(self._queue, self._ready_event)
+            )
+            await self._ready_event.wait()
+            if self._startup_error is not None:
+                err = self._startup_error
+                await self.aclose()
+                raise err
+            return self._queue
+
+    async def _run_session_owner(
+        self,
+        queue: asyncio.Queue[_SessionRequest | None],
+        ready_event: asyncio.Event,
+    ) -> None:
+        """在单一专用 Task 内维持 Streamable HTTP + ClientSession，防止 anyio 跨 Task 取消域冲突。"""
+        in_flight: set[asyncio.Task[None]] = set()
+        try:
+            async with (
+                self._transport_factory(self.endpoint_url) as (
+                    read_stream,
+                    write_stream,
+                ),
+                self._session_cls(read_stream, write_stream) as session,
+            ):
+                await session.initialize()
+                ready_event.set()
+
+                async def _dispatch(req: _SessionRequest) -> None:
+                    try:
+                        async with self._semaphore:
+                            if req.op == "list_tools":
+                                resp = await session.list_tools()
+                                res: Any = [tool.name for tool in resp.tools]
+                            else:
+                                raw_res = await session.call_tool(
+                                    req.tool_name, arguments=req.arguments
+                                )
+                                res = _parse_mcp_result(raw_res)
+                        if not req.future.done():
+                            req.future.set_result(res)
+                    except Exception as exc:  # noqa: BLE001
+                        if not req.future.done():
+                            req.future.set_exception(exc)
+
+                while True:
+                    req = await queue.get()
+                    if req is None:
+                        break
+                    task = asyncio.create_task(_dispatch(req))
+                    in_flight.add(task)
+                    task.add_done_callback(in_flight.discard)
+
+                if in_flight:
+                    await asyncio.gather(*in_flight, return_exceptions=True)
+        except Exception as exc:  # noqa: BLE001
+            self._startup_error = exc
+            ready_event.set()
+            while not queue.empty():
+                pending = queue.get_nowait()
+                if pending is not None and not pending.future.done():
+                    pending.future.set_exception(exc)
+        finally:
+            if in_flight:
+                for t in list(in_flight):
+                    t.cancel()
+                await asyncio.gather(*in_flight, return_exceptions=True)
+
+    async def aclose(self) -> None:
+        task = self._owner_task
+        queue = self._queue
+        self._owner_task = None
+        self._queue = None
+        if queue is not None:
+            await queue.put(None)
+        if task is not None:
+            try:
+                await task
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("MCP session owner closed with error: %s", exc)
+
+    async def _execute_via_session(
+        self, op: str, tool_name: str, arguments: dict[str, Any]
+    ) -> Any:
+        for attempt in range(2):
+            queue = await self._ensure_session()
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[Any] = loop.create_future()
+            await queue.put(
+                _SessionRequest(
+                    op=op, tool_name=tool_name, arguments=arguments, future=fut
+                )
+            )
+            try:
+                return await fut
+            except AMapAPIError:
+                raise
+            except Exception:
+                await self.aclose()
+                if attempt == 1:
+                    raise
+        raise RuntimeError("Unreachable MCP execution state")
 
     async def _call_tool(self, tool_name: str, arguments: dict[str, Any]) -> Any:
-        async with (
-            self._semaphore,
-            streamable_http_client(self.endpoint_url) as (read_stream, write_stream),
-            ClientSession(read_stream, write_stream) as session,
-        ):
-            await session.initialize()
-            result = await session.call_tool(tool_name, arguments=arguments)
-            return _parse_mcp_result(result)
+        return await self._execute_via_session("call_tool", tool_name, arguments)
 
     async def list_tools(self) -> list[str]:
-        async with (
-            self._semaphore,
-            streamable_http_client(self.endpoint_url) as (read_stream, write_stream),
-            ClientSession(read_stream, write_stream) as session,
-        ):
-            await session.initialize()
-            resp = await session.list_tools()
-            return [tool.name for tool in resp.tools]
+        return await self._execute_via_session("list_tools", "", {})
 
     async def search_poi(self, keywords: str, city: str) -> list[dict[str, Any]]:
         data = await self._call_tool(
@@ -221,7 +387,9 @@ class AMapMCPProvider(MapProvider):
                 args["city"] = city
                 args["cityd"] = city
             data = await self._call_tool("maps_direction_transit_integrated", args)
-            transits = data.get("transits") or data.get("route", {}).get("transits") or []
+            transits = (
+                data.get("transits") or data.get("route", {}).get("transits") or []
+            )
             transit = transits[0] if transits else {}
             distance_m = _safe_int(
                 transit.get("distance") or data.get("route", {}).get("distance"), 0
@@ -245,7 +413,7 @@ class AMapMCPProvider(MapProvider):
         destination: GeoPoint,
         mode: TransportMode,
     ) -> list[tuple[int, int]]:
-        # 高德 maps_distance type: 1=驾车, 0=直线, 3=步行；公交模式下用驾车*1.35做粗矩阵或单点路线精算
+        # 高德 maps_distance type: 1=驾车, 0=直线, 3=步行；公交模式下用驾车*1.35+6 做矩阵估算
         amap_type = "3" if mode == "walking" else "1"
         origins_str = "|".join(p.to_amap_str() for p in origins)
         data = await self._call_tool(

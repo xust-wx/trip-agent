@@ -6,11 +6,14 @@ import logging
 import re
 from typing import Any, Literal
 
+import httpx
+from pydantic import BaseModel
+
 from trip_agent.core.cache import SQLiteCache
 from trip_agent.core.config import Settings, get_settings
-from trip_agent.mcp_client.amap_mcp import AMapMCPProvider
+from trip_agent.mcp_client.amap_mcp import AMapAPIError, AMapMCPProvider
 from trip_agent.mcp_client.base import MapProvider
-from trip_agent.mcp_client.mock_provider import MockMapProvider
+from trip_agent.mcp_client.mock_provider import MockMapProvider, _estimate_leg
 from trip_agent.schemas import (
     GeoPoint,
     GroundedPOI,
@@ -154,6 +157,16 @@ def _extract_verified_cost(merged: dict[str, Any]) -> float | None:
         return None
 
 
+class TravelMatrixResult(BaseModel):
+    """N×N 通行矩阵封装，显式标明真实测距/估算/球面降级来源。"""
+
+    distance_m: list[list[int]]
+    duration_min: list[list[int]]
+    source: Literal["amap_mcp", "mock", "haversine_fallback"]
+    is_estimated: bool = False
+    estimation_note: str = ""
+
+
 class MapService:
     """统一地图服务门面：封装 MCP/Mock 切换、SQLite 持久化缓存、实体对齐与耗时矩阵构建。"""
 
@@ -211,10 +224,11 @@ class MapService:
     async def search_poi(self, keywords: str, city: str) -> list[dict[str, Any]]:
         payload = {"provider": self.mode, "keywords": keywords.strip(), "city": city.strip()}
         cached = await self.cache.get("poi_search", payload)
-        if cached is not None:
+        if cached:
             return cached
         res = await self.provider.search_poi(keywords=keywords, city=city)
-        await self.cache.set("poi_search", payload, res)
+        if res:
+            await self.cache.set("poi_search", payload, res)
         return res
 
     async def search_around(
@@ -227,12 +241,13 @@ class MapService:
             "radius_m": radius_m,
         }
         cached = await self.cache.get("poi_around", payload)
-        if cached is not None:
+        if cached:
             return cached
         res = await self.provider.search_around(
             location=location, keywords=keywords, radius_m=radius_m
         )
-        await self.cache.set("poi_around", payload, res)
+        if res:
+            await self.cache.set("poi_around", payload, res)
         return res
 
     async def geocode_city(self, city: str) -> GeoPoint | None:
@@ -240,7 +255,11 @@ class MapService:
         cached = await self.cache.get("geocode_city", payload)
         if cached is not None:
             return GeoPoint.model_validate(cached)
-        pt = await self.provider.geocode_city(city=city)
+        try:
+            pt = await self.provider.geocode_city(city=city)
+        except (AMapAPIError, httpx.HTTPError, TimeoutError, RuntimeError, OSError) as exc:
+            logger.warning("geocode_city failed (%s): %s", city, exc)
+            return None
         if pt is not None:
             await self.cache.set("geocode_city", payload, pt.model_dump())
         return pt
@@ -251,17 +270,18 @@ class MapService:
         if cached is not None:
             return cached
         res = await self.provider.get_poi_detail(poi_id=poi_id)
-        if res is not None:
+        if res:
             await self.cache.set("poi_detail", payload, res)
         return res
 
     async def get_weather(self, city: str) -> list[WeatherDay]:
         payload = {"provider": self.mode, "city": city.strip()}
         cached = await self.cache.get("weather", payload)
-        if cached is not None:
+        if cached:
             return [WeatherDay.model_validate(item) for item in cached]
         res = await self.provider.get_weather(city=city)
-        await self.cache.set("weather", payload, [w.model_dump() for w in res], ttl=10800)
+        if res:
+            await self.cache.set("weather", payload, [w.model_dump() for w in res], ttl=10800)
         return res
 
     async def get_route(
@@ -281,11 +301,24 @@ class MapService:
         cached = await self.cache.get("route", payload)
         if cached is not None:
             return TransitLeg.model_validate(cached)
-        leg = await self.provider.get_route(
-            origin=origin, destination=destination, mode=mode, city=city
-        )
-        await self.cache.set("route", payload, leg.model_dump())
-        return leg
+        try:
+            leg = await self.provider.get_route(
+                origin=origin, destination=destination, mode=mode, city=city
+            )
+            await self.cache.set("route", payload, leg.model_dump())
+            return leg
+        except (AMapAPIError, httpx.HTTPError, TimeoutError, RuntimeError, OSError) as exc:
+            logger.warning("get_route failed, using haversine_fallback: %s", exc)
+            dist_m, dur_min = _estimate_leg(origin, destination, mode)
+            return TransitLeg(
+                from_poi_id=origin.to_amap_str(),
+                to_poi_id=destination.to_amap_str(),
+                mode=mode,
+                distance_m=dist_m,
+                duration_min=dur_min,
+                polyline=[origin, destination],
+                source="haversine_fallback",
+            )
 
     async def _raw_to_grounded(
         self,
@@ -414,7 +447,11 @@ class MapService:
         """按大类（酒店/餐厅/景点）批量检索并对齐真实高分 POI。"""
         default_kw = {"hotel": "酒店", "food": "餐厅", "scenic": "景点"}[category]
         query = f"{keywords} {default_kw}".strip() if keywords else default_kw
-        hits = await self.search_poi(keywords=query, city=city)
+        try:
+            hits = await self.search_poi(keywords=query, city=city)
+        except (AMapAPIError, httpx.HTTPError, TimeoutError, RuntimeError, OSError) as exc:
+            logger.warning("search_category_pois failed (%s/%s): %s", city, category, exc)
+            return []
         default_dur = 60 if category == "food" else (30 if category == "hotel" else 120)
 
         out: list[GroundedPOI] = []
@@ -460,21 +497,29 @@ class MapService:
                 dedup[item.poi_id] = item
         return list(dedup.values())
 
-    async def build_travel_matrix(
+    async def build_travel_matrix_detailed(
         self,
         pois: list[GroundedPOI],
         mode: TransportMode,
-    ) -> tuple[list[list[int]], list[list[int]]]:
-        """构建 N x N 真实通行矩阵：(distance_matrix_m, duration_matrix_min)。"""
+    ) -> TravelMatrixResult:
+        """构建 N x N 通行矩阵并附带来源与估算标记，单列失败自动降级 Haversine。"""
         n = len(pois)
         dist_matrix = [[0] * n for _ in range(n)]
         dur_matrix = [[0] * n for _ in range(n)]
+        base_src: Literal["amap_mcp", "mock", "haversine_fallback"] = (
+            "amap_mcp" if self.mode == "amap_mcp" else "mock"
+        )
         if n <= 1:
-            return dist_matrix, dur_matrix
+            return TravelMatrixResult(
+                distance_m=dist_matrix,
+                duration_min=dur_matrix,
+                source=base_src,
+                is_estimated=False,
+            )
 
         origins = [p.location for p in pois]
 
-        async def _fetch_col(dest_idx: int) -> tuple[int, list[tuple[int, int]]]:
+        async def _fetch_col(dest_idx: int) -> tuple[int, list[tuple[int, int]], bool]:
             dest = pois[dest_idx].location
             payload = {
                 "provider": self.mode,
@@ -483,16 +528,64 @@ class MapService:
                 "mode": mode,
             }
             cached = await self.cache.get("distance_col", payload)
-            if cached is not None:
-                return dest_idx, [(int(d), int(t)) for d, t in cached]
-            pairs = await self.provider.get_distances(origins=origins, destination=dest, mode=mode)
-            await self.cache.set("distance_col", payload, [[d, t] for d, t in pairs])
-            return dest_idx, pairs
+            if cached:
+                return dest_idx, [(int(d), int(t)) for d, t in cached], False
+            try:
+                pairs = await self.provider.get_distances(
+                    origins=origins, destination=dest, mode=mode
+                )
+                if pairs:
+                    await self.cache.set("distance_col", payload, [[d, t] for d, t in pairs])
+                return dest_idx, pairs, False
+            except (
+                AMapAPIError,
+                httpx.HTTPError,
+                TimeoutError,
+                RuntimeError,
+                OSError,
+            ) as exc:
+                logger.warning(
+                    "get_distances col=%d failed, falling back to haversine: %s", dest_idx, exc
+                )
+                fb_pairs = [_estimate_leg(orig, dest, mode) for orig in origins]
+                return dest_idx, fb_pairs, True
 
         cols = await asyncio.gather(*(_fetch_col(j) for j in range(n)))
-        for j, pairs in cols:
+        used_fallback = False
+        for j, pairs, col_fb in cols:
+            if col_fb:
+                used_fallback = True
             for i, (dist_m, dur_min) in enumerate(pairs):
                 if i != j:
                     dist_matrix[i][j] = dist_m
                     dur_matrix[i][j] = dur_min
-        return dist_matrix, dur_matrix
+
+        if used_fallback:
+            return TravelMatrixResult(
+                distance_m=dist_matrix,
+                duration_min=dur_matrix,
+                source="haversine_fallback",
+                is_estimated=True,
+                estimation_note="部分或全部测距接口失败，已降级为球面直线路网估算",
+            )
+        is_transit_est = base_src == "amap_mcp" and mode == "transit"
+        return TravelMatrixResult(
+            distance_m=dist_matrix,
+            duration_min=dur_matrix,
+            source=base_src,
+            is_estimated=is_transit_est,
+            estimation_note=(
+                "公交矩阵由高德驾车路网耗时换算估算（单段导航请用 get_route）"
+                if is_transit_est
+                else ""
+            ),
+        )
+
+    async def build_travel_matrix(
+        self,
+        pois: list[GroundedPOI],
+        mode: TransportMode,
+    ) -> tuple[list[list[int]], list[list[int]]]:
+        """构建 N x N 真实通行矩阵：(distance_matrix_m, duration_matrix_min)。"""
+        res = await self.build_travel_matrix_detailed(pois, mode)
+        return res.distance_m, res.duration_min
