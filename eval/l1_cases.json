@@ -1,0 +1,757 @@
+{
+  "version": "1.0",
+  "description": "L1 22-case zero-LLM golden benchmark suite covering 6 Chinese mock cities, all hard/soft constraints, and 5 partial-replan invariants.",
+  "cases": [
+    {
+      "id": "L1-01",
+      "title": "北京4日经典中轴与皇家园林游",
+      "city": "北京",
+      "category": "standard",
+      "feasible": true,
+      "request": {
+        "destination": "北京",
+        "days": 4,
+        "start_date": "2026-12-08",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["故宫博物院", "颐和园"]
+      },
+      "candidates": [
+        {"name": "故宫博物院", "category": "museum", "suggested_duration_min": 150, "priority": 5},
+        {"name": "颐和园", "category": "nature", "suggested_duration_min": 150, "priority": 5},
+        {"name": "天坛公园", "category": "nature", "suggested_duration_min": 120, "priority": 4},
+        {"name": "798艺术区", "category": "museum", "suggested_duration_min": 120, "priority": 3},
+        {"name": "圆明园遗址公园", "category": "nature", "suggested_duration_min": 120, "priority": 3},
+        {"name": "南锣鼓巷", "category": "shopping", "suggested_duration_min": 90, "priority": 3},
+        {"name": "天安门广场", "category": "scenic", "suggested_duration_min": 60, "priority": 4},
+        {"name": "中国国家博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "景山公园", "category": "nature", "suggested_duration_min": 60, "priority": 3},
+        {"name": "什刹海", "category": "nature", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-08", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "多云", "is_rainy": false},
+        {"date": "2026-12-11", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["故宫博物院", "颐和园"]
+      }
+    },
+    {
+      "id": "L1-02",
+      "title": "北京周一闭馆博物馆错峰重排",
+      "city": "北京",
+      "category": "museum_closure",
+      "feasible": true,
+      "request": {
+        "destination": "北京",
+        "days": 3,
+        "start_date": "2026-12-07",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["故宫博物院", "中国国家博物馆"]
+      },
+      "candidates": [
+        {"name": "故宫博物院", "category": "museum", "suggested_duration_min": 150, "priority": 5},
+        {"name": "颐和园", "category": "nature", "suggested_duration_min": 120, "priority": 3},
+        {"name": "中国国家博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 5},
+        {"name": "天坛公园", "category": "nature", "suggested_duration_min": 120, "priority": 4},
+        {"name": "天安门广场", "category": "scenic", "suggested_duration_min": 60, "priority": 4},
+        {"name": "什刹海", "category": "nature", "suggested_duration_min": 90, "priority": 3},
+        {"name": "景山公园", "category": "nature", "suggested_duration_min": 60, "priority": 4}
+      ],
+      "weather": [
+        {"date": "2026-12-07", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-08", "day_weather": "多云", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["故宫博物院", "中国国家博物馆"],
+        "day_exclude_names": {
+          "1": ["故宫博物院", "中国国家博物馆"]
+        }
+      }
+    },
+    {
+      "id": "L1-03",
+      "title": "北京2日含北京南站返程90分钟缓冲截断",
+      "city": "北京",
+      "category": "return_hub",
+      "feasible": true,
+      "request": {
+        "destination": "北京",
+        "days": 2,
+        "start_date": "2026-12-08",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["天坛公园"],
+        "return_departure_minute": 960,
+        "return_hub": "北京南站"
+      },
+      "candidates": [
+        {"name": "故宫博物院", "category": "museum", "suggested_duration_min": 150, "priority": 4},
+        {"name": "天安门广场", "category": "scenic", "suggested_duration_min": 60, "priority": 4},
+        {"name": "景山公园", "category": "nature", "suggested_duration_min": 60, "priority": 3},
+        {"name": "天坛公园", "category": "nature", "suggested_duration_min": 90, "priority": 5}
+      ],
+      "weather": [
+        {"date": "2026-12-08", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false}
+      ],
+      "return_hub_name": "北京南站",
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["天坛公园"],
+        "verify_return_hub_cutoff": true
+      }
+    },
+    {
+      "id": "L1-04",
+      "title": "北京周一1日游强行必去故宫（不可解硬冲突诚实放行）",
+      "city": "北京",
+      "category": "infeasible_conflict",
+      "feasible": false,
+      "request": {
+        "destination": "北京",
+        "days": 1,
+        "start_date": "2026-12-07",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["故宫博物院"]
+      },
+      "candidates": [
+        {"name": "故宫博物院", "category": "museum", "suggested_duration_min": 180, "priority": 5}
+      ],
+      "weather": [
+        {"date": "2026-12-07", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "expected_error_codes": ["CLOSED_ON_WEEKDAY"],
+        "must_contain_names": ["故宫博物院"]
+      }
+    },
+    {
+      "id": "L1-05",
+      "title": "杭州3日湖山与运河常规游",
+      "city": "杭州",
+      "category": "standard",
+      "feasible": true,
+      "request": {
+        "destination": "杭州",
+        "days": 3,
+        "start_date": "2026-12-09",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["西湖风景名胜区(断桥残雪)", "灵隐寺"]
+      },
+      "candidates": [
+        {"name": "西湖风景名胜区(断桥残雪)", "category": "nature", "suggested_duration_min": 120, "priority": 5},
+        {"name": "灵隐寺", "category": "scenic", "suggested_duration_min": 120, "priority": 5},
+        {"name": "京杭大运河小河直街", "category": "scenic", "suggested_duration_min": 90, "priority": 3},
+        {"name": "西溪国家湿地公园", "category": "nature", "suggested_duration_min": 120, "priority": 4},
+        {"name": "雷峰塔景区", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "浙江省博物馆(之江馆区)", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "河坊街历史文化街区", "category": "scenic", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "多云", "is_rainy": false},
+        {"date": "2026-12-11", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["西湖风景名胜区(断桥残雪)", "灵隐寺"]
+      }
+    },
+    {
+      "id": "L1-06",
+      "title": "杭州3日周一闭馆叠加次日大雨室内避雨重排",
+      "city": "杭州",
+      "category": "rainy_conflict",
+      "feasible": true,
+      "request": {
+        "destination": "杭州",
+        "days": 3,
+        "start_date": "2026-12-07",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["浙江省博物馆(之江馆区)"]
+      },
+      "candidates": [
+        {"name": "西湖风景名胜区(断桥残雪)", "category": "nature", "suggested_duration_min": 90, "priority": 4},
+        {"name": "浙江省博物馆(之江馆区)", "category": "museum", "suggested_duration_min": 150, "priority": 5},
+        {"name": "灵隐寺", "category": "scenic", "suggested_duration_min": 120, "priority": 4},
+        {"name": "雷峰塔景区", "category": "scenic", "suggested_duration_min": 90, "priority": 3},
+        {"name": "河坊街历史文化街区", "category": "scenic", "suggested_duration_min": 90, "priority": 3},
+        {"name": "京杭大运河小河直街", "category": "scenic", "suggested_duration_min": 60, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-07", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-08", "day_weather": "大雨", "is_rainy": true},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["浙江省博物馆(之江馆区)"],
+        "day_exclude_names": {
+          "1": ["浙江省博物馆(之江馆区)"]
+        }
+      }
+    },
+    {
+      "id": "L1-07",
+      "title": "杭州2日慢节奏休闲游（<=330min/天）",
+      "city": "杭州",
+      "category": "pace",
+      "feasible": true,
+      "request": {
+        "destination": "杭州",
+        "days": 2,
+        "start_date": "2026-12-10",
+        "pace": "relaxed",
+        "transport_mode": "transit",
+        "must_visit": ["西湖风景名胜区(断桥残雪)"]
+      },
+      "candidates": [
+        {"name": "西湖风景名胜区(断桥残雪)", "category": "nature", "suggested_duration_min": 120, "priority": 5},
+        {"name": "雷峰塔景区", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "河坊街历史文化街区", "category": "scenic", "suggested_duration_min": 90, "priority": 3},
+        {"name": "京杭大运河小河直街", "category": "scenic", "suggested_duration_min": 90, "priority": 4}
+      ],
+      "weather": [
+        {"date": "2026-12-10", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-11", "day_weather": "多云", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "max_day_scenic_min": 330,
+        "must_contain_names": ["西湖风景名胜区(断桥残雪)"]
+      }
+    },
+    {
+      "id": "L1-08",
+      "title": "成都3日经典游叠加不吃辣饮食忌口过滤",
+      "city": "成都",
+      "category": "standard",
+      "feasible": true,
+      "request": {
+        "destination": "成都",
+        "days": 3,
+        "start_date": "2026-12-08",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "dietary_restrictions": ["不吃辣"],
+        "must_visit": ["成都大熊猫繁育研究基地"]
+      },
+      "candidates": [
+        {"name": "成都大熊猫繁育研究基地", "category": "nature", "suggested_duration_min": 150, "priority": 5},
+        {"name": "武侯祠博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "宽窄巷子", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "杜甫草堂博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "人民公园鹤鸣茶社", "category": "nature", "suggested_duration_min": 90, "priority": 3},
+        {"name": "成都博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4}
+      ],
+      "weather": [
+        {"date": "2026-12-08", "day_weather": "多云", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["成都大熊猫繁育研究基地"],
+        "excluded_meal_substrings": ["火锅", "麻婆", "川菜"]
+      }
+    },
+    {
+      "id": "L1-09",
+      "title": "成都2日低置信估价超支仅报Warning不删点",
+      "city": "成都",
+      "category": "budget_low_conf",
+      "feasible": true,
+      "request": {
+        "destination": "成都",
+        "days": 2,
+        "start_date": "2026-12-09",
+        "budget_cny": 600.0,
+        "pace": "balanced",
+        "transport_mode": "transit"
+      },
+      "candidates": [
+        {"name": "成都大熊猫繁育研究基地", "category": "nature", "suggested_duration_min": 150, "priority": 4},
+        {"name": "宽窄巷子", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "武侯祠博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 3},
+        {"name": "成都博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "晴", "is_rainy": false}
+      ],
+      "poi_overrides": {
+        "成都大熊猫繁育研究基地": {"estimated_cost_cny": 320.0, "price_confidence": "low", "price_source": "default_heuristic"},
+        "宽窄巷子": {"estimated_cost_cny": 180.0, "price_confidence": "low", "price_source": "default_heuristic"},
+        "武侯祠博物馆": {"estimated_cost_cny": 260.0, "price_confidence": "low", "price_source": "default_heuristic"},
+        "成都博物馆": {"estimated_cost_cny": 220.0, "price_confidence": "low", "price_source": "default_heuristic"}
+      },
+      "hotel_overrides": {
+        "ALL": {"estimated_cost_cny": 450.0, "price_confidence": "low", "price_source": "default_heuristic"}
+      },
+      "restaurant_overrides": {
+        "ALL": {"estimated_cost_cny": 120.0, "price_confidence": "low", "price_source": "default_heuristic"}
+      },
+      "assertions": {
+        "max_repair_rounds": 0,
+        "expected_warning_codes": ["BUDGET_EXCEEDED"],
+        "must_contain_names": ["成都大熊猫繁育研究基地", "宽窄巷子", "武侯祠博物馆", "成都博物馆"]
+      }
+    },
+    {
+      "id": "L1-10",
+      "title": "成都2日高强度密集行程（<=510min/天）",
+      "city": "成都",
+      "category": "pace",
+      "feasible": true,
+      "request": {
+        "destination": "成都",
+        "days": 2,
+        "start_date": "2026-12-11",
+        "pace": "intensive",
+        "transport_mode": "driving",
+        "must_visit": ["成都大熊猫繁育研究基地", "武侯祠博物馆"]
+      },
+      "candidates": [
+        {"name": "成都大熊猫繁育研究基地", "category": "nature", "suggested_duration_min": 150, "priority": 5},
+        {"name": "杜甫草堂博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "宽窄巷子", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "武侯祠博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 5},
+        {"name": "成都博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "人民公园鹤鸣茶社", "category": "nature", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-11", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-12", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "max_day_scenic_min": 510,
+        "must_contain_names": ["成都大熊猫繁育研究基地", "武侯祠博物馆"]
+      }
+    },
+    {
+      "id": "L1-11",
+      "title": "西安3日秦唐文化常规游",
+      "city": "西安",
+      "category": "standard",
+      "feasible": true,
+      "request": {
+        "destination": "西安",
+        "days": 3,
+        "start_date": "2026-12-08",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["秦始皇帝陵博物院(兵马俑)", "陕西历史博物馆"]
+      },
+      "candidates": [
+        {"name": "秦始皇帝陵博物院(兵马俑)", "category": "museum", "suggested_duration_min": 180, "priority": 5},
+        {"name": "西安城墙(永宁门)", "category": "scenic", "suggested_duration_min": 120, "priority": 4},
+        {"name": "陕西历史博物馆", "category": "museum", "suggested_duration_min": 150, "priority": 5},
+        {"name": "西安钟鼓楼广场", "category": "scenic", "suggested_duration_min": 90, "priority": 3},
+        {"name": "大唐不夜城", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "大雁塔·大慈恩寺", "category": "scenic", "suggested_duration_min": 90, "priority": 4}
+      ],
+      "weather": [
+        {"date": "2026-12-08", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "多云", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["秦始皇帝陵博物院(兵马俑)", "陕西历史博物馆"]
+      }
+    },
+    {
+      "id": "L1-12",
+      "title": "西安周一陕历博闭馆叠加次日大雨室内优先",
+      "city": "西安",
+      "category": "museum_closure",
+      "feasible": true,
+      "request": {
+        "destination": "西安",
+        "days": 3,
+        "start_date": "2026-12-07",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["陕西历史博物馆", "秦始皇帝陵博物院(兵马俑)"]
+      },
+      "candidates": [
+        {"name": "陕西历史博物馆", "category": "museum", "suggested_duration_min": 150, "priority": 5},
+        {"name": "西安城墙(永宁门)", "category": "scenic", "suggested_duration_min": 120, "priority": 4},
+        {"name": "秦始皇帝陵博物院(兵马俑)", "category": "museum", "suggested_duration_min": 180, "priority": 5},
+        {"name": "大雁塔·大慈恩寺", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "大唐不夜城", "category": "scenic", "suggested_duration_min": 90, "priority": 3},
+        {"name": "西安钟鼓楼广场", "category": "scenic", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-07", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-08", "day_weather": "大雨", "is_rainy": true},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["陕西历史博物馆", "秦始皇帝陵博物院(兵马俑)"],
+        "day_exclude_names": {
+          "1": ["陕西历史博物馆"]
+        }
+      }
+    },
+    {
+      "id": "L1-13",
+      "title": "西安2日含西安北站下午3点高铁返程截断",
+      "city": "西安",
+      "category": "return_hub",
+      "feasible": true,
+      "request": {
+        "destination": "西安",
+        "days": 2,
+        "start_date": "2026-12-09",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["西安城墙(永宁门)"],
+        "return_departure_minute": 900,
+        "return_hub": "西安北站"
+      },
+      "candidates": [
+        {"name": "陕西历史博物馆", "category": "museum", "suggested_duration_min": 150, "priority": 4},
+        {"name": "大雁塔·大慈恩寺", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "西安城墙(永宁门)", "category": "scenic", "suggested_duration_min": 90, "priority": 5},
+        {"name": "西安钟鼓楼广场", "category": "scenic", "suggested_duration_min": 60, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "晴", "is_rainy": false}
+      ],
+      "return_hub_name": "西安北站",
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["西安城墙(永宁门)"],
+        "verify_return_hub_cutoff": true
+      }
+    },
+    {
+      "id": "L1-14",
+      "title": "厦门3日滨海慢节奏度假游",
+      "city": "厦门",
+      "category": "standard",
+      "feasible": true,
+      "request": {
+        "destination": "厦门",
+        "days": 3,
+        "start_date": "2026-12-10",
+        "pace": "relaxed",
+        "transport_mode": "transit",
+        "must_visit": ["鼓浪屿风景名胜区"]
+      },
+      "candidates": [
+        {"name": "环岛路黄厝海滩", "category": "nature", "suggested_duration_min": 90, "priority": 4},
+        {"name": "鼓浪屿风景名胜区", "category": "scenic", "suggested_duration_min": 180, "priority": 5},
+        {"name": "厦门市博物馆", "category": "museum", "suggested_duration_min": 90, "priority": 3},
+        {"name": "南普陀寺", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "沙坡尾艺术西区", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "厦门园林植物园", "category": "nature", "suggested_duration_min": 120, "priority": 4}
+      ],
+      "weather": [
+        {"date": "2026-12-10", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-11", "day_weather": "多云", "is_rainy": false},
+        {"date": "2026-12-12", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "max_day_scenic_min": 330,
+        "must_contain_names": ["鼓浪屿风景名胜区"]
+      }
+    },
+    {
+      "id": "L1-15",
+      "title": "厦门3日首日大雨+周一闭馆+高崎机场返程枢纽",
+      "city": "厦门",
+      "category": "rainy_conflict",
+      "feasible": true,
+      "request": {
+        "destination": "厦门",
+        "days": 3,
+        "start_date": "2026-12-07",
+        "pace": "balanced",
+        "transport_mode": "driving",
+        "must_visit": ["厦门市博物馆", "沙坡尾艺术西区"],
+        "return_departure_minute": 1020,
+        "return_hub": "厦门高崎国际机场"
+      },
+      "candidates": [
+        {"name": "南普陀寺", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "厦门市博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 5},
+        {"name": "沙坡尾艺术西区", "category": "scenic", "suggested_duration_min": 120, "priority": 5},
+        {"name": "鼓浪屿风景名胜区", "category": "scenic", "suggested_duration_min": 150, "priority": 4},
+        {"name": "环岛路黄厝海滩", "category": "nature", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-07", "day_weather": "大雨", "is_rainy": true},
+        {"date": "2026-12-08", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false}
+      ],
+      "return_hub_name": "厦门高崎国际机场",
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["厦门市博物馆", "沙坡尾艺术西区"],
+        "day_exclude_names": {
+          "1": ["厦门市博物馆"]
+        },
+        "verify_return_hub_cutoff": true
+      }
+    },
+    {
+      "id": "L1-16",
+      "title": "上海3日周一豫园与周二上博东馆双重闭馆错峰",
+      "city": "上海",
+      "category": "museum_closure",
+      "feasible": true,
+      "request": {
+        "destination": "上海",
+        "days": 3,
+        "start_date": "2026-12-07",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "must_visit": ["豫园", "上海博物馆(东馆)"]
+      },
+      "candidates": [
+        {"name": "豫园", "category": "scenic", "suggested_duration_min": 90, "priority": 5},
+        {"name": "上海博物馆(东馆)", "category": "museum", "suggested_duration_min": 150, "priority": 5},
+        {"name": "武康路历史文化名街", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "东方明珠广播电视塔", "category": "scenic", "suggested_duration_min": 120, "priority": 4},
+        {"name": "外滩风景区", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "静安寺", "category": "scenic", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-07", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-08", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "多云", "is_rainy": false}
+      ],
+      "assertions": {
+        "max_repair_rounds": 2,
+        "must_contain_names": ["豫园", "上海博物馆(东馆)"],
+        "day_exclude_names": {
+          "1": ["豫园"],
+          "2": ["上海博物馆(东馆)"]
+        }
+      }
+    },
+    {
+      "id": "L1-17",
+      "title": "上海2日高置信超预算自动降级酒店保必去景点",
+      "city": "上海",
+      "category": "budget_high_conf",
+      "feasible": true,
+      "request": {
+        "destination": "上海",
+        "days": 2,
+        "start_date": "2026-12-09",
+        "budget_cny": 1050.0,
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "hotel_name": "上海外滩华尔道夫酒店",
+        "must_visit": ["外滩风景区"]
+      },
+      "candidates": [
+        {"name": "外滩风景区", "category": "scenic", "suggested_duration_min": 90, "priority": 5},
+        {"name": "东方明珠广播电视塔", "category": "scenic", "suggested_duration_min": 120, "priority": 2},
+        {"name": "豫园", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "武康路历史文化名街", "category": "scenic", "suggested_duration_min": 90, "priority": 4}
+      ],
+      "weather": [
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "晴", "is_rainy": false}
+      ],
+      "assertions": {
+        "min_repair_rounds": 1,
+        "max_repair_rounds": 2,
+        "must_contain_names": ["外滩风景区"],
+        "expected_hotel_not": "MOCK_SH_H01"
+      }
+    },
+    {
+      "id": "L1-18",
+      "title": "北京3日局部重规划：指定第2天删点并冻结第1/3天",
+      "city": "北京",
+      "category": "partial_replan",
+      "feasible": true,
+      "request": {
+        "destination": "北京",
+        "days": 3,
+        "start_date": "2026-12-08",
+        "pace": "balanced",
+        "transport_mode": "transit"
+      },
+      "candidates": [
+        {"name": "故宫博物院", "category": "museum", "suggested_duration_min": 150, "priority": 4},
+        {"name": "颐和园", "category": "nature", "suggested_duration_min": 150, "priority": 4},
+        {"name": "天坛公园", "category": "nature", "suggested_duration_min": 120, "priority": 4},
+        {"name": "圆明园遗址公园", "category": "nature", "suggested_duration_min": 120, "priority": 3},
+        {"name": "天安门广场", "category": "scenic", "suggested_duration_min": 60, "priority": 4},
+        {"name": "景山公园", "category": "nature", "suggested_duration_min": 90, "priority": 4},
+        {"name": "南锣鼓巷", "category": "shopping", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-08", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "多云", "is_rainy": false}
+      ],
+      "edit_scenario": {
+        "type": "target_days_remove",
+        "target_days": [2],
+        "remove_first_scenic_in_day": 2,
+        "frozen_days": [1, 3]
+      }
+    },
+    {
+      "id": "L1-19",
+      "title": "杭州3日局部重规划：第1天加景点西溪湿地并冻结第2/3天",
+      "city": "杭州",
+      "category": "partial_replan",
+      "feasible": true,
+      "request": {
+        "destination": "杭州",
+        "days": 3,
+        "start_date": "2026-12-09",
+        "pace": "balanced",
+        "transport_mode": "transit"
+      },
+      "candidates": [
+        {"name": "西湖风景名胜区(断桥残雪)", "category": "nature", "suggested_duration_min": 120, "priority": 5},
+        {"name": "灵隐寺", "category": "scenic", "suggested_duration_min": 120, "priority": 4},
+        {"name": "雷峰塔景区", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "河坊街历史文化街区", "category": "scenic", "suggested_duration_min": 90, "priority": 3},
+        {"name": "京杭大运河小河直街", "category": "scenic", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-11", "day_weather": "多云", "is_rainy": false}
+      ],
+      "edit_scenario": {
+        "type": "add_pois",
+        "target_days": [1],
+        "add_pois": ["西溪国家湿地公园"],
+        "extra_candidate_pool": [
+          {"name": "西溪国家湿地公园", "category": "nature", "suggested_duration_min": 120, "priority": 4}
+        ],
+        "frozen_days": [2, 3]
+      }
+    },
+    {
+      "id": "L1-20",
+      "title": "上海3日局部重规划：第2天改室内游览并冻结第1/3天",
+      "city": "上海",
+      "category": "partial_replan",
+      "feasible": true,
+      "request": {
+        "destination": "上海",
+        "days": 3,
+        "start_date": "2026-12-09",
+        "pace": "balanced",
+        "transport_mode": "transit"
+      },
+      "candidates": [
+        {"name": "外滩风景区", "category": "scenic", "suggested_duration_min": 90, "priority": 5},
+        {"name": "豫园", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "武康路历史文化名街", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "静安寺", "category": "scenic", "suggested_duration_min": 90, "priority": 3}
+      ],
+      "weather": [
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "多云", "is_rainy": false},
+        {"date": "2026-12-11", "day_weather": "晴", "is_rainy": false}
+      ],
+      "edit_scenario": {
+        "type": "indoor_only_days",
+        "target_days": [2],
+        "indoor_only_days": [2],
+        "extra_candidate_pool": [
+          {"name": "上海博物馆(东馆)", "category": "museum", "suggested_duration_min": 120, "priority": 5},
+          {"name": "东方明珠广播电视塔", "category": "scenic", "suggested_duration_min": 120, "priority": 4}
+        ],
+        "frozen_days": [1, 3]
+      }
+    },
+    {
+      "id": "L1-21",
+      "title": "成都3日局部重规划：更换锚定酒店并100%保留各天景点顺序",
+      "city": "成都",
+      "category": "partial_replan",
+      "feasible": true,
+      "request": {
+        "destination": "成都",
+        "days": 3,
+        "start_date": "2026-12-08",
+        "pace": "balanced",
+        "transport_mode": "transit",
+        "hotel_name": "成都太古里博舍酒店"
+      },
+      "candidates": [
+        {"name": "成都大熊猫繁育研究基地", "category": "nature", "suggested_duration_min": 150, "priority": 5},
+        {"name": "宽窄巷子", "category": "scenic", "suggested_duration_min": 90, "priority": 4},
+        {"name": "武侯祠博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "杜甫草堂博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "人民公园鹤鸣茶社", "category": "nature", "suggested_duration_min": 90, "priority": 3},
+        {"name": "成都博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4}
+      ],
+      "weather": [
+        {"date": "2026-12-08", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "多云", "is_rainy": false},
+        {"date": "2026-12-10", "day_weather": "晴", "is_rainy": false}
+      ],
+      "edit_scenario": {
+        "type": "replace_hotel",
+        "replace_hotel": "全季酒店(成都天府广场店)",
+        "expected_hotel_poi_id": "MOCK_CD_H03",
+        "preserve_stop_order": true
+      }
+    },
+    {
+      "id": "L1-22",
+      "title": "西安2日局部重规划：高强度降为慢节奏并叠加泡馍餐食偏好",
+      "city": "西安",
+      "category": "partial_replan",
+      "feasible": true,
+      "request": {
+        "destination": "西安",
+        "days": 2,
+        "start_date": "2026-12-08",
+        "pace": "intensive",
+        "transport_mode": "transit",
+        "must_visit": ["秦始皇帝陵博物院(兵马俑)"]
+      },
+      "candidates": [
+        {"name": "秦始皇帝陵博物院(兵马俑)", "category": "museum", "suggested_duration_min": 150, "priority": 5},
+        {"name": "陕西历史博物馆", "category": "museum", "suggested_duration_min": 120, "priority": 4},
+        {"name": "西安城墙(永宁门)", "category": "scenic", "suggested_duration_min": 120, "priority": 3},
+        {"name": "大雁塔·大慈恩寺", "category": "scenic", "suggested_duration_min": 120, "priority": 3},
+        {"name": "大唐不夜城", "category": "scenic", "suggested_duration_min": 90, "priority": 2},
+        {"name": "西安钟鼓楼广场", "category": "scenic", "suggested_duration_min": 90, "priority": 2}
+      ],
+      "weather": [
+        {"date": "2026-12-08", "day_weather": "晴", "is_rainy": false},
+        {"date": "2026-12-09", "day_weather": "晴", "is_rainy": false}
+      ],
+      "edit_scenario": {
+        "type": "pace_and_meal_override",
+        "pace_override": "relaxed",
+        "meal_preference_override": "泡馍",
+        "expected_pace": "relaxed",
+        "expected_meal_keyword": "泡馍",
+        "must_contain_names": ["秦始皇帝陵博物院(兵马俑)"]
+      }
+    }
+  ]
+}
