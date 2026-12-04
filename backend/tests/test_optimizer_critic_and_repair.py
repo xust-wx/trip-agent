@@ -684,3 +684,93 @@ def test_budget_downgrade_scales_per_person_budget_and_multi_traveler_rooms() ->
     assert new_h is not None and new_h.poi_id == "H_MID"
     assert drop_ids == {"OPT_1"}
     assert "MUST_1" not in drop_ids
+
+
+def test_budget_downgrade_filters_candidate_restaurants_by_dietary_restrictions() -> None:
+    req = TripRequest(
+        destination="北京",
+        days=2,
+        start_date="2026-12-08",
+        budget_cny=500,  # 1.15 * 500 = 575
+        dietary_restrictions=["不吃辣"],
+    )
+    hotel = GroundedPOI(
+        poi_id="H1",
+        name="标准酒店",
+        city="北京",
+        location=GeoPoint(lng=116.4, lat=39.9),
+        category="hotel",
+        estimated_cost_cny=300,
+        price_confidence="high",
+    )
+    # 含违背“不吃辣”的低价川菜馆(30)与合规但更贵的淮扬菜(220)
+    spicy_cheap = GroundedPOI(
+        poi_id="R_SPICY",
+        name="超辣川菜火锅",
+        city="北京",
+        location=GeoPoint(lng=116.4, lat=39.9),
+        category="food",
+        estimated_cost_cny=30,
+        price_confidence="high",
+    )
+    mild_expensive = GroundedPOI(
+        poi_id="R_MILD_EXP",
+        name="精品淮扬菜",
+        city="北京",
+        location=GeoPoint(lng=116.4, lat=39.9),
+        category="food",
+        estimated_cost_cny=220,
+        price_confidence="high",
+    )
+    # 初始花费: 300(酒店) + 200(合规餐厅) + 180(非必去景点) = 680 > 575
+    day = DayPlan(
+        day_index=1,
+        weekday=1,
+        stops=[
+            _make_stop(
+                "R_COMPLIANT",
+                "清淡家常菜",
+                700,
+                760,
+                category="food",
+                meal_slot="lunch",
+                estimated_cost_cny=200,
+                price_confidence="high",
+            ),
+            _make_stop(
+                "S_OPT",
+                "高价乐园",
+                800,
+                920,
+                estimated_cost_cny=180,
+                price_confidence="high",
+                priority=3,
+            ),
+        ],
+    )
+    # R_SPICY 必须被忌口过滤排除，不能误估算其省钱从而跳过删景点或误删合规餐厅 R_COMPLIANT
+    new_h, drop_ids, changed = suggest_budget_downgrade(
+        req, [day], hotel, [hotel], [spicy_cheap, mild_expensive]
+    )
+    assert changed is True
+    assert new_h is not None and new_h.poi_id == "H1"
+    assert drop_ids == {"S_OPT"}
+    assert "R_COMPLIANT" not in drop_ids
+
+    # 若候选池中存在既合规又低价的餐厅(50)，则应跳过 R_SPICY 选用合规低价餐厅替换并保留 S_OPT
+    mild_cheap = GroundedPOI(
+        poi_id="R_MILD_CHEAP",
+        name="老北京素面馆",
+        city="北京",
+        location=GeoPoint(lng=116.4, lat=39.9),
+        category="food",
+        estimated_cost_cny=50,
+        price_confidence="high",
+    )
+    new_h2, drop_ids2, changed2 = suggest_budget_downgrade(
+        req, [day], hotel, [hotel], [spicy_cheap, mild_cheap]
+    )
+    assert changed2 is True
+    assert new_h2 is not None and new_h2.poi_id == "H1"
+    assert drop_ids2 == {"R_COMPLIANT"}
+    assert "S_OPT" not in drop_ids2

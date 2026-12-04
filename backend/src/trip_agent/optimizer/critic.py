@@ -6,6 +6,7 @@ import datetime as dt
 import math
 from dataclasses import dataclass
 
+from trip_agent.optimizer.meals import filter_restaurants_by_dietary
 from trip_agent.schemas import (
     ConstraintViolation,
     DayPlan,
@@ -415,6 +416,7 @@ def _pick_cheaper_hotel(
 def _pick_expensive_meals_to_replace(
     days: list[DayPlan],
     candidate_restaurants: list[GroundedPOI],
+    dietary_restrictions: list[str],
     must_tokens: list[str],
     travelers: int,
     projected_cost: float,
@@ -423,10 +425,14 @@ def _pick_expensive_meals_to_replace(
     if projected_cost <= error_limit or not candidate_restaurants:
         return set(), projected_cost
 
+    eligible_restaurants = filter_restaurants_by_dietary(
+        candidate_restaurants,
+        dietary_restrictions=dietary_restrictions,
+    )
     used_meal_ids = {s.poi.poi_id for d in days for s in d.stops if _is_meal_stop(s)}
     alt_pool: list[GroundedPOI] = []
     seen_alt: set[str] = set()
-    for rest in candidate_restaurants:
+    for rest in eligible_restaurants:
         if (
             rest.poi_id in used_meal_ids
             or rest.poi_id in seen_alt
@@ -551,6 +557,7 @@ def suggest_budget_downgrade(
     drop_meal_ids, projected_cost = _pick_expensive_meals_to_replace(
         days=days,
         candidate_restaurants=candidate_restaurants,
+        dietary_restrictions=request.dietary_restrictions,
         must_tokens=must_tokens,
         travelers=travelers,
         projected_cost=projected_cost,
