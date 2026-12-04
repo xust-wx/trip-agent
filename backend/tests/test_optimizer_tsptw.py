@@ -490,3 +490,88 @@ def test_exact_solver_matches_bruteforce_oracle_on_random_asymmetric_instances()
             )
             assert actual_score == best_oracle
             assert res.feasible is (actual_must == len(must_ids))
+
+
+def test_exact_solver_multihop_non_metric_exit_bound_matches_bruteforce_oracle() -> None:
+    # 非三角不等式回归测试：P1 到 HUB 直达耗时 100 且任意 1 跳也 >= 121，
+    # 但多跳 P1->P2->P3->P4->HUB 仅需 1+20+1+20+1+20+1 = 64 分钟；
+    # 同时启发式会停在次优全集局部最优 [P4, P1, P2, P3, P0] (total_transit=19)，
+    # 若 min_exit_dur 仅算 0/1 跳就会误剪最优前缀 HOTEL->P0->P1 (total_transit=6)。
+    hotel = _poi("HOTEL", 116.40, 39.91, "00:00", "23:59", dur=20)
+    hub = _poi("HUB", 116.44, 39.88, "00:00", "23:59", dur=20)
+    pois = [
+        _poi("P0", 116.40, 39.91, "09:00", "23:59", dur=20, priority=4),
+        _poi("P1", 116.41, 39.91, "09:00", "23:59", dur=20, priority=2),
+        _poi("P2", 116.42, 39.91, "09:00", "23:59", dur=20, priority=1),
+        _poi("P3", 116.43, 39.91, "09:00", "23:59", dur=20, priority=3),
+        _poi("P4", 116.44, 39.91, "09:00", "23:59", dur=20, priority=5),
+    ]
+    edge_durs: dict[tuple[str, str], int] = {
+        # 最优链：HOTEL -> P0 -> P1 -> P2 -> P3 -> P4 -> HUB (总通勤 6)
+        ("HOTEL", "P0"): 1,
+        ("P0", "P1"): 1,
+        ("P1", "P2"): 1,
+        ("P2", "P3"): 1,
+        ("P3", "P4"): 1,
+        ("P4", "HUB"): 1,
+        # 次优可插入链：最终停在 [P4, P1, P2, P3, P0] (总通勤 19)
+        ("HOTEL", "P4"): 4,
+        ("P4", "P0"): 4,
+        ("P4", "P3"): 4,
+        ("P3", "P0"): 4,
+        ("P4", "P1"): 4,
+        ("P1", "P3"): 4,
+        ("P4", "P2"): 4,
+        ("P2", "P1"): 4,
+        ("P0", "HUB"): 5,
+    }
+
+    def non_metric_dist(a: GroundedPOI, b: GroundedPOI) -> tuple[int, int]:
+        if a.poi_id == b.poi_id:
+            return 0, 0
+        dur = edge_durs.get((a.poi_id, b.poi_id), 100)
+        return dur * 300, dur
+
+    start_m = 540
+    end_m = 670  # 582 + 64 = 646 <= 670，但 582 + 100 = 682 > 670
+    res = solve_day_tsptw(
+        pois=pois,
+        distance_fn=non_metric_dist,
+        start_minute=start_m,
+        end_minute=end_m,
+        start_anchor=hotel,
+        end_anchor=hub,
+    )
+
+    # 暴力枚举全部排列作为 Oracle
+    best_transit: int | None = None
+    best_order: list[str] | None = None
+    for perm in itertools.permutations(pois):
+        cur_t = start_m
+        prev = hotel
+        transit = 0
+        ok = True
+        for p in perm:
+            _, dmin = non_metric_dist(prev, p)
+            dep = max(cur_t + dmin, p.open_window.open_minute) + p.suggested_duration_min
+            if dep > p.open_window.close_minute or dep > end_m:
+                ok = False
+                break
+            transit += dmin
+            cur_t = dep
+            prev = p
+        if not ok:
+            continue
+        _, rmin = non_metric_dist(prev, hub)
+        if cur_t + rmin > end_m:
+            continue
+        transit += rmin
+        if best_transit is None or transit < best_transit:
+            best_transit = transit
+            best_order = [p.poi_id for p in perm]
+
+    assert best_transit == 6
+    assert best_order == ["P0", "P1", "P2", "P3", "P4"]
+    assert res.feasible is True
+    assert res.total_transit_min == best_transit
+    assert [s.poi.poi_id for s in res.stops] == best_order

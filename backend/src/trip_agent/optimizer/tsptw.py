@@ -477,19 +477,31 @@ def _precompute_edge_lower_bounds(
     n = ctx.n
     min_in_dur = [0] * n
     min_in_dist = [0] * n
-    min_exit_dur = [0] * n
     for u in range(n):
         in_durs = [ctx.dur_min[p][u] for p in range(n) if p != u]
         in_dists = [ctx.dist_m[p][u] for p in range(n) if p != u]
         min_in_dur[u] = min(in_durs) if in_durs else 0
         min_in_dist[u] = min(in_dists) if in_dists else 0
-        if ctx.has_end:
-            exit_cands = [ctx.end_dur_min[u]] + [
-                ctx.dur_min[u][v] + ctx.visit_dur[v] + ctx.end_dur_min[v]
-                for v in range(n)
-                if v != u
-            ]
-            min_exit_dur[u] = min(exit_cands)
+
+    if not ctx.has_end:
+        return min_in_dur, min_in_dist, [0] * n
+
+    # Multi-hop backward Bellman-Ford from end_anchor:
+    # admissible lower bound on any non-negative graph
+    min_exit_dur = list(ctx.end_dur_min)
+    for _ in range(max(0, n - 1)):
+        updated = False
+        for u in range(n):
+            for v in range(n):
+                if v == u:
+                    continue
+                cand = ctx.dur_min[u][v] + ctx.visit_dur[v] + min_exit_dur[v]
+                if cand < min_exit_dur[u]:
+                    min_exit_dur[u] = cand
+                    updated = True
+        if not updated:
+            break
+
     return min_in_dur, min_in_dist, min_exit_dur
 
 
