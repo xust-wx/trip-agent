@@ -8,16 +8,29 @@ from typing import Any, Literal, TypeVar, Union, get_args, get_origin
 from pydantic import BaseModel
 
 from trip_agent.core.config import Settings, get_settings
-from trip_agent.llm.client import LLMClient, LLMUsage, UsageCallback
+from trip_agent.llm.client import LLMClient, LLMClientProtocol, LLMUsage, UsageCallback
 from trip_agent.mcp_client.mock_data import MOCK_POIS
 from trip_agent.schemas import EditPatch, POICandidate, TripIntent, UserPreferences
 
 T = TypeVar("T", bound=BaseModel)
 
+# 注：刻意保留 Mock 地图未收录城市“大理”与境外城市“东京/曼谷”，以便离线测试路由拦截分支
 _CITIES = ("北京", "杭州", "成都", "西安", "厦门", "上海", "大理", "东京", "曼谷")
 _VAGUE_DEST_WORDS = (
-    "哪里", "哪儿", "什么", "海边", "暖和", "南方", "北方",
-    "周边", "推荐", "地方", "城市", "国内", "古镇", "山里",
+    "哪里",
+    "哪儿",
+    "什么",
+    "海边",
+    "暖和",
+    "南方",
+    "北方",
+    "周边",
+    "推荐",
+    "地方",
+    "城市",
+    "国内",
+    "古镇",
+    "山里",
 )
 _ORIGIN_RE = re.compile(r"从([\u4e00-\u9fa5]{2,5}?)(?:出发|去|到|飞)")
 _DEST_RE = re.compile(r"(?:去|到|前往)([\u4e00-\u9fa5]{2,5}?)(?:玩|游|旅|待|\d|$|[，,。 ])")
@@ -57,9 +70,7 @@ def _build_default_value(annotation: Any, prompt: str) -> Any:
             scenics = [
                 p
                 for p in raw_list
-                if "住宿" not in p["type"]
-                and "餐饮" not in p["type"]
-                and "交通" not in p["type"]
+                if "住宿" not in p["type"] and "餐饮" not in p["type"] and "交通" not in p["type"]
             ]
             return [
                 POICandidate(
@@ -215,20 +226,28 @@ class MockLLMClient:
                     break
 
         days_match = _DAYS_RE.search(text)
-        days = max(1, min(14, int(days_match.group(1)))) if days_match else 3
+        days = max(1, min(14, int(days_match.group(1)))) if days_match else None
         budget_match = _BUDGET_RE.search(text)
         raw_budget = float(budget_match.group(1)) if budget_match else None
         budget = raw_budget if (raw_budget is not None and raw_budget > 0) else None
-        budget_scope: Literal["total", "per_person"] = (
-            "per_person" if "人均" in text else "total"
-        )
+        budget_scope: Literal["total", "per_person"] = "per_person" if "人均" in text else "total"
         explicit_m = _EXPLICIT_DATE_EXPR_RE.search(text)
         raw_date: str | None = explicit_m.group(0) if explicit_m else None
         if raw_date is None:
             for expr in (
-                "下周末", "这周末", "本周末", "周末",
-                "下周", "本周", "这周",
-                "今天", "明天", "后天", "元旦", "近期", "最近",
+                "下周末",
+                "这周末",
+                "本周末",
+                "周末",
+                "下周",
+                "本周",
+                "这周",
+                "今天",
+                "明天",
+                "后天",
+                "元旦",
+                "近期",
+                "最近",
             ):
                 if expr in text:
                     raw_date = expr
@@ -268,7 +287,7 @@ class MockLLMClient:
 def create_llm_client(
     settings: Settings | None = None,
     on_usage: UsageCallback | None = None,
-) -> LLMClient | MockLLMClient:
+) -> LLMClientProtocol:
     """按有效 LLM 模式创建真实或确定性离线客户端。"""
     resolved = settings or get_settings()
     if resolved.effective_llm_mode == "live":

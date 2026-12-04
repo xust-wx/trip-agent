@@ -5,9 +5,9 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Protocol, TypeVar, runtime_checkable
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 from pydantic import BaseModel, ValidationError
 
 from trip_agent.core.config import Settings, _has_real_key, get_settings
@@ -29,6 +29,37 @@ class LLMUsage:
 
 
 UsageCallback = Callable[[LLMUsage], None]
+
+
+@runtime_checkable
+class LLMClientProtocol(Protocol):
+    """LLM 客户端统一抽象协议（同时兼容真实 LLMClient 与离线 MockLLMClient）。"""
+
+    @property
+    def is_configured(self) -> bool: ...
+
+    async def complete_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float | None = None,
+    ) -> str: ...
+
+    def stream_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float | None = None,
+    ) -> AsyncIterator[str]: ...
+
+    async def complete_structured(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_model: type[T],
+        temperature: float | None = None,
+        max_retries: int = 2,
+    ) -> T: ...
 
 
 def _extract_json_text(raw: str) -> str:
@@ -116,20 +147,36 @@ class LLMClient:
         user_prompt: str,
         temperature: float | None = None,
     ) -> AsyncIterator[str]:
-        """流式生成文本片段，并在流结束时上报估算或真实 Token 统计。"""
+        """流式生成文本片段，优先通过 include_usage 获取真实 Token 统计，不支持时降级估算。"""
         client = self._get_client()
+        temp = self.settings.llm_temperature if temperature is None else temperature
+        msgs = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
         t0 = time.perf_counter()
-        stream = await client.chat.completions.create(
-            model=self.settings.llm_model,
-            temperature=self.settings.llm_temperature if temperature is None else temperature,
-            stream=True,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        )
+        try:
+            stream = await client.chat.completions.create(
+                model=self.settings.llm_model,
+                temperature=temp,
+                stream=True,
+                stream_options={"include_usage": True},
+                messages=msgs,  # type: ignore[arg-type]
+            )
+        except BadRequestError:
+            stream = await client.chat.completions.create(
+                model=self.settings.llm_model,
+                temperature=temp,
+                stream=True,
+                messages=msgs,  # type: ignore[arg-type]
+            )
+
         collected_len = 0
+        real_usage: tuple[int, int] | None = None
         async for chunk in stream:
+            if getattr(chunk, "usage", None):
+                u = chunk.usage
+                real_usage = (int(u.prompt_tokens), int(u.completion_tokens))
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta.content
@@ -137,8 +184,11 @@ class LLMClient:
                 collected_len += len(delta)
                 yield delta
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        p_tok = max(1, len(system_prompt + user_prompt) // 2)
-        c_tok = max(1, collected_len // 2)
+        if real_usage is not None:
+            p_tok, c_tok = real_usage
+        else:
+            p_tok = max(1, len(system_prompt + user_prompt) // 2)
+            c_tok = max(1, collected_len // 2)
         self._emit_usage(p_tok, c_tok, elapsed_ms)
 
     async def complete_structured(
@@ -174,7 +224,9 @@ class LLMClient:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             content = resp.choices[0].message.content or ""
             usage = resp.usage
-            p_tok = int(usage.prompt_tokens) if usage else max(1, len(full_system + user_prompt) // 2)
+            p_tok = (
+                int(usage.prompt_tokens) if usage else max(1, len(full_system + user_prompt) // 2)
+            )
             c_tok = int(usage.completion_tokens) if usage else max(1, len(content) // 2)
             self._emit_usage(p_tok, c_tok, elapsed_ms)
             try:

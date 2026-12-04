@@ -104,18 +104,12 @@ class AMapMCPProvider(MapProvider):
         transport_factory: TransportFactory | None = None,
         session_cls: type[Any] = ClientSession,
     ) -> None:
-        if (
-            not endpoint_url
-            or "key=" not in endpoint_url
-            or endpoint_url.endswith("key=")
-        ):
+        if not endpoint_url or "key=" not in endpoint_url or endpoint_url.endswith("key="):
             raise ValueError("AMap MCP endpoint requires a valid AMAP_API_KEY.")
         self.endpoint_url = endpoint_url
         self._max_concurrency = max_concurrency
         self._semaphore = asyncio.Semaphore(max_concurrency)
-        self._transport_factory: TransportFactory = (
-            transport_factory or streamable_http_client
-        )
+        self._transport_factory: TransportFactory = transport_factory or streamable_http_client
         self._session_cls = session_cls
         self._session_lock = asyncio.Lock()
         self._queue: asyncio.Queue[_SessionRequest | None] | None = None
@@ -157,7 +151,7 @@ class AMapMCPProvider(MapProvider):
         queue: asyncio.Queue[_SessionRequest | None],
         ready_event: asyncio.Event,
     ) -> None:
-        """在单一专用 Task 内维持 Streamable HTTP + ClientSession，防止 anyio 跨 Task 取消域冲突。"""
+        """在单一专用 Task 内维持长连接会话，防止 anyio 跨 Task 取消域冲突。"""
         in_flight: set[asyncio.Task[None]] = set()
         try:
             async with (
@@ -223,17 +217,13 @@ class AMapMCPProvider(MapProvider):
             except Exception as exc:  # noqa: BLE001
                 logger.debug("MCP session owner closed with error: %s", exc)
 
-    async def _execute_via_session(
-        self, op: str, tool_name: str, arguments: dict[str, Any]
-    ) -> Any:
+    async def _execute_via_session(self, op: str, tool_name: str, arguments: dict[str, Any]) -> Any:
         for attempt in range(2):
             queue = await self._ensure_session()
             loop = asyncio.get_running_loop()
             fut: asyncio.Future[Any] = loop.create_future()
             await queue.put(
-                _SessionRequest(
-                    op=op, tool_name=tool_name, arguments=arguments, future=fut
-                )
+                _SessionRequest(op=op, tool_name=tool_name, arguments=arguments, future=fut)
             )
             try:
                 return await fut
@@ -308,9 +298,7 @@ class AMapMCPProvider(MapProvider):
     async def geocode_city(self, city: str) -> GeoPoint | None:
         data = await self._call_tool("maps_geo", {"address": city, "city": city})
         results = (
-            (data.get("results") or data.get("geocodes") or [])
-            if isinstance(data, dict)
-            else []
+            (data.get("results") or data.get("geocodes") or []) if isinstance(data, dict) else []
         )
         for item in results:
             loc = item.get("location") if isinstance(item, dict) else None
@@ -387,9 +375,7 @@ class AMapMCPProvider(MapProvider):
                 args["city"] = city
                 args["cityd"] = city
             data = await self._call_tool("maps_direction_transit_integrated", args)
-            transits = (
-                data.get("transits") or data.get("route", {}).get("transits") or []
-            )
+            transits = data.get("transits") or data.get("route", {}).get("transits") or []
             transit = transits[0] if transits else {}
             distance_m = _safe_int(
                 transit.get("distance") or data.get("route", {}).get("distance"), 0

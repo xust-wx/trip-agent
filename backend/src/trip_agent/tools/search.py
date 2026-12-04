@@ -19,9 +19,7 @@ logger = logging.getLogger(__name__)
 _TAG_ESCAPE_RE = re.compile(r"</?\s*external_search_data\b[^>]*>", re.IGNORECASE)
 _GENERIC_QUERY_TOKENS = {"攻略", "推荐", "旅游", "预约", "美食", "餐厅", "景点", "避坑"}
 
-HttpPostFn = Callable[
-    [str, dict[str, str], dict[str, Any], float], Awaitable[dict[str, Any]]
-]
+HttpPostFn = Callable[[str, dict[str, str], dict[str, Any], float], Awaitable[dict[str, Any]]]
 DdgSearchFn = Callable[[str, int], Awaitable[list["SearchResult"]]]
 
 
@@ -109,10 +107,13 @@ class BochaSearchProvider(SearchProvider):
             "summary": True,
         }
         payload = await self._http_post(self.ENDPOINT, headers, body, self.timeout_seconds)
-        if not isinstance(payload, dict) or payload.get("code") not in (None, 200) or payload.get("data") is None:
-            raise RuntimeError(
-                f"Bocha API error: code={payload.get('code') if isinstance(payload, dict) else 'invalid'}"
-            )
+        if (
+            not isinstance(payload, dict)
+            or payload.get("code") not in (None, 200)
+            or payload.get("data") is None
+        ):
+            code = payload.get("code") if isinstance(payload, dict) else "invalid"
+            raise RuntimeError(f"Bocha API error: code={code}")
         data_obj = payload.get("data")
         web_pages = data_obj.get("webPages") if isinstance(data_obj, dict) else None
         items = (web_pages.get("value") if isinstance(web_pages, dict) else None) or []
@@ -236,8 +237,7 @@ _MOCK_GUIDES: list[dict[str, str]] = [
         "title": "杭州西湖与灵隐寺出行预约提示（离线示例）",
         "url": "https://westlake.hangzhou.gov.cn/",
         "snippet": (
-            "西湖景区周末实行机动车限行，建议地铁换乘或骑行；"
-            "灵隐飞来峰建议早 8 点前抵达避开人流。"
+            "西湖景区周末实行机动车限行，建议地铁换乘或骑行；灵隐飞来峰建议早 8 点前抵达避开人流。"
         ),
     },
     {
@@ -284,9 +284,7 @@ class MockSearchProvider(SearchProvider):
     async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
         q = query.strip()
         city_hits = [item for item in _MOCK_GUIDES if item["city"] in q]
-        specific_tokens = [
-            tok for tok in q.split() if tok and tok not in _GENERIC_QUERY_TOKENS
-        ]
+        specific_tokens = [tok for tok in q.split() if tok and tok not in _GENERIC_QUERY_TOKENS]
         token_hits = [
             item
             for item in _MOCK_GUIDES
@@ -363,9 +361,7 @@ class SearchService:
                 )
             return SearchResponse(results=hits, provider=p_name, degraded=False)
         except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Search provider %s failed for query '%s': %s", p_name, query, exc
-            )
+            logger.warning("Search provider %s failed for query '%s': %s", p_name, query, exc)
             return SearchResponse(
                 results=[],
                 provider=p_name,

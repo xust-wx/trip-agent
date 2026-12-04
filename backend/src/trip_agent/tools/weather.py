@@ -29,9 +29,7 @@ class ForecastResult(BaseModel):
     degrade_reason: str = ""
 
 
-async def _default_http_get(
-    url: str, params: dict[str, Any], timeout: float
-) -> dict[str, Any]:
+async def _default_http_get(url: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.get(url, params=params)
         resp.raise_for_status()
@@ -100,9 +98,7 @@ def rank_date_windows(
         window_end = window_start + dt.timedelta(days=days_n - 1)
 
     by_date: dict[str, WeatherDay] = {d.date: d for d in forecast}
-    max_forecast_date = max(
-        (dt.date.fromisoformat(d.date) for d in forecast), default=None
-    )
+    max_forecast_date = max((dt.date.fromisoformat(d.date) for d in forecast), default=None)
 
     total_slots = (window_end - window_start).days + 1 - days_n + 1
     options: list[DateWindowOption] = []
@@ -110,9 +106,7 @@ def rank_date_windows(
     for offset in range(max(1, total_slots)):
         s_date = window_start + dt.timedelta(days=offset)
         e_date = s_date + dt.timedelta(days=days_n - 1)
-        date_strs = [
-            (s_date + dt.timedelta(days=k)).isoformat() for k in range(days_n)
-        ]
+        date_strs = [(s_date + dt.timedelta(days=k)).isoformat() for k in range(days_n)]
 
         known_days = [by_date[d_s] for d_s in date_strs if d_s in by_date]
         if max_forecast_date is None or len(known_days) < days_n:
@@ -176,9 +170,7 @@ class WeatherProvider(ABC):
     provider_name: str = "base"
 
     @abstractmethod
-    async def get_forecast(
-        self, city: str, location: GeoPoint, days: int = 16
-    ) -> list[WeatherDay]:
+    async def get_forecast(self, city: str, location: GeoPoint, days: int = 16) -> list[WeatherDay]:
         """获取未来多日逐日天气预报。"""
 
 
@@ -188,15 +180,11 @@ class OpenMeteoProvider(WeatherProvider):
     provider_name = "open_meteo"
     ENDPOINT = "https://api.open-meteo.com/v1/forecast"
 
-    def __init__(
-        self, timeout_seconds: float = 8.0, http_get: HttpGetFn | None = None
-    ) -> None:
+    def __init__(self, timeout_seconds: float = 8.0, http_get: HttpGetFn | None = None) -> None:
         self.timeout_seconds = timeout_seconds
         self._http_get = http_get or _default_http_get
 
-    async def get_forecast(
-        self, city: str, location: GeoPoint, days: int = 16
-    ) -> list[WeatherDay]:
+    async def get_forecast(self, city: str, location: GeoPoint, days: int = 16) -> list[WeatherDay]:
         forecast_days = max(1, min(16, int(days)))
         params: dict[str, Any] = {
             "latitude": round(location.lat, 4),
@@ -219,11 +207,7 @@ class OpenMeteoProvider(WeatherProvider):
 
         result: list[WeatherDay] = []
         for idx, date_str in enumerate(times[:forecast_days]):
-            code = (
-                int(codes[idx])
-                if idx < len(codes) and codes[idx] is not None
-                else 1
-            )
+            code = int(codes[idx]) if idx < len(codes) and codes[idx] is not None else 1
             cn_weather, code_rainy = _wmo_code_to_cn(code)
             tmax = (
                 float(tmax_list[idx])
@@ -236,9 +220,7 @@ class OpenMeteoProvider(WeatherProvider):
                 else 10.0
             )
             pprob = (
-                int(pprob_list[idx])
-                if idx < len(pprob_list) and pprob_list[idx] is not None
-                else 0
+                int(pprob_list[idx]) if idx < len(pprob_list) and pprob_list[idx] is not None else 0
             )
             psum = (
                 float(psum_list[idx])
@@ -271,9 +253,7 @@ class MockWeatherProvider(WeatherProvider):
 
     provider_name = "mock"
 
-    async def get_forecast(
-        self, city: str, location: GeoPoint, days: int = 16
-    ) -> list[WeatherDay]:
+    async def get_forecast(self, city: str, location: GeoPoint, days: int = 16) -> list[WeatherDay]:
         base = shanghai_today()
         seed = int(hashlib.md5(city.strip().encode("utf-8")).hexdigest()[:4], 16)
         base_tmax = 14.0 + (seed % 12)
@@ -283,9 +263,7 @@ class MockWeatherProvider(WeatherProvider):
         for idx in range(forecast_days):
             d_str = (base + dt.timedelta(days=idx)).isoformat()
             rainy_slot = ((idx + seed) % 6) == 2
-            cn_weather = (
-                "小雨" if rainy_slot else ("晴" if (idx + seed) % 2 == 0 else "多云")
-            )
+            cn_weather = "小雨" if rainy_slot else ("晴" if (idx + seed) % 2 == 0 else "多云")
             tmax = round(base_tmax + ((idx % 4) - 1.5), 1)
             tmin = round(tmax - 8.5, 1)
             pprob = 75 if rainy_slot else 10
@@ -317,9 +295,7 @@ class AMapWeatherProvider(WeatherProvider):
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
-    async def get_forecast(
-        self, city: str, location: GeoPoint, days: int = 16
-    ) -> list[WeatherDay]:
+    async def get_forecast(self, city: str, location: GeoPoint, days: int = 16) -> list[WeatherDay]:
         from trip_agent.mcp_client import MapService
 
         map_svc = MapService(settings=self.settings)
@@ -362,9 +338,7 @@ class WeatherService:
             default_ttl=self.CACHE_TTL_SECONDS,
         )
 
-    async def get_forecast(
-        self, city: str, location: GeoPoint, days: int = 16
-    ) -> ForecastResult:
+    async def get_forecast(self, city: str, location: GeoPoint, days: int = 16) -> ForecastResult:
         p_name = self.provider.provider_name
         payload = {
             "provider": p_name,
@@ -381,9 +355,7 @@ class WeatherService:
             )
 
         try:
-            res = await self.provider.get_forecast(
-                city=city, location=location, days=days
-            )
+            res = await self.provider.get_forecast(city=city, location=location, days=days)
             if not res:
                 raise RuntimeError("Upstream weather provider returned empty forecast")
             await self.cache.set(
@@ -408,9 +380,7 @@ class WeatherService:
                             degrade_reason=str(exc),
                         )
                 except Exception as amap_exc:  # noqa: BLE001
-                    logger.warning(
-                        "AMap weather fallback also failed (%s): %s", city, amap_exc
-                    )
+                    logger.warning("AMap weather fallback also failed (%s): %s", city, amap_exc)
             return ForecastResult(
                 days=[],
                 provider="climate_only",

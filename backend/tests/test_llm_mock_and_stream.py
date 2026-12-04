@@ -102,3 +102,24 @@ async def test_mock_llm_explicit_dates_clamping_and_vague_entry_b() -> None:
         response_model=CandidateListWrapper,
     )
     assert all("机场" not in c.name and "站" not in c.name for c in wrapped.candidates)
+
+
+@pytest.mark.asyncio
+async def test_llm_protocol_optional_days_and_hhmm_bounds() -> None:
+    from trip_agent.llm import LLMClientProtocol
+    from trip_agent.schemas import hhmm_to_minutes
+
+    client = create_llm_client(settings=Settings(llm_mode="mock"))
+    assert isinstance(client, LLMClientProtocol)
+
+    # 未明确天数时应保留 days=None 交给 HITL #1 补全
+    intent_no_days = await client.complete_structured(
+        system_prompt="意图解析",
+        user_prompt="下周想去杭州看看西湖",
+        response_model=TripIntent,
+    )
+    assert intent_no_days.destination == "杭州"
+    assert intent_no_days.days is None
+
+    with pytest.raises(ValueError):
+        hhmm_to_minutes("24:30")

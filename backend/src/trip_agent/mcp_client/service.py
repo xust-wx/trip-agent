@@ -37,13 +37,45 @@ _GENERIC_SUFFIX_RE = re.compile(
 _POI_SIMILARITY_THRESHOLD = 0.60
 
 _FOREIGN_KEYWORDS: tuple[str, ...] = (
-    "东京", "大阪", "京都", "北海道", "冲绳", "日本",
-    "首尔", "釜山", "济州", "韩国",
-    "曼谷", "普吉", "清迈", "芭提雅", "泰国",
-    "新加坡", "吉隆坡", "巴厘岛", "越南", "芽庄", "马尔代夫",
-    "巴黎", "伦敦", "罗马", "米兰", "巴塞罗那", "瑞士", "冰岛", "欧洲",
-    "纽约", "洛杉矶", "旧金山", "美国", "加拿大",
-    "悉尼", "墨尔本", "新西兰", "迪拜", "埃及",
+    "东京",
+    "大阪",
+    "京都",
+    "北海道",
+    "冲绳",
+    "日本",
+    "首尔",
+    "釜山",
+    "济州",
+    "韩国",
+    "曼谷",
+    "普吉",
+    "清迈",
+    "芭提雅",
+    "泰国",
+    "新加坡",
+    "吉隆坡",
+    "巴厘岛",
+    "越南",
+    "芽庄",
+    "马尔代夫",
+    "巴黎",
+    "伦敦",
+    "罗马",
+    "米兰",
+    "巴塞罗那",
+    "瑞士",
+    "冰岛",
+    "欧洲",
+    "纽约",
+    "洛杉矶",
+    "旧金山",
+    "美国",
+    "加拿大",
+    "悉尼",
+    "墨尔本",
+    "新西兰",
+    "迪拜",
+    "埃及",
 )
 
 
@@ -144,9 +176,7 @@ def _poi_name_similarity(query: str, target_name: str, city: str = "") -> float:
 def _extract_verified_cost(merged: dict[str, Any]) -> float | None:
     biz_ext = _as_dict(merged.get("biz_ext"))
     raw_cost = (
-        merged.get("cost")
-        if merged.get("cost") not in (None, "", [])
-        else biz_ext.get("cost")
+        merged.get("cost") if merged.get("cost") not in (None, "", []) else biz_ext.get("cost")
     )
     if raw_cost in (None, "", []):
         return None
@@ -402,7 +432,9 @@ class MapService:
         """将单个 LLM 候选 POI 与地图真值库对齐；不满足类别或名称相似度门槛则过滤。"""
         hits = await self.search_poi(keywords=candidate.name, city=city)
         if not hits:
-            logger.info("POI grounding miss (filtered hallucination): %s in %s", candidate.name, city)
+            logger.info(
+                "POI grounding miss (filtered hallucination): %s in %s", candidate.name, city
+            )
             return None
 
         best_item: dict[str, Any] | None = None

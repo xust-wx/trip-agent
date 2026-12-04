@@ -25,9 +25,7 @@ def _normalize_city(city: str) -> str:
     return city.strip().removesuffix("市").removesuffix("特别行政区")
 
 
-def _estimate_leg(
-    origin: GeoPoint, destination: GeoPoint, mode: TransportMode
-) -> tuple[int, int]:
+def _estimate_leg(origin: GeoPoint, destination: GeoPoint, mode: TransportMode) -> tuple[int, int]:
     """根据球面距离与城市路网迂回系数估算真实通勤距离(m)与时长(min)。"""
     straight_km = origin.haversine_km(destination)
     road_km = straight_km * 1.28

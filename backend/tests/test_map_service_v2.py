@@ -11,9 +11,7 @@ from trip_agent.schemas import GeoPoint, POICandidate
 
 @pytest.mark.asyncio
 async def test_mock_six_cities_hotels_restaurants_and_geocode(tmp_path: Path) -> None:
-    service = MapService(
-        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m.db"))
-    )
+    service = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m.db")))
     for city in ["北京", "杭州", "成都", "西安", "厦门", "上海"]:
         ok, msg = service.check_city_support(city)
         assert ok is True and msg == ""
@@ -36,9 +34,7 @@ async def test_mock_six_cities_hotels_restaurants_and_geocode(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_mock_unsupported_and_foreign_city_messages(tmp_path: Path) -> None:
-    service = MapService(
-        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m2.db"))
-    )
+    service = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m2.db")))
     ok_dali, msg_dali = service.check_city_support("大理")
     assert ok_dali is False
     assert "离线 Mock" in msg_dali and "AMAP_API_KEY" in msg_dali
@@ -50,9 +46,7 @@ async def test_mock_unsupported_and_foreign_city_messages(tmp_path: Path) -> Non
 
 @pytest.mark.asyncio
 async def test_search_around_returns_nearby_or_empty_safely(tmp_path: Path) -> None:
-    service = MapService(
-        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m3.db"))
-    )
+    service = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m3.db")))
     hits = await service.search_around(
         GeoPoint(lng=116.397, lat=39.918), keywords="酒店", radius_m=5000
     )
@@ -66,9 +60,7 @@ async def test_search_around_returns_nearby_or_empty_safely(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_amap_null_pois_list_biz_ext_and_compound_hotel_keywords(tmp_path: Path) -> None:
-    service = MapService(
-        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m4.db"))
-    )
+    service = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m4.db")))
     ok_empty, _ = service.check_city_support("   ")
     assert ok_empty is False
 
@@ -102,9 +94,7 @@ async def test_amap_null_pois_list_biz_ext_and_compound_hotel_keywords(tmp_path:
 async def test_grounding_similarity_and_category_gate_rejects_hallucinations(
     tmp_path: Path,
 ) -> None:
-    service = MapService(
-        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m5.db"))
-    )
+    service = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m5.db")))
 
     # 反例 1：相似前缀但不同景点（“西湖梦幻水上乐园”不应被错锚定为“西湖风景名胜区”）
     fake_westlake = await service.ground_candidate(
@@ -135,7 +125,5 @@ async def test_grounding_similarity_and_category_gate_rejects_hallucinations(
         await service.ground_candidate(POICandidate(name="兵马俑", category="museum"), "西安")
     ) is not None
     assert (
-        await service.ground_candidate(
-            POICandidate(name="四季民福烤鸭", category="food"), "北京"
-        )
+        await service.ground_candidate(POICandidate(name="四季民福烤鸭", category="food"), "北京")
     ) is not None

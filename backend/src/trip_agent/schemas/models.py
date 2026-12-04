@@ -13,7 +13,7 @@ def hhmm_to_minutes(hhmm: str) -> int:
     if len(parts) != 2:
         raise ValueError(f"Invalid HH:MM format: {hhmm}")
     hour, minute = int(parts[0]), int(parts[1])
-    if not (0 <= hour <= 24 and 0 <= minute < 60):
+    if not (0 <= hour <= 24 and 0 <= minute < 60) or (hour == 24 and minute > 0):
         raise ValueError(f"Time out of range: {hhmm}")
     return hour * 60 + minute
 
@@ -129,8 +129,12 @@ class TripRequest(BaseModel):
     travelers: str = Field(default="成人自由行", description="出行人群画像")
     pace: PaceMode = Field(default="balanced", description="行程节奏")
     transport_mode: TransportMode = Field(default="transit", description="主要市内交通方式")
-    day_start_minute: int = Field(default=540, ge=360, le=780, description="每日出发时间，默认 09:00")
-    day_end_minute: int = Field(default=1260, ge=900, le=1440, description="每日结束时间，默认 21:00")
+    day_start_minute: int = Field(
+        default=540, ge=360, le=780, description="每日出发时间，默认 09:00"
+    )
+    day_end_minute: int = Field(
+        default=1260, ge=900, le=1440, description="每日结束时间，默认 21:00"
+    )
     must_visit: list[str] = Field(default_factory=list, description="必去景点列表")
     avoid: list[str] = Field(default_factory=list, description="避雷/不想去的类型或地点")
     preferences: list[str] = Field(default_factory=list, description="兴趣标签")

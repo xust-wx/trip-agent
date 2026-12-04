@@ -80,9 +80,7 @@ async def test_ddg_timeout_opens_circuit_breaker_without_mock_fabrication(tmp_pa
         await asyncio.sleep(2.0)
         return []
 
-    ddg = DuckDuckGoSearchProvider(
-        timeout_seconds=0.1, cooldown_seconds=60.0, search_fn=slow_ddg
-    )
+    ddg = DuckDuckGoSearchProvider(timeout_seconds=0.1, cooldown_seconds=60.0, search_fn=slow_ddg)
     service = SearchService(
         settings=Settings(search_mode="duckduckgo", cache_db_path=str(tmp_path / "s.db")),
         provider=ddg,

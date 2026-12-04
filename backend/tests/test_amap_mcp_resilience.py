@@ -91,15 +91,20 @@ async def test_map_service_never_caches_empty_or_error_and_degrades_matrix_and_r
 ) -> None:
     cache_empty = SQLiteCache(tmp_path / "empty_c.db")
     svc_empty = MapService(
-        settings=Settings(amap_mode="mcp", amap_api_key="k", cache_db_path=str(tmp_path / "empty_c.db")),
+        settings=Settings(
+            amap_mode="mcp", amap_api_key="k", cache_db_path=str(tmp_path / "empty_c.db")
+        ),
         provider=_FailingOrEmptyProvider(mode="empty"),
         cache=cache_empty,
     )
     assert await svc_empty.search_poi("不存在地点", "北京") == []
     # 空列表绝对不能被缓存
-    assert await cache_empty.get(
-        "poi_search", {"provider": "amap_mcp", "keywords": "不存在地点", "city": "北京"}
-    ) is None
+    assert (
+        await cache_empty.get(
+            "poi_search", {"provider": "amap_mcp", "keywords": "不存在地点", "city": "北京"}
+        )
+        is None
+    )
 
     # transit 在 amap_mcp 模式下必须显式标注 is_estimated=True
     pois = [
@@ -119,7 +124,9 @@ async def test_map_service_never_caches_empty_or_error_and_degrades_matrix_and_r
     # 上游抛 AMapAPIError 时，search_category_pois/geocode_city/get_route/matrix 均应优雅降级
     cache_err = SQLiteCache(tmp_path / "err_c.db")
     svc_err = MapService(
-        settings=Settings(amap_mode="mcp", amap_api_key="k", cache_db_path=str(tmp_path / "err_c.db")),
+        settings=Settings(
+            amap_mode="mcp", amap_api_key="k", cache_db_path=str(tmp_path / "err_c.db")
+        ),
         provider=_FailingOrEmptyProvider(mode="error"),
         cache=cache_err,
     )
