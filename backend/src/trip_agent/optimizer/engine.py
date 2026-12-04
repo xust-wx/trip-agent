@@ -63,6 +63,7 @@ class OptimizationResult(BaseModel):
     repair_rounds: int = 0
     elapsed_ms: float = 0.0
     matrix_is_estimated: bool = False
+    attraction_transit_min: int = 0
 
 
 def _normalize_token(text: str) -> str:
@@ -441,7 +442,7 @@ async def _build_single_day_plan(
     used_restaurant_ids: set[str],
     map_service: MapService,
     meal_preference: str | None = None,
-) -> tuple[DayPlan, list[GroundedPOI], list[str]]:
+) -> tuple[DayPlan, list[GroundedPOI], list[str], int]:
     end_anchor = _day_end_anchor(request, day_ctx.day_index, hotel_anchor, return_hub_poi)
     eff_end = _day_effective_end(request, day_ctx.day_index)
 
@@ -456,7 +457,7 @@ async def _build_single_day_plan(
             total_distance_m=0,
             estimated_cost_cny=0.0,
         )
-        return empty_day, [], []
+        return empty_day, [], [], 0
 
     tsptw_res = solve_day_tsptw(
         pois=bucket,
@@ -481,7 +482,7 @@ async def _build_single_day_plan(
             total_distance_m=0,
             estimated_cost_cny=0.0,
         )
-        return empty_day, tsptw_res.dropped_pois, []
+        return empty_day, tsptw_res.dropped_pois, [], 0
 
     stops, total_transit_min, total_distance_m, meal_warnings = await insert_meals_into_day(
         day_stops=tsptw_res.stops,
@@ -508,7 +509,7 @@ async def _build_single_day_plan(
         estimated_cost_cny=0.0,
     )
     day_plan.estimated_cost_cny = _compute_day_cost(request, day_plan)
-    return day_plan, tsptw_res.dropped_pois, meal_warnings
+    return day_plan, tsptw_res.dropped_pois, meal_warnings, tsptw_res.total_transit_min
 
 
 async def _build_all_days(
@@ -522,14 +523,15 @@ async def _build_all_days(
     return_hub_poi: GroundedPOI | None,
     candidate_restaurants: list[GroundedPOI],
     map_service: MapService,
-) -> tuple[list[DayPlan], list[GroundedPOI], list[str]]:
+) -> tuple[list[DayPlan], list[GroundedPOI], list[str], int]:
     days: list[DayPlan] = []
     dropped_all: list[GroundedPOI] = []
     all_warnings: list[str] = []
     used_restaurants: set[str] = set()
+    attraction_transit_min = 0
 
     for ctx, bucket in zip(day_contexts, buckets, strict=True):
-        day_plan, dropped, warnings = await _build_single_day_plan(
+        day_plan, dropped, warnings, core_transit = await _build_single_day_plan(
             request=request,
             day_ctx=ctx,
             bucket=bucket,
@@ -545,7 +547,20 @@ async def _build_all_days(
         days.append(day_plan)
         dropped_all.extend(dropped)
         all_warnings.extend(warnings)
-    return days, dropped_all, all_warnings
+        attraction_transit_min += core_transit
+    return days, dropped_all, all_warnings, attraction_transit_min
+
+
+def _poi_fits_day_window(
+    poi: GroundedPOI,
+    ctx: DayContext,
+    day_start_minute: int,
+) -> bool:
+    if ctx.day_end_minute <= day_start_minute:
+        return False
+    earliest = max(day_start_minute, poi.open_window.open_minute)
+    latest = min(ctx.day_end_minute, poi.open_window.close_minute)
+    return earliest + poi.suggested_duration_min <= latest
 
 
 def _find_best_target_day_for_poi(
@@ -553,10 +568,11 @@ def _find_best_target_day_for_poi(
     src_idx: int,
     buckets: list[list[GroundedPOI]],
     day_contexts: list[DayContext],
+    day_start_minute: int,
     require_non_rainy: bool = False,
 ) -> int | None:
     best_idx: int | None = None
-    best_key: tuple[int, int, int, int] | None = None
+    best_key: tuple[int, int, int, int, int] | None = None
     for idx, ctx in enumerate(day_contexts):
         if idx == src_idx:
             continue
@@ -566,9 +582,14 @@ def _find_best_target_day_for_poi(
             continue
         if require_non_rainy and ctx.is_rainy and not poi.indoor:
             continue
-        rain_pen = 1 if (ctx.is_rainy and not poi.indoor) else 0
+        if not _poi_fits_day_window(poi, ctx, day_start_minute):
+            continue
+        available_span = ctx.day_end_minute - day_start_minute
         load = sum(p.suggested_duration_min for p in buckets[idx])
-        key = (rain_pen, load, len(buckets[idx]), idx)
+        fits_cap = 0 if load + poi.suggested_duration_min <= available_span else 1
+        remaining_margin = available_span - load
+        rain_pen = 1 if (ctx.is_rainy and not poi.indoor) else 0
+        key = (rain_pen, fits_cap, -remaining_margin, len(buckets[idx]), idx)
         if best_key is None or key < best_key:
             best_key = key
             best_idx = idx
@@ -581,6 +602,7 @@ def _try_move_or_swap_poi(
     buckets: list[list[GroundedPOI]],
     day_contexts: list[DayContext],
     must_tokens: list[str],
+    day_start_minute: int,
     require_non_rainy: bool = False,
     prefer_indoor_swap: bool = False,
 ) -> bool:
@@ -591,12 +613,27 @@ def _try_move_or_swap_poi(
                 continue
             if dst_ctx.weekday in poi.closed_weekdays:
                 continue
+            if dst_ctx.indoor_only and not poi.indoor:
+                continue
             if require_non_rainy and dst_ctx.is_rainy and not poi.indoor:
                 continue
+            if not _poi_fits_day_window(poi, dst_ctx, day_start_minute):
+                continue
+            dst_avail = dst_ctx.day_end_minute - day_start_minute
+            dst_load = sum(p.suggested_duration_min for p in buckets[dst_idx])
             for swap_cand in buckets[dst_idx]:
                 if not swap_cand.indoor:
                     continue
                 if src_ctx.weekday in swap_cand.closed_weekdays:
+                    continue
+                if src_ctx.indoor_only and not swap_cand.indoor:
+                    continue
+                if not _poi_fits_day_window(swap_cand, src_ctx, day_start_minute):
+                    continue
+                new_dst_load = (
+                    dst_load - swap_cand.suggested_duration_min + poi.suggested_duration_min
+                )
+                if new_dst_load > dst_avail:
                     continue
                 buckets[src_idx].remove(poi)
                 buckets[dst_idx].remove(swap_cand)
@@ -605,7 +642,12 @@ def _try_move_or_swap_poi(
                 return True
 
     dst_idx = _find_best_target_day_for_poi(
-        poi, src_idx, buckets, day_contexts, require_non_rainy=require_non_rainy
+        poi,
+        src_idx,
+        buckets,
+        day_contexts,
+        day_start_minute,
+        require_non_rainy=require_non_rainy,
     )
     if dst_idx is None:
         return False
@@ -619,6 +661,7 @@ def _repair_day_closures(
     buckets: list[list[GroundedPOI]],
     day_contexts: list[DayContext],
     must_tokens: list[str],
+    day_start_minute: int,
 ) -> bool:
     changed = False
     for v in violations:
@@ -638,7 +681,9 @@ def _repair_day_closures(
         )
         if poi is None:
             continue
-        if _try_move_or_swap_poi(poi, src_idx, buckets, day_contexts, must_tokens):
+        if _try_move_or_swap_poi(
+            poi, src_idx, buckets, day_contexts, must_tokens, day_start_minute
+        ):
             changed = True
         elif not _is_must_visit(poi, must_tokens):
             buckets[src_idx].remove(poi)
@@ -651,6 +696,7 @@ def _repair_rainy_outdoor(
     buckets: list[list[GroundedPOI]],
     day_contexts: list[DayContext],
     must_tokens: list[str],
+    day_start_minute: int,
 ) -> bool:
     changed = False
     rainy_days = sorted(
@@ -682,6 +728,7 @@ def _repair_rainy_outdoor(
                 buckets,
                 day_contexts,
                 must_tokens,
+                day_start_minute,
                 require_non_rainy=True,
                 prefer_indoor_swap=True,
             ):
@@ -698,6 +745,7 @@ def _repair_missing_must_visit(
     buckets: list[list[GroundedPOI]],
     day_contexts: list[DayContext],
     must_tokens: list[str],
+    day_start_minute: int,
 ) -> bool:
     changed = False
     present_ids = {p.poi_id for b in buckets for p in b}
@@ -708,12 +756,18 @@ def _repair_missing_must_visit(
         target = next((p for p in active_pois if _poi_matches_token(p, token)), None)
         if target is None or target.poi_id in present_ids:
             continue
-        dst_idx = _find_best_target_day_for_poi(target, -1, buckets, day_contexts)
+        dst_idx = _find_best_target_day_for_poi(target, -1, buckets, day_contexts, day_start_minute)
         if dst_idx is None:
+            # Fallback only across days whose remaining span is most capable of holding target.
             dst_idx = min(
                 range(len(buckets)),
                 key=lambda i: (
-                    sum(p.suggested_duration_min for p in buckets[i]),
+                    0 if _poi_fits_day_window(target, day_contexts[i], day_start_minute) else 1,
+                    -(
+                        day_contexts[i].day_end_minute
+                        - day_start_minute
+                        - sum(p.suggested_duration_min for p in buckets[i])
+                    ),
                     len(buckets[i]),
                     i,
                 ),
@@ -737,6 +791,7 @@ def _repair_day_overtime_or_window(
     buckets: list[list[GroundedPOI]],
     day_contexts: list[DayContext],
     must_tokens: list[str],
+    day_start_minute: int,
 ) -> bool:
     changed = False
     target_days = sorted(
@@ -755,7 +810,9 @@ def _repair_day_overtime_or_window(
         if not optional:
             continue
         victim = min(optional, key=lambda p: (p.priority, -p.suggested_duration_min, p.poi_id))
-        if not _try_move_or_swap_poi(victim, src_idx, buckets, day_contexts, must_tokens):
+        if not _try_move_or_swap_poi(
+            victim, src_idx, buckets, day_contexts, must_tokens, day_start_minute
+        ):
             buckets[src_idx].remove(victim)
         changed = True
     return changed
@@ -983,6 +1040,7 @@ def _compute_metrics(
     baselines: list[BaselineMetrics],
     grounded_count: int,
     total_candidates: int | None,
+    attraction_transit_min: int | None = None,
 ) -> ItineraryMetrics:
     eff_total_cand = total_candidates if total_candidates is not None else grounded_count
     eff_total_cand = max(eff_total_cand, grounded_count)
@@ -1000,11 +1058,12 @@ def _compute_metrics(
     avg_transit = round(total_transit / total_stops, 2) if total_stops > 0 else 0.0
     total_dist_km = round(sum(d.total_distance_m for d in days) / 1000.0, 2)
 
+    core_transit = attraction_transit_min if attraction_transit_min is not None else total_transit
     recall_b = next((b for b in baselines if b.baseline_name == "recall_order"), None)
     base_transit = recall_b.total_transit_min if recall_b is not None else None
     if base_transit is not None and base_transit > 0:
-        saved_pct = round(((base_transit - total_transit) / base_transit) * 100.0, 2)
-    elif base_transit == 0 and total_transit == 0:
+        saved_pct = round(((base_transit - core_transit) / base_transit) * 100.0, 2)
+    elif base_transit == 0 and core_transit == 0:
         saved_pct = 0.0
     else:
         saved_pct = None
@@ -1097,7 +1156,7 @@ async def optimize_itinerary(
     )
     distance_fn = _make_distance_fn(dist_m, dur_m, index_map, request.transport_mode)
 
-    days, _, meal_warnings = await _build_all_days(
+    days, _, meal_warnings, attraction_transit_min = await _build_all_days(
         request=request,
         day_contexts=day_contexts,
         buckets=buckets,
@@ -1156,12 +1215,21 @@ async def optimize_itinerary(
 
         directional_fix = False
         directional_fix |= _repair_missing_must_visit(
-            errors, active_pois, working_buckets, day_contexts, must_tokens
+            errors,
+            active_pois,
+            working_buckets,
+            day_contexts,
+            must_tokens,
+            request.day_start_minute,
         )
-        directional_fix |= _repair_day_closures(errors, working_buckets, day_contexts, must_tokens)
-        directional_fix |= _repair_rainy_outdoor(errors, working_buckets, day_contexts, must_tokens)
+        directional_fix |= _repair_day_closures(
+            errors, working_buckets, day_contexts, must_tokens, request.day_start_minute
+        )
+        directional_fix |= _repair_rainy_outdoor(
+            errors, working_buckets, day_contexts, must_tokens, request.day_start_minute
+        )
         directional_fix |= _repair_day_overtime_or_window(
-            errors, working_buckets, day_contexts, must_tokens
+            errors, working_buckets, day_contexts, must_tokens, request.day_start_minute
         )
 
         new_sig = _buckets_signature(current_hotel, banned_restaurants, working_buckets)
@@ -1207,7 +1275,7 @@ async def optimize_itinerary(
         filtered_restaurants = [
             r for r in candidate_restaurants if r.poi_id not in banned_restaurants
         ]
-        days, _, meal_warnings = await _build_all_days(
+        days, _, meal_warnings, attraction_transit_min = await _build_all_days(
             request=request,
             day_contexts=day_contexts,
             buckets=working_buckets,
@@ -1237,6 +1305,7 @@ async def optimize_itinerary(
         baselines=baselines,
         grounded_count=len(active_pois),
         total_candidates=total_candidates,
+        attraction_transit_min=attraction_transit_min,
     )
     itinerary = TripItinerary(
         request=request,
@@ -1256,6 +1325,7 @@ async def optimize_itinerary(
         repair_rounds=repair_rounds,
         elapsed_ms=elapsed_ms,
         matrix_is_estimated=is_estimated,
+        attraction_transit_min=attraction_transit_min,
     )
 
 
@@ -1456,14 +1526,78 @@ def _determine_affected_days(itinerary: TripItinerary, patch: EditPatch) -> set[
         lightest = min(itinerary.days, key=lambda d: (len(d.stops), d.day_index))
         affected.add(lightest.day_index)
 
-    if (
-        (patch.meal_preference_override or patch.pace_override is not None)
-        and not affected
-        and not patch.replace_hotel
-    ):
+    if (patch.meal_preference_override or patch.pace_override is not None) and not affected:
         affected.update(range(1, num_days + 1))
 
     return affected
+
+
+def _compute_core_chain_transit_min(
+    day: DayPlan,
+    hotel_anchor: GroundedPOI | None,
+    end_anchor: GroundedPOI | None,
+    distance_fn: DistanceFn,
+) -> int:
+    attractions = [s.poi for s in day.stops if s.meal_slot is None and s.poi.category != "food"]
+    if not attractions:
+        return 0
+    total = 0
+    if hotel_anchor is not None:
+        total += distance_fn(hotel_anchor, attractions[0])[1]
+    for idx in range(1, len(attractions)):
+        total += distance_fn(attractions[idx - 1], attractions[idx])[1]
+    if end_anchor is not None:
+        total += distance_fn(attractions[-1], end_anchor)[1]
+    return total
+
+
+def _adapt_affected_buckets_for_pace(
+    *,
+    sorted_affected: list[int],
+    affected_buckets: dict[int, list[GroundedPOI]],
+    ctx_by_idx: dict[int, DayContext],
+    req: TripRequest,
+    must_tokens: list[str],
+    used_attraction_ids: set[str],
+    protected_added_ids: set[str],
+    recluster: bool,
+) -> None:
+    """Re-cluster affected days and/or trim optional POIs to fit the updated pace budget."""
+    if recluster and len(sorted_affected) > 1:
+        combined_pool = _dedup_pois([p for idx in sorted_affected for p in affected_buckets[idx]])
+        aff_contexts = [ctx_by_idx[idx] for idx in sorted_affected]
+        reclustered = cluster_pois_into_days(
+            pois=combined_pool,
+            day_contexts=aff_contexts,
+            pace=req.pace,
+            must_visit_names=req.must_visit,
+        )
+        for idx, bucket in zip(sorted_affected, reclustered, strict=True):
+            affected_buckets[idx] = bucket
+
+    pace_cap = PACE_CAPACITY_MIN[req.pace]
+    for idx in sorted_affected:
+        ctx = ctx_by_idx[idx]
+        avail_span = max(0, ctx.day_end_minute - req.day_start_minute)
+        day_cap = min(pace_cap, avail_span)
+        bucket = affected_buckets[idx]
+        total_dur = sum(p.suggested_duration_min for p in bucket)
+        while total_dur > day_cap:
+            optional = [p for p in bucket if not _is_must_visit(p, must_tokens)]
+            if not optional:
+                break
+            victim = min(
+                optional,
+                key=lambda p: (
+                    1 if p.poi_id in protected_added_ids else 0,
+                    p.priority,
+                    -p.suggested_duration_min,
+                    p.poi_id,
+                ),
+            )
+            bucket.remove(victim)
+            used_attraction_ids.discard(victim.poi_id)
+            total_dur -= victim.suggested_duration_min
 
 
 def _finalize_replan_result(
@@ -1477,6 +1611,7 @@ def _finalize_replan_result(
     dur_m: list[list[int]],
     index_map: dict[str, int],
     is_estimated: bool,
+    attraction_transit_min: int,
     meal_warnings: list[str],
     map_service: MapService,
     t0: float,
@@ -1491,6 +1626,7 @@ def _finalize_replan_result(
         baselines,
         grounded_count=len(all_attractions),
         total_candidates=max(orig_itinerary.metrics.total_candidates, len(all_attractions)),
+        attraction_transit_min=attraction_transit_min,
     )
     updated_itinerary = TripItinerary(
         request=req,
@@ -1510,6 +1646,7 @@ def _finalize_replan_result(
         repair_rounds=0,
         elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         matrix_is_estimated=is_estimated,
+        attraction_transit_min=attraction_transit_min,
     )
 
 
@@ -1579,6 +1716,16 @@ async def apply_partial_replan(
         _, dist_m, dur_m, index_map, _, is_estimated = await _build_core_matrix(
             all_attractions, hotel_anchor, resolved_hub, map_service, req.transport_mode
         )
+        distance_fn = _make_distance_fn(dist_m, dur_m, index_map, req.transport_mode)
+        attraction_transit_min = sum(
+            _compute_core_chain_transit_min(
+                day=d,
+                hotel_anchor=hotel_anchor,
+                end_anchor=_day_end_anchor(req, d.day_index, hotel_anchor, resolved_hub),
+                distance_fn=distance_fn,
+            )
+            for d in new_days
+        )
         return _finalize_replan_result(
             orig_itinerary=itinerary,
             req=req,
@@ -1589,6 +1736,7 @@ async def apply_partial_replan(
             dur_m=dur_m,
             index_map=index_map,
             is_estimated=is_estimated,
+            attraction_transit_min=attraction_transit_min,
             meal_warnings=[],
             map_service=map_service,
             t0=t0,
@@ -1643,11 +1791,13 @@ async def apply_partial_replan(
         affected_buckets[idx] = scenic_pois
         used_attraction_ids.update(p.poi_id for p in scenic_pois)
 
+    added_ids: set[str] = set()
     if patch.add_pois:
         added_pois = await _resolve_add_pois(
             patch.add_pois, req.destination, candidate_pois, map_service
         )
         new_added = [p for p in added_pois if p.poi_id not in used_attraction_ids]
+        added_ids.update(p.poi_id for p in new_added)
         if len(sorted_affected) == 1:
             affected_buckets[sorted_affected[0]].extend(new_added)
         else:
@@ -1663,7 +1813,19 @@ async def apply_partial_replan(
             )
             for idx, bucket in zip(sorted_affected, reclustered, strict=True):
                 affected_buckets[idx] = bucket
-        used_attraction_ids.update(p.poi_id for p in new_added)
+        used_attraction_ids.update(added_ids)
+
+    if patch.pace_override is not None:
+        _adapt_affected_buckets_for_pace(
+            sorted_affected=sorted_affected,
+            affected_buckets=affected_buckets,
+            ctx_by_idx=ctx_by_idx,
+            req=req,
+            must_tokens=must_tokens,
+            used_attraction_ids=used_attraction_ids,
+            protected_added_ids=added_ids,
+            recluster=(not patch.add_pois),
+        )
 
     indoor_set = set(patch.indoor_only_days)
     for idx in sorted_affected:
@@ -1712,8 +1874,16 @@ async def apply_partial_replan(
 
     rebuilt_days: dict[int, DayPlan] = {}
     meal_warnings: list[str] = []
+    attraction_transit_min = 0
+    for idx, fd in frozen_days.items():
+        attraction_transit_min += _compute_core_chain_transit_min(
+            day=fd,
+            hotel_anchor=hotel_anchor,
+            end_anchor=_day_end_anchor(req, idx, hotel_anchor, resolved_hub),
+            distance_fn=distance_fn,
+        )
     for idx in sorted_affected:
-        day_plan, _, warns = await _build_single_day_plan(
+        day_plan, _, warns, core_transit = await _build_single_day_plan(
             request=req,
             day_ctx=ctx_by_idx[idx],
             bucket=affected_buckets[idx],
@@ -1729,6 +1899,7 @@ async def apply_partial_replan(
         )
         rebuilt_days[idx] = day_plan
         meal_warnings.extend(warns)
+        attraction_transit_min += core_transit
 
     final_days = [
         rebuilt_days[idx] if idx in rebuilt_days else frozen_days[idx]
@@ -1744,6 +1915,7 @@ async def apply_partial_replan(
         dur_m=dur_m,
         index_map=index_map,
         is_estimated=is_estimated,
+        attraction_transit_min=attraction_transit_min,
         meal_warnings=meal_warnings,
         map_service=map_service,
         t0=t0,

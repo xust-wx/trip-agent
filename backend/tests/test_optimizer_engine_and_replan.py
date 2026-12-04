@@ -7,8 +7,19 @@ import pytest
 
 from trip_agent.core import Settings
 from trip_agent.mcp_client import MapService
-from trip_agent.optimizer import apply_partial_replan, optimize_itinerary
+from trip_agent.optimizer import (
+    PACE_CAPACITY_MIN,
+    DayContext,
+    apply_partial_replan,
+    optimize_itinerary,
+)
+from trip_agent.optimizer.engine import (
+    _repair_day_closures,
+    _repair_missing_must_visit,
+    _repair_rainy_outdoor,
+)
 from trip_agent.schemas import (
+    ConstraintViolation,
     EditPatch,
     GeoPoint,
     GroundedPOI,
@@ -35,6 +46,7 @@ def _make_poi(
     duration_min: int = 90,
     indoor: bool = False,
     closed_weekdays: list[int] | None = None,
+    raw_metadata: dict[str, Any] | None = None,
 ) -> GroundedPOI:
     return GroundedPOI(
         poi_id=poi_id,
@@ -52,6 +64,7 @@ def _make_poi(
         priority=priority,
         indoor=indoor,
         source="mock",
+        raw_metadata=raw_metadata or {},
     )
 
 
@@ -496,3 +509,333 @@ async def test_partial_replan_add_pois_and_indoor_only_days(tmp_path: Path) -> N
     day2_non_meals = [s for s in indoor_res.itinerary.days[1].stops if s.meal_slot is None]
     assert day2_non_meals
     assert all(s.poi.indoor for s in day2_non_meals)
+
+
+@pytest.mark.asyncio
+async def test_cross_day_repair_skips_tight_return_day_window(tmp_path: Path) -> None:
+    must_museum = _make_poi(
+        "M_PALACE",
+        "故宫博物院",
+        lng=116.397,
+        lat=39.918,
+        category="museum",
+        priority=5,
+        open_hhmm="08:30",
+        close_hhmm="17:00",
+        duration_min=120,
+        indoor=True,
+        closed_weekdays=[0],
+    )
+    opt_day2 = _make_poi(
+        "OPT_2",
+        "景山公园",
+        lng=116.397,
+        lat=39.925,
+        priority=3,
+        duration_min=90,
+        indoor=False,
+    )
+    outdoor_rain = _make_poi(
+        "OUT_RAIN",
+        "天坛公园",
+        lng=116.410,
+        lat=39.882,
+        priority=3,
+        duration_min=150,
+        indoor=False,
+    )
+    indoor_ret = _make_poi(
+        "IN_RET",
+        "首都博物馆",
+        lng=116.342,
+        lat=39.906,
+        category="museum",
+        priority=3,
+        duration_min=90,
+        indoor=True,
+    )
+
+    # Day 1 周一，Day 2 周二（12h 空余，90min 负载），Day 3 返程早截断至 10:00（仅 60min span）
+    contexts = [
+        DayContext(day_index=1, date="2026-12-07", weekday=0, day_end_minute=1260),
+        DayContext(day_index=2, date="2026-12-08", weekday=1, day_end_minute=1260),
+        DayContext(day_index=3, date="2026-12-09", weekday=2, day_end_minute=600),
+    ]
+    buckets = [[must_museum], [opt_day2], []]
+    closure_err = [
+        ConstraintViolation(
+            code="CLOSED_ON_WEEKDAY",
+            severity="error",
+            day_index=1,
+            poi_name="故宫博物院",
+            message="closed",
+        )
+    ]
+    assert _repair_day_closures(closure_err, buckets, contexts, ["故宫博物院"], 540) is True
+    # 绝不能移入空负载但时间窗仅 60min 的返程日 Day 3
+    assert must_museum in buckets[1]
+    assert buckets[2] == []
+
+    # 同样验证 MUST_VISIT_MISSING 在 Day 3 无可用时间时绝不放进 Day 3
+    buckets_missing = [[], [opt_day2], []]
+    missing_err = [
+        ConstraintViolation(
+            code="MUST_VISIT_MISSING",
+            severity="error",
+            day_index=None,
+            poi_name="故宫博物院",
+            message="missing",
+        )
+    ]
+    assert (
+        _repair_missing_must_visit(
+            missing_err, [must_museum, opt_day2], buckets_missing, contexts, ["故宫博物院"], 540
+        )
+        is True
+    )
+    assert must_museum in buckets_missing[1]
+    assert buckets_missing[2] == []
+
+    # 验证 prefer_indoor_swap 分支同步遵守 dst_ctx.indoor_only 与 day_end_minute
+    rain_contexts = [
+        DayContext(day_index=1, date="2026-12-07", weekday=0, is_rainy=True, day_end_minute=1260),
+        DayContext(day_index=2, date="2026-12-08", weekday=1, day_end_minute=1260),
+        DayContext(
+            day_index=3,
+            date="2026-12-09",
+            weekday=2,
+            indoor_only=True,
+            day_end_minute=630,
+        ),
+    ]
+    rain_buckets = [[outdoor_rain], [opt_day2], [indoor_ret]]
+    rain_err = [
+        ConstraintViolation(
+            code="RAINY_OUTDOOR_CONFLICT",
+            severity="error",
+            day_index=1,
+            poi_name="天坛公园",
+            message="rainy",
+        )
+    ]
+    assert _repair_rainy_outdoor(rain_err, rain_buckets, rain_contexts, [], 540) is True
+    # 不能把室外景点交换到 indoor_only=True 且短时间窗的 Day 3
+    assert outdoor_rain not in rain_buckets[2]
+    assert outdoor_rain in rain_buckets[1]
+
+    # 端到端验证：早返程（12:00 走 -> 有效截止 10:30）时周一闭馆必去景点安全排到周二且不缺失
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "tight.db")))
+    hotel = _make_poi(
+        "H_T",
+        "中心酒店",
+        lng=116.40,
+        lat=39.918,
+        category="hotel",
+        open_hhmm="00:00",
+        close_hhmm="23:59",
+        duration_min=30,
+        indoor=True,
+    )
+    req = TripRequest(
+        destination="北京",
+        days=3,
+        start_date="2026-12-07",
+        must_visit=["故宫博物院"],
+        return_departure_minute=720,
+    )
+    res = await optimize_itinerary(
+        request=req,
+        pois=[must_museum, opt_day2, outdoor_rain],
+        map_service=svc,
+        weather=[],
+        hotels=[hotel],
+        restaurants=[],
+    )
+    assert not any(v.severity == "error" for v in res.itinerary.violations)
+    assert any(s.poi.poi_id == "M_PALACE" for s in res.itinerary.days[1].stops)
+
+
+@pytest.mark.asyncio
+async def test_partial_replan_combo_hotel_meal_and_pace_override_relaxed(
+    tmp_path: Path,
+) -> None:
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "combo.db")))
+    must_p = _make_poi(
+        "P_MUST",
+        "核心故宫",
+        lng=116.397,
+        lat=39.918,
+        priority=5,
+        duration_min=120,
+        indoor=True,
+    )
+    p2 = _make_poi("P_OPT2", "景点二", lng=116.401, lat=39.920, priority=4, duration_min=120)
+    p3 = _make_poi("P_OPT3", "景点三", lng=116.403, lat=39.922, priority=3, duration_min=120)
+    p4 = _make_poi("P_OPT4", "景点四", lng=116.405, lat=39.924, priority=2, duration_min=120)
+    p5 = _make_poi("P_OPT5", "景点五", lng=116.407, lat=39.926, priority=1, duration_min=120)
+
+    h1 = _make_poi(
+        "H1",
+        "初始酒店",
+        lng=116.398,
+        lat=39.919,
+        category="hotel",
+        open_hhmm="00:00",
+        close_hhmm="23:59",
+        duration_min=30,
+        indoor=True,
+    )
+    h2 = _make_poi(
+        "H2",
+        "新换精品酒店",
+        lng=116.404,
+        lat=39.921,
+        category="hotel",
+        open_hhmm="00:00",
+        close_hhmm="23:59",
+        duration_min=30,
+        indoor=True,
+    )
+    f_plain = _make_poi(
+        "F_PLAIN",
+        "家常面馆",
+        lng=116.3985,
+        lat=39.9195,
+        category="food",
+        open_hhmm="10:00",
+        close_hhmm="22:00",
+        duration_min=45,
+        indoor=True,
+        raw_metadata={"type": "餐饮服务;小吃快餐"},
+    )
+    f_hotpot = _make_poi(
+        "F_HOTPOT",
+        "老北京铜锅火锅",
+        lng=116.400,
+        lat=39.920,
+        category="food",
+        open_hhmm="10:00",
+        close_hhmm="22:00",
+        duration_min=45,
+        indoor=True,
+        raw_metadata={"type": "餐饮服务;火锅"},
+    )
+
+    req = TripRequest(
+        destination="北京",
+        days=2,
+        start_date="2026-12-08",
+        pace="intensive",
+        must_visit=["核心故宫"],
+    )
+    base = await optimize_itinerary(
+        request=req,
+        pois=[must_p, p2, p3, p4, p5],
+        map_service=svc,
+        weather=[],
+        hotels=[h1, h2],
+        restaurants=[f_plain, f_hotpot],
+        selected_hotel=h1,
+    )
+    base_max_load = max(
+        sum(s.poi.suggested_duration_min for s in d.stops if s.meal_slot is None)
+        for d in base.itinerary.days
+    )
+    assert base_max_load > PACE_CAPACITY_MIN["relaxed"]
+
+    # 1. 组合补丁：replace_hotel + meal_preference_override（无 target_days）不能被快路径跳过
+    combo_res = await apply_partial_replan(
+        base.itinerary,
+        EditPatch(replace_hotel=h2.name, meal_preference_override="火锅"),
+        map_service=svc,
+        candidate_hotels=[h1, h2],
+        candidate_restaurants=[f_plain, f_hotpot],
+    )
+    assert combo_res.itinerary.hotel_anchor is not None
+    assert combo_res.itinerary.hotel_anchor.poi_id == "H2"
+    meal_ids = {s.poi.poi_id for d in combo_res.itinerary.days for s in d.stops if s.meal_slot}
+    assert "F_HOTPOT" in meal_ids
+
+    # 2. pace_override="relaxed" -> 缩减每日负荷至 <= 330min，且绝不删除 must_visit
+    relaxed_res = await apply_partial_replan(
+        base.itinerary,
+        EditPatch(pace_override="relaxed"),
+        map_service=svc,
+        candidate_hotels=[h1, h2],
+        candidate_restaurants=[f_plain, f_hotpot],
+    )
+    assert relaxed_res.itinerary.request.pace == "relaxed"
+    for d in relaxed_res.itinerary.days:
+        day_scenic_dur = sum(s.poi.suggested_duration_min for s in d.stops if s.meal_slot is None)
+        assert day_scenic_dur <= PACE_CAPACITY_MIN["relaxed"]
+    relaxed_ids = {s.poi.poi_id for d in relaxed_res.itinerary.days for s in d.stops}
+    assert "P_MUST" in relaxed_ids
+
+
+@pytest.mark.asyncio
+async def test_metrics_transit_saved_percent_and_attraction_transit_min(tmp_path: Path) -> None:
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "met.db")))
+    scenics = await svc.search_category_pois("北京", "scenic", limit=8)
+    hotels = await svc.search_category_pois("北京", "hotel", limit=3)
+    foods = await svc.search_category_pois("北京", "food", limit=4)
+
+    req = TripRequest(
+        destination="北京",
+        days=3,
+        start_date="2026-12-07",
+        must_visit=["故宫博物院", "颐和园"],
+        pace="balanced",
+    )
+    weather = [
+        WeatherDay(date="2026-12-07", day_weather="晴", is_rainy=False),
+        WeatherDay(date="2026-12-08", day_weather="大雨", is_rainy=True),
+        WeatherDay(date="2026-12-09", day_weather="晴", is_rainy=False),
+    ]
+    res = await optimize_itinerary(
+        request=req,
+        pois=scenics,
+        map_service=svc,
+        weather=weather,
+        hotels=hotels,
+        restaurants=foods,
+    )
+    assert res.attraction_transit_min > 0
+    assert res.attraction_transit_min <= res.itinerary.metrics.total_transit_min
+
+    recall_base = next(
+        b for b in res.itinerary.metrics.baselines if b.baseline_name == "recall_order"
+    )
+    assert res.itinerary.metrics.baseline_transit_min == recall_base.total_transit_min
+    expected_saved = round(
+        (
+            (recall_base.total_transit_min - res.attraction_transit_min)
+            / recall_base.total_transit_min
+        )
+        * 100.0,
+        2,
+    )
+    assert res.itinerary.metrics.transit_saved_percent == expected_saved
+    assert res.itinerary.metrics.transit_saved_percent > 0.0
+
+    # 纯换酒店局部重规划也保持同一 core-chain 统计口径
+    assert res.itinerary.hotel_anchor is not None
+    alt_hotel = next(h for h in hotels if h.poi_id != res.itinerary.hotel_anchor.poi_id)
+    swapped = await apply_partial_replan(
+        res.itinerary,
+        EditPatch(replace_hotel=alt_hotel.name),
+        map_service=svc,
+        candidate_hotels=hotels,
+    )
+    assert swapped.attraction_transit_min > 0
+    assert swapped.attraction_transit_min <= swapped.itinerary.metrics.total_transit_min
+    swap_recall = next(
+        b for b in swapped.itinerary.metrics.baselines if b.baseline_name == "recall_order"
+    )
+    assert swapped.itinerary.metrics.transit_saved_percent == round(
+        (
+            (swap_recall.total_transit_min - swapped.attraction_transit_min)
+            / swap_recall.total_transit_min
+        )
+        * 100.0,
+        2,
+    )
