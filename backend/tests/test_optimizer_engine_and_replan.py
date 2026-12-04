@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+import trip_agent.optimizer.engine as engine_mod
 from trip_agent.core import Settings
 from trip_agent.mcp_client import MapService
 from trip_agent.optimizer import (
@@ -14,9 +15,11 @@ from trip_agent.optimizer import (
     optimize_itinerary,
 )
 from trip_agent.optimizer.engine import (
+    _MatrixBackedRouteProxy,
     _repair_day_closures,
     _repair_missing_must_visit,
     _repair_rainy_outdoor,
+    _try_move_or_swap_poi,
 )
 from trip_agent.schemas import (
     ConstraintViolation,
@@ -839,3 +842,282 @@ async def test_metrics_transit_saved_percent_and_attraction_transit_min(tmp_path
         * 100.0,
         2,
     )
+
+
+@pytest.mark.asyncio
+async def test_optimize_itinerary_baselines_score_only_scheduled_attractions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = MapService(
+        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "base_drop.db"))
+    )
+    hotel = _make_poi(
+        "H1", "中心酒店", category="hotel", lng=116.40, lat=39.91, cost=300.0, duration_min=30
+    )
+    near_poi = _make_poi(
+        "P_NEAR",
+        "近处必游景点",
+        lng=116.405,
+        lat=39.912,
+        priority=5,
+        duration_min=60,
+        open_hhmm="08:00",
+        close_hhmm="18:00",
+    )
+    far_poi = _make_poi(
+        "P_FAR",
+        "远处超窗可选景点",
+        lng=116.70,
+        lat=40.18,
+        priority=1,
+        duration_min=180,
+        open_hhmm="08:00",
+        close_hhmm="18:00",
+    )
+
+    captured_baseline_poi_ids: list[list[str]] = []
+    orig_compute_baselines = engine_mod.compute_baselines
+
+    def _spy_compute_baselines(*args: Any, **kwargs: Any) -> Any:
+        pois_arg = kwargs["pois"] if "pois" in kwargs else args[1]
+        captured_baseline_poi_ids.append([p.poi_id for p in pois_arg])
+        return orig_compute_baselines(*args, **kwargs)
+
+    monkeypatch.setattr(engine_mod, "compute_baselines", _spy_compute_baselines)
+
+    req = TripRequest(
+        destination="北京",
+        days=1,
+        start_date="2026-12-07",
+        day_start_minute=540,
+        day_end_minute=1080,
+        return_departure_minute=780,  # 13:00 return -> 11:30 effective cutoff
+        must_visit=["近处必游景点"],
+        pace="balanced",
+    )
+    weather = [WeatherDay(date="2026-12-07", day_weather="晴", is_rainy=False)]
+    res = await optimize_itinerary(
+        request=req,
+        pois=[near_poi, far_poi],
+        map_service=svc,
+        weather=weather,
+        hotels=[hotel],
+        restaurants=[],
+        selected_hotel=hotel,
+    )
+
+    kept_scenic_ids = [
+        s.poi.poi_id
+        for d in res.itinerary.days
+        for s in d.stops
+        if s.meal_slot is None and s.poi.category != "food"
+    ]
+    assert kept_scenic_ids == ["P_NEAR"]
+    assert res.itinerary.metrics.grounded_count == 2
+    assert captured_baseline_poi_ids == [["P_NEAR"]]
+
+    recall_b = next(b for b in res.itinerary.metrics.baselines if b.baseline_name == "recall_order")
+    greedy_b = next(
+        b for b in res.itinerary.metrics.baselines if b.baseline_name == "greedy_nearest_neighbor"
+    )
+    assert recall_b.total_transit_min == res.attraction_transit_min
+    assert greedy_b.total_transit_min == res.attraction_transit_min
+    assert recall_b.avg_transit_per_stop_min == float(recall_b.total_transit_min)
+    assert res.itinerary.metrics.transit_saved_percent == 0.0
+
+
+@pytest.mark.asyncio
+async def test_indoor_replan_enriches_when_pool_indoor_closed_on_weekday(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = MapService(
+        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "ind_enrich.db"))
+    )
+    hotel = _make_poi("H1", "中心酒店", category="hotel", lng=116.40, lat=39.91, cost=300.0)
+    outdoor_opt = _make_poi(
+        "P_OUT", "室外公园", lng=116.41, lat=39.91, indoor=False, priority=3, duration_min=90
+    )
+    closed_indoor = _make_poi(
+        "P_IN_CLOSED",
+        "周一闭馆室内博物馆",
+        lng=116.42,
+        lat=39.91,
+        indoor=True,
+        closed_weekdays=[0],
+        priority=4,
+        duration_min=90,
+    )
+    open_indoor = _make_poi(
+        "P_IN_OPEN",
+        "周一正常开放室内美术馆",
+        lng=116.43,
+        lat=39.92,
+        indoor=True,
+        closed_weekdays=[],
+        priority=4,
+        duration_min=90,
+    )
+    food = _make_poi(
+        "F1", "测试餐厅", category="food", lng=116.41, lat=39.915, cost=80.0, duration_min=45
+    )
+
+    # 2026-12-07 is Monday (weekday == 0)
+    req = TripRequest(destination="北京", days=1, start_date="2026-12-07", pace="balanced")
+    weather = [WeatherDay(date="2026-12-07", day_weather="晴", is_rainy=False)]
+    base = await optimize_itinerary(
+        request=req,
+        pois=[outdoor_opt],
+        map_service=svc,
+        weather=weather,
+        hotels=[hotel],
+        restaurants=[food],
+        selected_hotel=hotel,
+    )
+
+    search_calls: list[tuple[str, str, int]] = []
+
+    async def _spy_search_category_pois(
+        city: str, category: str = "scenic", limit: int = 12
+    ) -> list[GroundedPOI]:
+        search_calls.append((city, category, limit))
+        return [open_indoor]
+
+    monkeypatch.setattr(svc, "search_category_pois", _spy_search_category_pois)
+
+    edited = await apply_partial_replan(
+        base.itinerary,
+        EditPatch(indoor_only_days=[1]),
+        map_service=svc,
+        candidate_pois=[closed_indoor],
+        candidate_hotels=[hotel],
+        candidate_restaurants=[food],
+    )
+
+    assert len(search_calls) >= 1
+    day1_scenic = [s.poi for s in edited.itinerary.days[0].stops if s.meal_slot is None]
+    assert [p.poi_id for p in day1_scenic] == ["P_IN_OPEN"]
+    assert all(p.indoor and 0 not in p.closed_weekdays for p in day1_scenic)
+
+
+@pytest.mark.asyncio
+async def test_indoor_replan_enriches_when_eligible_indoor_fewer_than_outdoor_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = MapService(
+        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "ind_cnt.db"))
+    )
+    hotel = _make_poi("H1", "中心酒店", category="hotel", lng=116.40, lat=39.91, cost=300.0)
+    out1 = _make_poi("P_OUT1", "室外公园A", lng=116.41, lat=39.91, indoor=False, duration_min=60)
+    out2 = _make_poi("P_OUT2", "室外公园B", lng=116.415, lat=39.915, indoor=False, duration_min=60)
+    in1 = _make_poi("P_IN1", "已有开放室内馆1", lng=116.42, lat=39.91, indoor=True, duration_min=60)
+    in2 = _make_poi("P_IN2", "补充开放室内馆2", lng=116.43, lat=39.92, indoor=True, duration_min=60)
+    food = _make_poi(
+        "F1", "测试餐厅", category="food", lng=116.41, lat=39.915, cost=80.0, duration_min=45
+    )
+
+    req = TripRequest(destination="北京", days=1, start_date="2026-12-07", pace="balanced")
+    weather = [WeatherDay(date="2026-12-07", day_weather="晴", is_rainy=False)]
+    base = await optimize_itinerary(
+        request=req,
+        pois=[out1, out2],
+        map_service=svc,
+        weather=weather,
+        hotels=[hotel],
+        restaurants=[food],
+        selected_hotel=hotel,
+    )
+
+    search_calls: list[tuple[str, str, int]] = []
+
+    async def _spy_search_category_pois(
+        city: str, category: str = "scenic", limit: int = 12
+    ) -> list[GroundedPOI]:
+        search_calls.append((city, category, limit))
+        return [in2]
+
+    monkeypatch.setattr(svc, "search_category_pois", _spy_search_category_pois)
+
+    edited = await apply_partial_replan(
+        base.itinerary,
+        EditPatch(indoor_only_days=[1]),
+        map_service=svc,
+        candidate_pois=[in1],
+        candidate_hotels=[hotel],
+        candidate_restaurants=[food],
+    )
+
+    assert len(search_calls) >= 1
+    day1_scenic_ids = {s.poi.poi_id for s in edited.itinerary.days[0].stops if s.meal_slot is None}
+    assert day1_scenic_ids == {"P_IN1", "P_IN2"}
+
+
+def test_try_move_or_swap_poi_rejects_overtime_indoor_swap_back() -> None:
+    p_out = _make_poi("P_OUT", "户外短景", indoor=False, duration_min=60)
+    p_in_src = _make_poi("P_IN_SRC", "室内常景", indoor=True, duration_min=90)
+    p_in_long = _make_poi("P_IN_LONG", "室内超长展馆", indoor=True, duration_min=120)
+
+    buckets = [[p_out, p_in_src], [p_in_long]]
+    day_contexts = [
+        DayContext(
+            day_index=1,
+            date="2026-12-07",
+            weekday=0,
+            is_rainy=True,
+            indoor_only=False,
+            day_end_minute=720,  # avail = 180 min from 09:00 (540)
+        ),
+        DayContext(
+            day_index=2,
+            date="2026-12-08",
+            weekday=1,
+            is_rainy=False,
+            indoor_only=False,
+            day_end_minute=720,  # avail = 180 min
+        ),
+    ]
+
+    moved = _try_move_or_swap_poi(
+        p_out,
+        src_idx=0,
+        buckets=buckets,
+        day_contexts=day_contexts,
+        must_tokens=[],
+        day_start_minute=540,
+        require_non_rainy=True,
+        prefer_indoor_swap=True,
+    )
+    assert moved is True
+    assert p_in_long not in buckets[0]
+    assert sum(p.suggested_duration_min for p in buckets[0]) <= 180
+    assert sum(p.suggested_duration_min for p in buckets[1]) <= 180
+
+
+@pytest.mark.asyncio
+async def test_matrix_backed_route_proxy_clears_memo_on_update_matrix(tmp_path: Path) -> None:
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "proxy.db")))
+    p1 = _make_poi("A", "点A", lng=116.40, lat=39.91)
+    p2 = _make_poi("B", "点B", lng=116.45, lat=39.95)
+    proxy = _MatrixBackedRouteProxy(
+        map_service=svc,
+        core_pois=[p1, p2],
+        dist_matrix=[[0, 1000], [1000, 0]],
+        dur_matrix=[[0, 15], [15, 0]],
+        index_map={"A": 0, "B": 1},
+        leg_source="amap_mcp",
+        matrix_is_estimated=False,
+    )
+
+    leg_before = await proxy.get_route(p1.location, p2.location, "driving", "北京")
+    assert leg_before.duration_min == 15
+
+    proxy.update_matrix(
+        core_pois=[p1, p2],
+        dist_matrix=[[0, 9000], [9000, 0]],
+        dur_matrix=[[0, 42], [42, 0]],
+        index_map={"A": 0, "B": 1},
+        leg_source="amap_mcp",
+        matrix_is_estimated=False,
+    )
+    leg_after = await proxy.get_route(p1.location, p2.location, "driving", "北京")
+    assert leg_after.duration_min == 42
+    assert leg_after.distance_m == 9000

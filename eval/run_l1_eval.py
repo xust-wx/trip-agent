@@ -309,10 +309,9 @@ def _evaluate_edit_outcome(
         hotel_order_ok = orig_orders == new_orders
         if edited.hotel_anchor is not None:
             for d in edited.days:
-                if (
-                    d.stops
-                    and d.stops[0].transit_from_prev is not None
-                    and d.stops[0].transit_from_prev.from_poi_id != edited.hotel_anchor.poi_id
+                if d.stops and (
+                    d.stops[0].transit_from_prev is None
+                    or d.stops[0].transit_from_prev.from_poi_id != edited.hotel_anchor.poi_id
                 ):
                     hotel_order_ok = False
                     notes.append(f"day {d.day_index} first leg origin not updated to new hotel")

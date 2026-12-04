@@ -55,5 +55,103 @@ async def test_l1_suite_covers_six_cities_hard_traps_and_replan_invariants() -> 
     assert len(edit_cases) == 5
     assert all(c["edit_intent_fulfilled"] is True for c in edit_cases)
     assert all(c["edit_zero_regression"] is True for c in edit_cases)
-    assert any(c["edit_frozen_days_preserved"] is True for c in edit_cases)
-    assert any(c["edit_hotel_order_preserved"] is True for c in edit_cases)
+    frozen_checks = [
+        c["edit_frozen_days_preserved"]
+        for c in edit_cases
+        if c["edit_frozen_days_preserved"] is not None
+    ]
+    assert len(frozen_checks) >= 1
+    assert all(flag is True for flag in frozen_checks)
+
+    hotel_order_checks = [
+        c["edit_hotel_order_preserved"]
+        for c in edit_cases
+        if c["edit_hotel_order_preserved"] is not None
+    ]
+    assert len(hotel_order_checks) >= 1
+    assert all(flag is True for flag in hotel_order_checks)
+
+
+def test_evaluate_edit_outcome_rejects_missing_first_leg_on_replace_hotel() -> None:
+    from trip_agent.optimizer import OptimizationResult
+    from trip_agent.schemas import (
+        DayPlan,
+        GeoPoint,
+        GroundedPOI,
+        ScheduledStop,
+        TransitLeg,
+        TripItinerary,
+        TripRequest,
+    )
+
+    mod = _load_eval_module()
+    req = TripRequest(destination="北京", days=1, start_date="2026-12-07")
+    h1 = GroundedPOI(
+        poi_id="H1",
+        name="旧酒店",
+        city="北京",
+        category="hotel",
+        location=GeoPoint(lng=116.40, lat=39.91),
+    )
+    h2 = GroundedPOI(
+        poi_id="H2",
+        name="新酒店",
+        city="北京",
+        category="hotel",
+        location=GeoPoint(lng=116.42, lat=39.92),
+    )
+    poi = GroundedPOI(
+        poi_id="P1",
+        name="景点一",
+        city="北京",
+        category="scenic",
+        location=GeoPoint(lng=116.41, lat=39.91),
+    )
+    base_day = DayPlan(
+        day_index=1,
+        date="2026-12-07",
+        weekday=0,
+        stops=[
+            ScheduledStop(
+                poi=poi,
+                arrival_minute=555,
+                departure_minute=645,
+                transit_from_prev=TransitLeg(
+                    from_poi_id="H1",
+                    to_poi_id="P1",
+                    mode="driving",
+                    distance_m=1000,
+                    duration_min=15,
+                    source="mock",
+                ),
+            )
+        ],
+    )
+    base_itin = TripItinerary(request=req, hotel_anchor=h1, days=[base_day])
+
+    edited_day_missing_leg = DayPlan(
+        day_index=1,
+        date="2026-12-07",
+        weekday=0,
+        stops=[
+            ScheduledStop(
+                poi=poi,
+                arrival_minute=555,
+                departure_minute=645,
+                transit_from_prev=None,
+            )
+        ],
+    )
+    edited_itin = TripItinerary(request=req, hotel_anchor=h2, days=[edited_day_missing_leg])
+    edit_res = OptimizationResult(itinerary=edited_itin)
+
+    intent_ok, zero_reg, _frozen_ok, hotel_order_ok, notes = mod._evaluate_edit_outcome(
+        scenario={"type": "replace_hotel", "expected_hotel_poi_id": "H2"},
+        base_itinerary=base_itin,
+        edit_res=edit_res,
+        removed_poi_id=None,
+    )
+    assert hotel_order_ok is False
+    assert intent_ok is False
+    assert zero_reg is False
+    assert any("first leg" in n for n in notes)

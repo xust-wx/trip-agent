@@ -331,6 +331,7 @@ class _MatrixBackedRouteProxy:
             for poi in core_pois
             if poi.poi_id in index_map
         }
+        self._route_memo.clear()
 
     async def get_route(
         self,
@@ -608,6 +609,8 @@ def _try_move_or_swap_poi(
 ) -> bool:
     if prefer_indoor_swap:
         src_ctx = day_contexts[src_idx]
+        src_avail = src_ctx.day_end_minute - day_start_minute
+        src_load = sum(p.suggested_duration_min for p in buckets[src_idx])
         for dst_idx, dst_ctx in enumerate(day_contexts):
             if dst_idx == src_idx:
                 continue
@@ -633,7 +636,10 @@ def _try_move_or_swap_poi(
                 new_dst_load = (
                     dst_load - swap_cand.suggested_duration_min + poi.suggested_duration_min
                 )
-                if new_dst_load > dst_avail:
+                new_src_load = (
+                    src_load - poi.suggested_duration_min + swap_cand.suggested_duration_min
+                )
+                if new_dst_load > dst_avail or new_src_load > src_avail:
                     continue
                 buckets[src_idx].remove(poi)
                 buckets[dst_idx].remove(swap_cand)
@@ -1290,9 +1296,12 @@ async def optimize_itinerary(
         violations = evaluate_itinerary(request, days, weather_days, hotel_anchor=current_hotel)
         working_buckets = _extract_scenic_buckets(days)
 
+    scheduled_attractions = _dedup_pois(
+        [p for bucket in _extract_scenic_buckets(days) for p in bucket]
+    )
     baselines = compute_baselines(
         request=request,
-        pois=active_pois,
+        pois=scheduled_attractions,
         dist_matrix=dist_m,
         dur_matrix=dur_m,
         index_map=index_map,
@@ -1490,21 +1499,23 @@ async def _ensure_indoor_replacements(
     if outdoor_optional_count == 0:
         return kept
 
+    def _eligible_indoor(candidates: list[GroundedPOI]) -> list[GroundedPOI]:
+        return [
+            p
+            for p in candidates
+            if p.indoor
+            and p.poi_id not in used_ids
+            and p.category not in ("hotel", "food")
+            and day_ctx.weekday not in p.closed_weekdays
+        ]
+
     pool = list(candidate_pois or [])
-    if not any(
-        p.indoor and p.poi_id not in used_ids and p.category not in ("hotel", "food") for p in pool
-    ):
+    indoor_candidates = _eligible_indoor(pool)
+    if len(indoor_candidates) < outdoor_optional_count:
         fetched = await map_service.search_category_pois(city, "scenic", limit=12)
         pool = _dedup_pois([*pool, *fetched])
+        indoor_candidates = _eligible_indoor(pool)
 
-    indoor_candidates = [
-        p
-        for p in pool
-        if p.indoor
-        and p.poi_id not in used_ids
-        and p.category not in ("hotel", "food")
-        and day_ctx.weekday not in p.closed_weekdays
-    ]
     for cand in indoor_candidates[:outdoor_optional_count]:
         kept.append(cand)
         used_ids.add(cand.poi_id)
