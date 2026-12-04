@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 _ISO_DATE_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _CN_SHORT_RANGE_RE = re.compile(
-    r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]?\s*(?:到|至|-|~)\s*(\d{1,2})[日号]?"
+    r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]?\s*(?:到|至|-|~)\s*(\d{1,2})(?!\s*月)[日号]?"
 )
 _CN_DATE_RE = re.compile(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]?")
 
@@ -50,7 +50,9 @@ class ParsedDateRange(BaseModel):
     note: str = ""
 
 
-def _default_fallback_range(base_today: dt.date, days: int, note: str = "") -> ParsedDateRange:
+def _default_fallback_range(
+    base_today: dt.date, days: int, note: str = ""
+) -> ParsedDateRange:
     res = _finalize_range(
         base_today + dt.timedelta(days=1),
         base_today + dt.timedelta(days=14),
@@ -111,13 +113,54 @@ def parse_date_expression(
         d1 = _safe_date(*map(int, iso_matches[0]))
         d2 = _safe_date(*map(int, iso_matches[1]))
         if d1 and d2:
-            return _finalize_range(d1, d2, days=days)
-        return _default_fallback_range(base_today, days, note="日期格式无效，已回退至近期推荐区间")
+            s_d, e_d = (d1, d2) if d1 <= d2 else (d2, d1)
+            if s_d < base_today:
+                return _default_fallback_range(
+                    base_today,
+                    days,
+                    note=f"指定日期 {s_d.isoformat()} 已过，请重新确认出行日期",
+                )
+            return _finalize_range(s_d, e_d, days=days)
+        return _default_fallback_range(
+            base_today, days, note="日期格式无效，已回退至近期推荐区间"
+        )
     if len(iso_matches) == 1:
         d1 = _safe_date(*map(int, iso_matches[0]))
         if d1:
+            if d1 < base_today:
+                return _default_fallback_range(
+                    base_today,
+                    days,
+                    note=f"指定日期 {d1.isoformat()} 已过，请重新确认出行日期",
+                )
             return _finalize_range(d1, d1, days=days, explicit_single_start=True)
-        return _default_fallback_range(base_today, days, note="日期无效，已回退至近期推荐区间")
+        return _default_fallback_range(
+            base_today, days, note="日期无效，已回退至近期推荐区间"
+        )
+
+    # 先匹配双完整中文日期（如“12月30日到1月2日”），避免短范围误吞第二段月份数字
+    cn_matches = _CN_DATE_RE.findall(text)
+    if len(cn_matches) >= 2:
+        y1_s = cn_matches[0][0] or None
+        y2_s = cn_matches[1][0] or None
+        d1 = _resolve_cn_date(
+            y1_s, int(cn_matches[0][1]), int(cn_matches[0][2]), base_today
+        )
+        d2 = _resolve_cn_date(
+            y2_s, int(cn_matches[1][1]), int(cn_matches[1][2]), d1 or base_today
+        )
+        if d1 and d2:
+            if d1 < base_today or d2 < base_today:
+                past = min(d1, d2)
+                return _default_fallback_range(
+                    base_today,
+                    days,
+                    note=f"指定日期 {past.isoformat()} 已过，请重新确认出行日期",
+                )
+            return _finalize_range(d1, d2, days=days)
+        return _default_fallback_range(
+            base_today, days, note="日期无效，已回退至近期推荐区间"
+        )
 
     short_range = _CN_SHORT_RANGE_RE.search(text)
     if short_range:
@@ -129,25 +172,37 @@ def parse_date_expression(
             else _resolve_cn_date(y_s, int(m_s), int(d2_s), base_today)
         )
         if d1 and d2:
+            if d1 < base_today or d2 < base_today:
+                past = min(d1, d2)
+                return _default_fallback_range(
+                    base_today,
+                    days,
+                    note=f"指定日期 {past.isoformat()} 已过，请重新确认出行日期",
+                )
             return _finalize_range(d1, d2, days=days)
-        return _default_fallback_range(base_today, days, note="日期无效，已回退至近期推荐区间")
+        return _default_fallback_range(
+            base_today, days, note="日期无效，已回退至近期推荐区间"
+        )
 
-    cn_matches = _CN_DATE_RE.findall(text)
-    if len(cn_matches) >= 2:
-        d1 = _resolve_cn_date(cn_matches[0][0] or None, int(cn_matches[0][1]), int(cn_matches[0][2]), base_today)
-        d2 = _resolve_cn_date(cn_matches[1][0] or None, int(cn_matches[1][1]), int(cn_matches[1][2]), d1 or base_today)
-        if d1 and d2:
-            return _finalize_range(d1, d2, days=days)
-        return _default_fallback_range(base_today, days, note="日期无效，已回退至近期推荐区间")
     if len(cn_matches) == 1:
         y_s, m_s, d_s = cn_matches[0]
         cand = _resolve_cn_date(y_s or None, int(m_s), int(d_s), base_today)
         if cand:
+            if cand < base_today:
+                return _default_fallback_range(
+                    base_today,
+                    days,
+                    note=f"指定日期 {cand.isoformat()} 已过，请重新确认出行日期",
+                )
             return _finalize_range(cand, cand, days=days, explicit_single_start=True)
-        return _default_fallback_range(base_today, days, note="日期无效，已回退至近期推荐区间")
+        return _default_fallback_range(
+            base_today, days, note="日期无效，已回退至近期推荐区间"
+        )
 
     if "今天" in text or "今日" in text:
-        return _finalize_range(base_today, base_today, days=days, explicit_single_start=True)
+        return _finalize_range(
+            base_today, base_today, days=days, explicit_single_start=True
+        )
     if "后天" in text:
         d = base_today + dt.timedelta(days=2)
         return _finalize_range(d, d, days=days, explicit_single_start=True)
@@ -163,12 +218,45 @@ def parse_date_expression(
         )
         return _finalize_range(dt.date(ny_year, 1, 1), dt.date(ny_year, 1, 3), days=days)
 
+    if "五一" in text:
+        may_start = dt.date(base_today.year, 5, 1)
+        if may_start < base_today:
+            may_start = dt.date(base_today.year + 1, 5, 1)
+        return _finalize_range(may_start, dt.date(may_start.year, 5, 5), days=days)
+
+    if "国庆" in text:
+        oct_start = dt.date(base_today.year, 10, 1)
+        if oct_start < base_today:
+            oct_start = dt.date(base_today.year + 1, 10, 1)
+        return _finalize_range(oct_start, dt.date(oct_start.year, 10, 7), days=days)
+
+    if "下个月" in text or "下月" in text:
+        if base_today.month == 12:
+            nm_start = dt.date(base_today.year + 1, 1, 1)
+        else:
+            nm_start = dt.date(base_today.year, base_today.month + 1, 1)
+        nm_end = nm_start + dt.timedelta(days=13)
+        return _finalize_range(nm_start, nm_end, days=days)
+
     weekday = base_today.weekday()
     if "下周末" in text:
         next_sat = base_today + dt.timedelta(days=(7 - weekday) + 5)
         return _finalize_range(next_sat, next_sat + dt.timedelta(days=1), days=days)
 
     if "这周末" in text or "本周末" in text or "周末" in text:
+        if weekday == 6:
+            if max(1, int(days)) == 1:
+                return _finalize_range(
+                    base_today, base_today, days=1, explicit_single_start=True
+                )
+            next_sat = base_today + dt.timedelta(days=6)
+            res = _finalize_range(
+                next_sat, next_sat + dt.timedelta(days=1), days=days
+            )
+            res.is_unique_window = False
+            prefix = "本周六已过，已调整为下周末供确认"
+            res.note = f"{prefix}；{res.note}" if res.note else prefix
+            return res
         sat = base_today + dt.timedelta(days=max(0, 5 - weekday))
         sun = base_today + dt.timedelta(days=max(0, 6 - weekday))
         return _finalize_range(sat, sun, days=days)
@@ -182,4 +270,8 @@ def parse_date_expression(
         start_d = min(base_today + dt.timedelta(days=1), end_sun)
         return _finalize_range(start_d, end_sun, days=days)
 
-    return _default_fallback_range(base_today, days)
+    return _default_fallback_range(
+        base_today,
+        days,
+        note=f"未识别日期表达「{text}」，已回退至未来 14 天候选窗口供确认",
+    )
