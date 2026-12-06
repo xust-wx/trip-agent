@@ -1,0 +1,893 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any, Literal, TypeVar
+
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command
+from pydantic import BaseModel
+
+from trip_agent.agent.nodes_entry import (
+    apply_hitl1_decision,
+    destination_weather_advisor,
+    general_responder,
+    hitl1_wait,
+    load_memory_and_route,
+    mark_restart,
+    route_after_advisor,
+    route_after_hitl1,
+    route_from_entry,
+)
+from trip_agent.agent.nodes_plan_synth import (
+    delta_fetch,
+    delta_planner,
+    hard_constraint_critic,
+    local_repair,
+    route_after_critic,
+    route_after_delta,
+    spatio_temporal_optimizer,
+    synthesizer,
+)
+from trip_agent.agent.nodes_workers import (
+    dispatch_workers,
+    dispatch_workers_node,
+    hitl2_wait,
+    pool_merger,
+    revise_router,
+    route_after_hitl2,
+    route_after_validate_custom,
+    validate_custom_pois,
+    worker_hotels,
+    worker_pois,
+    worker_restaurants,
+)
+from trip_agent.agent.state import GraphDependencies, TripGraphState
+from trip_agent.core.cache import SQLiteCache
+from trip_agent.core.config import Settings
+from trip_agent.llm import (
+    LLMClient,
+    LLMClientProtocol,
+    LLMUsage,
+    MockLLMClient,
+    UsageCallback,
+    create_llm_client,
+)
+from trip_agent.mcp_client import MapService
+from trip_agent.memory import extract_and_save_preferences
+from trip_agent.observability import EventSink, RunTraceSummary, TraceCollector
+from trip_agent.schemas import (
+    TripIntent,
+    TripItinerary,
+    TripStatus,
+    UserPreferences,
+)
+from trip_agent.storage import AppDatabase, RunTraceRecord
+from trip_agent.tools import SearchService, WeatherService
+
+T = TypeVar("T", bound=BaseModel)
+
+_HITL_WAIT_NODES = ("hitl1_wait", "hitl2_wait")
+
+
+class _InvalidStatePreconditionError(ValueError):
+    """会话状态不满足恢复前置条件，已在释放原锁后安全退出。"""
+
+
+class SessionRunResult(BaseModel):
+    """单次会话或 HITL 恢复执行的统一结构化结果。"""
+
+    run_id: str
+    thread_id: str
+    parent_thread_id: str | None = None
+    status: TripStatus
+    interrupt_type: Literal["hitl1", "hitl2"] | None = None
+    interrupt_payload: dict[str, Any] | None = None
+    response_text: str = ""
+    itinerary: TripItinerary | None = None
+    trace: RunTraceSummary | None = None
+
+
+def _bind_node(
+    fn: Callable[[TripGraphState, GraphDependencies], Awaitable[dict[str, Any]]],
+    deps: GraphDependencies,
+) -> Callable[[TripGraphState], Awaitable[dict[str, Any]]]:
+    async def _node(state: TripGraphState) -> dict[str, Any]:
+        return await fn(state, deps)
+
+    return _node
+
+
+def build_trip_agent_graph(
+    deps: GraphDependencies,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
+) -> CompiledStateGraph[Any, Any, Any, Any]:
+    """编译 TripAgent 2.0 神经符号混合多智能体主图（含双断点 HITL 与 Critic 循环）。"""
+    graph = StateGraph(TripGraphState)
+
+    graph.add_node("load_memory_and_route", _bind_node(load_memory_and_route, deps))
+    graph.add_node("mark_restart", _bind_node(mark_restart, deps))
+    graph.add_node("general_responder", _bind_node(general_responder, deps))
+    graph.add_node(
+        "destination_weather_advisor",
+        _bind_node(destination_weather_advisor, deps),
+    )
+    graph.add_node("hitl1_wait", hitl1_wait)
+    graph.add_node("apply_hitl1_decision", _bind_node(apply_hitl1_decision, deps))
+
+    graph.add_node("dispatch_workers", dispatch_workers_node)
+    graph.add_node("worker_pois", _bind_node(worker_pois, deps))
+    graph.add_node("worker_hotels", _bind_node(worker_hotels, deps))
+    graph.add_node("worker_restaurants", _bind_node(worker_restaurants, deps))
+    graph.add_node("pool_merger", _bind_node(pool_merger, deps), defer=True)
+    graph.add_node("hitl2_wait", hitl2_wait)
+    graph.add_node("revise_router", _bind_node(revise_router, deps))
+    graph.add_node("validate_custom_pois", _bind_node(validate_custom_pois, deps))
+
+    graph.add_node("delta_planner", _bind_node(delta_planner, deps))
+    graph.add_node("delta_fetch", _bind_node(delta_fetch, deps))
+    graph.add_node("spatio_temporal_optimizer", _bind_node(spatio_temporal_optimizer, deps))
+    graph.add_node("hard_constraint_critic", _bind_node(hard_constraint_critic, deps))
+    graph.add_node("local_repair", _bind_node(local_repair, deps))
+    graph.add_node("synthesizer", _bind_node(synthesizer, deps))
+
+    graph.add_edge(START, "load_memory_and_route")
+    graph.add_conditional_edges(
+        "load_memory_and_route",
+        route_from_entry,
+        [
+            "general_responder",
+            "mark_restart",
+            "delta_planner",
+            "destination_weather_advisor",
+        ],
+    )
+    graph.add_edge("general_responder", END)
+    graph.add_edge("mark_restart", END)
+
+    graph.add_conditional_edges(
+        "destination_weather_advisor",
+        route_after_advisor,
+        ["hitl1_wait", "dispatch_workers"],
+    )
+    graph.add_edge("hitl1_wait", "apply_hitl1_decision")
+    graph.add_conditional_edges(
+        "apply_hitl1_decision",
+        route_after_hitl1,
+        ["destination_weather_advisor", "dispatch_workers"],
+    )
+
+    graph.add_conditional_edges(
+        "dispatch_workers",
+        dispatch_workers,
+        ["worker_pois", "worker_hotels", "worker_restaurants"],
+    )
+    graph.add_edge("worker_pois", "pool_merger")
+    graph.add_edge("worker_hotels", "pool_merger")
+    graph.add_edge("worker_restaurants", "pool_merger")
+    graph.add_edge("pool_merger", "hitl2_wait")
+
+    graph.add_conditional_edges(
+        "hitl2_wait",
+        route_after_hitl2,
+        ["revise_router", "validate_custom_pois"],
+    )
+    graph.add_edge("revise_router", "dispatch_workers")
+    graph.add_conditional_edges(
+        "validate_custom_pois",
+        route_after_validate_custom,
+        ["hitl2_wait", "spatio_temporal_optimizer"],
+    )
+
+    graph.add_conditional_edges(
+        "delta_planner",
+        route_after_delta,
+        ["delta_fetch", "spatio_temporal_optimizer"],
+    )
+    graph.add_edge("delta_fetch", "spatio_temporal_optimizer")
+
+    graph.add_edge("spatio_temporal_optimizer", "hard_constraint_critic")
+    graph.add_conditional_edges(
+        "hard_constraint_critic",
+        route_after_critic,
+        ["local_repair", "synthesizer"],
+    )
+    graph.add_edge("local_repair", "spatio_temporal_optimizer")
+    graph.add_edge("synthesizer", END)
+
+    return graph.compile(checkpointer=checkpointer)
+
+
+class _ScopedUsageLLMClient:
+    """为单次图运行绑定独立 Token 统计回调的轻量代理，不永久修改共享客户端状态。"""
+
+    def __init__(self, inner: LLMClientProtocol, on_usage: UsageCallback) -> None:
+        self._inner = inner
+        self._on_usage = on_usage
+
+    @property
+    def is_configured(self) -> bool:
+        return self._inner.is_configured
+
+    def _chained_callback(self, prev_cb: UsageCallback | None) -> UsageCallback:
+        def _cb(usage: LLMUsage) -> None:
+            if prev_cb is not None:
+                prev_cb(usage)
+            self._on_usage(usage)
+
+        return _cb
+
+    async def complete_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float | None = None,
+    ) -> str:
+        if hasattr(self._inner, "on_usage"):
+            prev_cb = self._inner.on_usage
+            self._inner.on_usage = self._chained_callback(prev_cb)
+            try:
+                return await self._inner.complete_text(
+                    system_prompt, user_prompt, temperature=temperature
+                )
+            finally:
+                self._inner.on_usage = prev_cb
+
+        t0 = time.perf_counter()
+        result = await self._inner.complete_text(
+            system_prompt, user_prompt, temperature=temperature
+        )
+        self._emit_fallback_usage(system_prompt + user_prompt, result, t0)
+        return result
+
+    async def stream_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float | None = None,
+    ) -> AsyncIterator[str]:
+        if hasattr(self._inner, "on_usage"):
+            prev_cb = self._inner.on_usage
+            self._inner.on_usage = self._chained_callback(prev_cb)
+            try:
+                async for chunk in self._inner.stream_text(
+                    system_prompt, user_prompt, temperature=temperature
+                ):
+                    yield chunk
+            finally:
+                self._inner.on_usage = prev_cb
+            return
+
+        t0 = time.perf_counter()
+        collected = 0
+        async for chunk in self._inner.stream_text(
+            system_prompt, user_prompt, temperature=temperature
+        ):
+            collected += len(chunk)
+            yield chunk
+        self._emit_fallback_usage(system_prompt + user_prompt, "x" * collected, t0)
+
+    async def complete_structured(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_model: type[T],
+        temperature: float | None = None,
+        max_retries: int = 2,
+    ) -> T:
+        if hasattr(self._inner, "on_usage"):
+            prev_cb = self._inner.on_usage
+            self._inner.on_usage = self._chained_callback(prev_cb)
+            try:
+                return await self._inner.complete_structured(
+                    system_prompt,
+                    user_prompt,
+                    response_model,
+                    temperature=temperature,
+                    max_retries=max_retries,
+                )
+            finally:
+                self._inner.on_usage = prev_cb
+
+        t0 = time.perf_counter()
+        result = await self._inner.complete_structured(
+            system_prompt,
+            user_prompt,
+            response_model,
+            temperature=temperature,
+            max_retries=max_retries,
+        )
+        self._emit_fallback_usage(system_prompt + user_prompt, result.model_dump_json(), t0)
+        return result
+
+    def _emit_fallback_usage(self, prompt_text: str, output_text: str, t0: float) -> None:
+        p_tok = max(1, len(prompt_text) // 2)
+        c_tok = max(1, len(output_text) // 2)
+        self._on_usage(
+            LLMUsage(
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=p_tok + c_tok,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                model="custom-llm",
+            )
+        )
+
+
+def _bind_llm_for_run(
+    base_client: LLMClientProtocol | None,
+    settings: Settings,
+    on_usage: UsageCallback,
+) -> LLMClientProtocol:
+    """为单次执行构造带隔离 on_usage 回调的 LLM 客户端实例。"""
+    if base_client is None:
+        return create_llm_client(settings, on_usage=on_usage)
+
+    has_method_override = any(
+        name in vars(base_client)
+        for name in ("complete_text", "stream_text", "complete_structured")
+    )
+    if isinstance(base_client, (LLMClient, MockLLMClient)) and not has_method_override:
+        cloned = copy.copy(base_client)
+        prev_cb = base_client.on_usage
+
+        def _chained(usage: LLMUsage) -> None:
+            if prev_cb is not None:
+                prev_cb(usage)
+            on_usage(usage)
+
+        cloned.on_usage = _chained
+        return cloned
+
+    return _ScopedUsageLLMClient(base_client, on_usage=on_usage)
+
+
+def _build_restart_user_message(intent: TripIntent | None, fallback_message: str) -> str:
+    """将继承后的 restart_intent 转为无旧城市否定词的干净新规划描述，避免二次误触发重开。"""
+    if intent is None:
+        return fallback_message
+
+    parts: list[str] = []
+    if intent.origin_city:
+        parts.append(f"从{intent.origin_city}出发")
+    if intent.start_date:
+        parts.append(intent.start_date)
+    elif intent.raw_date_expr:
+        parts.append(intent.raw_date_expr)
+
+    dest_part = f"去{intent.destination}" if intent.destination else ""
+    days_part = f"玩{intent.days}天" if intent.days else ""
+    if dest_part or days_part:
+        parts.append(f"{dest_part}{days_part}")
+
+    if intent.budget_cny is not None:
+        scope_lbl = "人均" if intent.budget_scope == "per_person" else ""
+        parts.append(f"{scope_lbl}预算{intent.budget_cny:g}元")
+    if intent.dietary_restrictions:
+        parts.append("、".join(intent.dietary_restrictions))
+    if intent.pace == "relaxed":
+        parts.append("节奏轻松")
+    elif intent.pace == "intensive":
+        parts.append("节奏紧凑")
+    if intent.avoid:
+        parts.append(f"避开{'、'.join(intent.avoid)}")
+    if intent.preferences:
+        parts.append(f"偏好{'、'.join(intent.preferences)}")
+    if intent.hotel_name:
+        parts.append(f"入住{intent.hotel_name}")
+
+    return "，".join(parts) if parts else fallback_message
+
+
+def _collect_data_sources(deps: GraphDependencies, values: dict[str, Any]) -> dict[str, Any]:
+    itinerary: TripItinerary | None = values.get("current_itinerary")
+    return {
+        "llm": deps.settings.effective_llm_mode,
+        "map": deps.map_service.mode,
+        "weather": deps.weather_service.provider.provider_name,
+        "search": deps.search_service.provider.provider_name,
+        "sources_count": len(itinerary.sources) if itinerary is not None else 0,
+    }
+
+
+def _extract_interrupt_info(
+    raw_result: dict[str, Any] | None,
+    next_nodes: tuple[str, ...],
+    tasks: tuple[Any, ...],
+    values: dict[str, Any],
+) -> tuple[Literal["hitl1", "hitl2"] | None, dict[str, Any] | None]:
+    interrupt_type: Literal["hitl1", "hitl2"] | None = None
+    if "hitl1_wait" in next_nodes:
+        interrupt_type = "hitl1"
+    elif "hitl2_wait" in next_nodes:
+        interrupt_type = "hitl2"
+    if interrupt_type is None:
+        return None, None
+
+    if raw_result and raw_result.get("__interrupt__"):
+        items = raw_result["__interrupt__"]
+        first_val = getattr(items[0], "value", None)
+        if isinstance(first_val, dict):
+            return interrupt_type, dict(first_val)
+
+    for task in tasks:
+        task_interrupts = getattr(task, "interrupts", ()) or ()
+        if task_interrupts:
+            val = getattr(task_interrupts[0], "value", None)
+            if isinstance(val, dict):
+                return interrupt_type, dict(val)
+
+    payload_key = "hitl1_payload" if interrupt_type == "hitl1" else "hitl2_payload"
+    fallback_payload = values.get(payload_key)
+    if isinstance(fallback_payload, BaseModel):
+        return interrupt_type, fallback_payload.model_dump()
+    if isinstance(fallback_payload, dict):
+        return interrupt_type, dict(fallback_payload)
+    return interrupt_type, {}
+
+
+class TripSessionRunner:
+    """封装服务端原子并发锁、HITL 自动续跑、restart_trip 子线程接力与后台记忆提炼的会话执行器。"""
+
+    def __init__(
+        self,
+        settings: Settings,
+        app_db: AppDatabase,
+        checkpointer: AsyncSqliteSaver,
+        llm_client: LLMClientProtocol | None = None,
+        map_service: MapService | None = None,
+        weather_service: WeatherService | None = None,
+        search_service: SearchService | None = None,
+    ) -> None:
+        self.settings = settings
+        self.app_db = app_db
+        self.checkpointer = checkpointer
+        self._base_llm_client = llm_client
+        self.map_service = map_service or MapService(settings=settings)
+        self.weather_service = weather_service or WeatherService(settings=settings)
+        self.search_service = search_service or SearchService(settings=settings)
+
+    def _caches_map(self) -> dict[str, SQLiteCache]:
+        caches: dict[str, SQLiteCache] = {}
+        if hasattr(self.map_service, "cache") and isinstance(self.map_service.cache, SQLiteCache):
+            caches["map"] = self.map_service.cache
+        if hasattr(self.weather_service, "cache") and isinstance(
+            self.weather_service.cache, SQLiteCache
+        ):
+            caches["weather"] = self.weather_service.cache
+        if hasattr(self.search_service, "cache") and isinstance(
+            self.search_service.cache, SQLiteCache
+        ):
+            caches["search"] = self.search_service.cache
+        return caches
+
+    def _build_run_deps(
+        self,
+        run_id: str,
+        thread_id: str,
+        event_sink: EventSink | None,
+    ) -> tuple[TraceCollector, GraphDependencies]:
+        async def _recording_sink(evt: str, payload: dict[str, Any]) -> None:
+            await self.app_db.append_run_event(run_id, thread_id, evt, payload)
+            if event_sink is not None:
+                await event_sink(evt, payload)
+
+        tracer = TraceCollector(
+            run_id=run_id,
+            thread_id=thread_id,
+            caches=self._caches_map(),
+            event_sink=_recording_sink,
+        )
+        scoped_llm = _bind_llm_for_run(
+            self._base_llm_client,
+            self.settings,
+            on_usage=tracer.record_llm_usage,
+        )
+        deps = GraphDependencies(
+            settings=self.settings,
+            llm_client=scoped_llm,
+            map_service=self.map_service,
+            weather_service=self.weather_service,
+            search_service=self.search_service,
+            app_db=self.app_db,
+            tracer=tracer,
+        )
+        return tracer, deps
+
+    async def run_memory_extraction(
+        self,
+        user_id: str,
+        itinerary: TripItinerary,
+        committed_user_messages: list[str] | None = None,
+        thread_id: str | None = None,
+    ) -> UserPreferences:
+        """在主图热路径外执行长期偏好提炼（供直接 await 或 FastAPI BackgroundTasks 调用）。"""
+        msgs = committed_user_messages
+        if msgs is None:
+            msgs = []
+            if thread_id is not None:
+                ckpt_tuple = await self.checkpointer.aget_tuple(
+                    {"configurable": {"thread_id": thread_id}}
+                )
+                if ckpt_tuple is not None:
+                    channel_values = ckpt_tuple.checkpoint.get("channel_values", {})
+                    msgs = list(channel_values.get("committed_user_messages") or [])
+
+        llm_client = self._base_llm_client or create_llm_client(self.settings)
+        return await extract_and_save_preferences(
+            user_id=user_id,
+            confirmed_itinerary=itinerary,
+            committed_user_messages=list(msgs),
+            llm_client=llm_client,
+            app_db=self.app_db,
+        )
+
+    async def cancel_run_state(self, user_id: str, thread_id: str, run_id: str) -> None:
+        """校验行程归属并原子释放活动运行锁，将状态标记为 cancelled。"""
+        trip = await self.app_db.get_trip_for_user(thread_id, user_id)
+        await self.app_db.release_run_lock(
+            thread_id=thread_id,
+            run_id=run_id,
+            final_status="cancelled",
+        )
+        if trip.active_run_id == run_id:
+            await self.app_db.append_run_event(
+                run_id,
+                thread_id,
+                "run_cancelled",
+                {"run_id": run_id, "thread_id": thread_id},
+            )
+
+    async def start_or_chat(
+        self,
+        user_id: str,
+        message: str,
+        thread_id: str | None = None,
+        event_sink: EventSink | None = None,
+        run_background_memory: bool = True,
+    ) -> SessionRunResult:
+        """发起新会话、在 HITL 中断态自动转 revise 续跑，或恢复已取消/已完成的线程。"""
+        if thread_id is None:
+            trip = await self.app_db.create_trip(user_id=user_id)
+        else:
+            trip = await self.app_db.get_trip_for_user(thread_id, user_id)
+
+        active_thread_id = trip.thread_id
+        prev_status = trip.status
+        run_id = await self.app_db.acquire_run_lock(active_thread_id, user_id=user_id)
+
+        async def _prepare_input(
+            graph: CompiledStateGraph[Any, Any, Any, Any],
+            config: dict[str, Any],
+        ) -> Any:
+            graph_input: Any = {
+                "thread_id": active_thread_id,
+                "run_id": run_id,
+                "user_id": user_id,
+                "user_message": message,
+            }
+            if thread_id is None:
+                return graph_input
+
+            ckpt_state = await graph.aget_state(config)
+            next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
+            ckpt_values = dict(ckpt_state.values) if ckpt_state and ckpt_state.values else {}
+
+            if prev_status == "cancelled":
+                if ckpt_values.get("current_itinerary") is None:
+                    await self.checkpointer.adelete_thread(active_thread_id)
+            elif prev_status == "waiting_hitl" and any(
+                node in next_nodes for node in _HITL_WAIT_NODES
+            ):
+                return Command(resume={"action": "revise", "message": message})
+            return graph_input
+
+        return await self._run_with_lock_guard(
+            user_id=user_id,
+            thread_id=active_thread_id,
+            parent_thread_id=trip.parent_thread_id,
+            prev_status=prev_status,
+            run_id=run_id,
+            original_message=message,
+            prepare_input=_prepare_input,
+            event_sink=event_sink,
+            run_background_memory=run_background_memory,
+        )
+
+    async def resume_hitl(
+        self,
+        user_id: str,
+        thread_id: str,
+        resume_payload: dict[str, Any],
+        event_sink: EventSink | None = None,
+        run_background_memory: bool = True,
+    ) -> SessionRunResult:
+        """校验归属与中断状态后，通过 Command(resume=...) 幂等恢复 HITL #1 或 HITL #2。"""
+        trip = await self.app_db.get_trip_for_user(thread_id, user_id)
+        prev_status = trip.status
+        run_id = await self.app_db.acquire_run_lock(thread_id, user_id=user_id)
+
+        async def _prepare_input(
+            graph: CompiledStateGraph[Any, Any, Any, Any],
+            config: dict[str, Any],
+        ) -> Any:
+            ckpt_state = await graph.aget_state(config)
+            next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
+            if not any(node in next_nodes for node in _HITL_WAIT_NODES):
+                await self.app_db.release_run_lock(
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    final_status=prev_status,
+                )
+                raise _InvalidStatePreconditionError(
+                    f"Trip '{thread_id}' is not waiting at an HITL interrupt"
+                )
+            return Command(resume=resume_payload)
+
+        return await self._run_with_lock_guard(
+            user_id=user_id,
+            thread_id=thread_id,
+            parent_thread_id=trip.parent_thread_id,
+            prev_status=prev_status,
+            run_id=run_id,
+            original_message="",
+            prepare_input=_prepare_input,
+            event_sink=event_sink,
+            run_background_memory=run_background_memory,
+        )
+
+    async def _run_with_lock_guard(
+        self,
+        *,
+        user_id: str,
+        thread_id: str,
+        parent_thread_id: str | None,
+        prev_status: TripStatus,
+        run_id: str,
+        original_message: str,
+        prepare_input: Callable[
+            [CompiledStateGraph[Any, Any, Any, Any], dict[str, Any]],
+            Awaitable[Any],
+        ],
+        event_sink: EventSink | None,
+        run_background_memory: bool,
+    ) -> SessionRunResult:
+        tracer, deps = self._build_run_deps(run_id, thread_id, event_sink)
+        graph = build_trip_agent_graph(deps, checkpointer=self.checkpointer)
+        config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+
+        try:
+            graph_input = await prepare_input(graph, config)
+            return await self._execute_and_handle_restart(
+                user_id=user_id,
+                thread_id=thread_id,
+                parent_thread_id=parent_thread_id,
+                prev_status=prev_status,
+                run_id=run_id,
+                original_message=original_message,
+                graph_input=graph_input,
+                graph=graph,
+                config=config,
+                deps=deps,
+                tracer=tracer,
+                event_sink=event_sink,
+                run_background_memory=run_background_memory,
+            )
+        except _InvalidStatePreconditionError as exc:
+            raise ValueError(str(exc)) from exc
+        except asyncio.CancelledError:
+            await self._handle_run_failure(
+                user_id=user_id,
+                thread_id=thread_id,
+                run_id=run_id,
+                status="cancelled",
+                deps=deps,
+                tracer=tracer,
+            )
+            raise
+        except BaseException:
+            await self._handle_run_failure(
+                user_id=user_id,
+                thread_id=thread_id,
+                run_id=run_id,
+                status="failed",
+                deps=deps,
+                tracer=tracer,
+            )
+            raise
+
+    async def _execute_and_handle_restart(
+        self,
+        *,
+        user_id: str,
+        thread_id: str,
+        parent_thread_id: str | None,
+        prev_status: TripStatus,
+        run_id: str,
+        original_message: str,
+        graph_input: Any,
+        graph: CompiledStateGraph[Any, Any, Any, Any],
+        config: dict[str, Any],
+        deps: GraphDependencies,
+        tracer: TraceCollector,
+        event_sink: EventSink | None,
+        run_background_memory: bool,
+    ) -> SessionRunResult:
+        await tracer.emit_event(
+            "run_started",
+            {
+                "run_id": run_id,
+                "thread_id": thread_id,
+                "parent_thread_id": parent_thread_id,
+            },
+        )
+        raw_result = await graph.ainvoke(graph_input, config)
+        post_state = await graph.aget_state(config)
+        next_nodes = tuple(post_state.next) if post_state and post_state.next else ()
+        tasks = tuple(post_state.tasks) if post_state and post_state.tasks else ()
+        values = dict(post_state.values) if post_state and post_state.values else dict(raw_result)
+
+        if values.get("restart_requested") is True:
+            old_status: TripStatus = (
+                prev_status
+                if prev_status in ("completed", "waiting_hitl")
+                else ("completed" if values.get("current_itinerary") is not None else "failed")
+            )
+            await self.app_db.release_run_lock(
+                thread_id=thread_id,
+                run_id=run_id,
+                final_status=old_status,
+                title=None,
+                destination=None,
+                latest_itinerary=None,
+            )
+            old_trace = tracer.finalize(
+                repair_rounds=int(values.get("repair_rounds") or 0),
+                data_sources=_collect_data_sources(deps, values),
+            )
+            await self.app_db.save_run_trace(
+                RunTraceRecord(
+                    run_id=run_id,
+                    thread_id=thread_id,
+                    user_id=user_id,
+                    status=old_status,
+                    total_elapsed_ms=old_trace.total_elapsed_ms,
+                    total_tokens=old_trace.total_tokens,
+                    trace_payload=old_trace.model_dump(),
+                )
+            )
+            restart_intent: TripIntent | None = values.get("restart_intent")
+            child_dest = restart_intent.destination if restart_intent else None
+            child_title = f"{child_dest}之旅" if child_dest else "新行程"
+            child_trip = await self.app_db.create_trip(
+                user_id=user_id,
+                title=child_title,
+                destination=child_dest,
+                parent_thread_id=thread_id,
+            )
+            child_message = _build_restart_user_message(restart_intent, original_message)
+            return await self.start_or_chat(
+                user_id=user_id,
+                message=child_message,
+                thread_id=child_trip.thread_id,
+                event_sink=event_sink,
+                run_background_memory=run_background_memory,
+            )
+
+        interrupt_type, interrupt_payload = _extract_interrupt_info(
+            raw_result if isinstance(raw_result, dict) else None,
+            next_nodes,
+            tasks,
+            values,
+        )
+        final_status: TripStatus = "waiting_hitl" if interrupt_type is not None else "completed"
+        if interrupt_type is not None:
+            await tracer.emit_event(
+                "hitl_interrupt",
+                {
+                    "run_id": run_id,
+                    "thread_id": thread_id,
+                    "interrupt_type": interrupt_type,
+                    "payload": interrupt_payload,
+                    "validation_errors": list(
+                        (interrupt_payload or {}).get("validation_errors") or []
+                    ),
+                },
+            )
+
+        itinerary: TripItinerary | None = values.get("current_itinerary")
+        trip_req = values.get("trip_request")
+        intent: TripIntent | None = values.get("intent")
+        destination = (
+            (itinerary.request.destination if itinerary is not None else None)
+            or (trip_req.destination if trip_req is not None else None)
+            or (intent.destination if intent is not None else None)
+        )
+        title = f"{destination}之旅" if destination else None
+        response_text = str(values.get("general_reply") or values.get("summary_markdown") or "")
+
+        trace_summary = tracer.finalize(
+            repair_rounds=int(values.get("repair_rounds") or 0),
+            data_sources=_collect_data_sources(deps, values),
+        )
+        await self.app_db.release_run_lock(
+            thread_id=thread_id,
+            run_id=run_id,
+            final_status=final_status,
+            title=title,
+            destination=destination,
+            latest_itinerary=itinerary,
+        )
+        await self.app_db.save_run_trace(
+            RunTraceRecord(
+                run_id=run_id,
+                thread_id=thread_id,
+                user_id=user_id,
+                status=final_status,
+                total_elapsed_ms=trace_summary.total_elapsed_ms,
+                total_tokens=trace_summary.total_tokens,
+                trace_payload=trace_summary.model_dump(),
+            )
+        )
+        await tracer.emit_event(
+            "trace_completed",
+            {
+                "run_id": run_id,
+                "thread_id": thread_id,
+                "status": final_status,
+                "trace": trace_summary.model_dump(),
+            },
+        )
+
+        if final_status == "completed" and itinerary is not None and run_background_memory:
+            committed_msgs = list(values.get("committed_user_messages") or [])
+            await self.run_memory_extraction(
+                user_id=user_id,
+                itinerary=itinerary,
+                committed_user_messages=committed_msgs,
+            )
+
+        return SessionRunResult(
+            run_id=run_id,
+            thread_id=thread_id,
+            parent_thread_id=parent_thread_id,
+            status=final_status,
+            interrupt_type=interrupt_type,
+            interrupt_payload=interrupt_payload,
+            response_text=response_text,
+            itinerary=itinerary,
+            trace=trace_summary,
+        )
+
+    async def _handle_run_failure(
+        self,
+        *,
+        user_id: str,
+        thread_id: str,
+        run_id: str,
+        status: TripStatus,
+        deps: GraphDependencies,
+        tracer: TraceCollector,
+    ) -> None:
+        await self.app_db.release_run_lock(
+            thread_id=thread_id,
+            run_id=run_id,
+            final_status=status,
+        )
+        trace_summary = tracer.finalize(data_sources=_collect_data_sources(deps, {}))
+        await self.app_db.save_run_trace(
+            RunTraceRecord(
+                run_id=run_id,
+                thread_id=thread_id,
+                user_id=user_id,
+                status=status,
+                total_elapsed_ms=trace_summary.total_elapsed_ms,
+                total_tokens=trace_summary.total_tokens,
+                trace_payload=trace_summary.model_dump(),
+            )
+        )
