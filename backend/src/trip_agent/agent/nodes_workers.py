@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
+import httpx
 from langgraph.types import Send, interrupt
 
 from trip_agent.agent.state import (
@@ -13,6 +15,7 @@ from trip_agent.agent.state import (
     ReviseScopeDecision,
     TripGraphState,
 )
+from trip_agent.mcp_client import AMapAPIError
 from trip_agent.optimizer import filter_restaurants_by_dietary, select_or_enrich_hotels
 from trip_agent.schemas import (
     GroundedPOI,
@@ -46,6 +49,15 @@ _RESTRICTION_CUES: tuple[str, ...] = (
     "清真",
     "过敏",
     "no ",
+)
+logger = logging.getLogger(__name__)
+_MAP_TRANSIENT_ERRORS = (
+    AMapAPIError,
+    httpx.HTTPError,
+    TimeoutError,
+    RuntimeError,
+    OSError,
+    ValueError,
 )
 
 
@@ -177,12 +189,29 @@ def _normalize_hitl2_resume(raw_resume: Any) -> HITL2ResumeInput:
 
 
 async def _find_city_hub_name(city: str, deps: GraphDependencies) -> str:
-    hits = await deps.map_service.search_poi(keywords="火车站", city=city)
+    try:
+        hits = await deps.map_service.search_poi(keywords="火车站", city=city)
+    except _MAP_TRANSIENT_ERRORS as exc:
+        logger.warning("_find_city_hub_name search_poi failed (%s): %s", city, exc)
+        hits = []
     if hits:
         name = str(hits[0].get("name") or "").strip()
         if name:
             return name
     return f"{city}站/机场"
+
+
+async def _safe_ground_candidate(
+    deps: GraphDependencies,
+    candidate: POICandidate,
+    city: str,
+    context: str,
+) -> GroundedPOI | None:
+    try:
+        return await deps.map_service.ground_candidate(candidate, city)
+    except _MAP_TRANSIENT_ERRORS as exc:
+        logger.warning("%s ground_candidate failed (%s/%s): %s", context, city, candidate.name, exc)
+        return None
 
 
 async def _build_logistics_advice(
@@ -318,9 +347,18 @@ async def worker_hotels(state: TripGraphState, deps: GraphDependencies) -> dict[
 
         collected: list[GroundedPOI] = []
         if preferred_name:
-            raw_hits = await deps.map_service.search_poi(keywords=preferred_name, city=city)
+            try:
+                raw_hits = await deps.map_service.search_poi(keywords=preferred_name, city=city)
+            except _MAP_TRANSIENT_ERRORS as exc:
+                logger.warning(
+                    "worker_hotels search_poi failed (%s/%s): %s",
+                    city,
+                    preferred_name,
+                    exc,
+                )
+                raw_hits = []
             for item in raw_hits[:3]:
-                grounded = await deps.map_service._raw_to_grounded(
+                grounded = await deps.map_service.ground_raw_item(
                     raw_item=item,
                     city=city,
                     fallback_category="hotel",
@@ -563,7 +601,7 @@ async def validate_custom_pois(
             if not name:
                 continue
             cand = POICandidate(name=name, category="scenic", priority=5)
-            grounded = await deps.map_service.ground_candidate(cand, city)
+            grounded = await _safe_ground_candidate(deps, cand, city, "validate_custom_pois")
             if grounded is None:
                 errors.append(
                     f"自定义景点「{name}」在{city}地图真值库中未找到匹配实体，请核对名称后重试。"
@@ -580,7 +618,9 @@ async def validate_custom_pois(
                 suggested_duration_min=30,
                 priority=5,
             )
-            grounded_custom_hotel = await deps.map_service.ground_candidate(hotel_cand, city)
+            grounded_custom_hotel = await _safe_ground_candidate(
+                deps, hotel_cand, city, "validate_custom_pois"
+            )
             if grounded_custom_hotel is None:
                 errors.append(
                     f"自定义酒店「{custom_hotel_name}」在{city}地图真值库中未找到匹配实体，"

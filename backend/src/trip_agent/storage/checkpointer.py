@@ -45,8 +45,11 @@ async def open_sqlite_checkpointer(
     path_str = str(db_path)
     if path_str != ":memory:":
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = await aiosqlite.connect(path_str)
+    conn = await aiosqlite.connect(path_str, timeout=30.0)
     try:
+        if path_str != ":memory:":
+            await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA busy_timeout=10000")
         saver = AsyncSqliteSaver(
             conn,
             serde=build_checkpoint_serializer(extra_models),

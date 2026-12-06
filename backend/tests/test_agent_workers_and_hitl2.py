@@ -400,3 +400,62 @@ async def test_revise_router_empty_message_structured_ignores_stale_user_message
     assert st["revise_scope"] == "restaurants"
     assert st["hitl_revise_messages"] == []
     assert st["trip_request"].dietary_restrictions == ["不吃辣"]
+
+
+@pytest.mark.asyncio
+async def test_worker_search_poi_and_ground_candidate_degrade_gracefully_on_amap_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from trip_agent.agent.nodes_workers import _find_city_hub_name
+    from trip_agent.mcp_client import AMapAPIError
+
+    deps = _deps(tmp_path)
+
+    async def _fail_search_poi(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        raise AMapAPIError("rate limited")
+
+    async def _fail_ground_candidate(*args: Any, **kwargs: Any) -> Any:
+        raise AMapAPIError("grounding rate limited")
+
+    monkeypatch.setattr(deps.map_service, "search_poi", _fail_search_poi)
+
+    hub = await _find_city_hub_name("杭州", deps)
+    assert hub == "杭州站/机场"
+
+    req = TripRequest(
+        destination="杭州",
+        days=2,
+        start_date="2026-12-10",
+        hotel_name="杭州西湖国宾馆",
+    )
+    h_out = await worker_hotels({"trip_request": req}, deps)
+    assert "hotel_pool" in h_out
+    assert isinstance(h_out["hotel_pool"], list)
+
+    async def _one_hotel_hit(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [{"poi_id": "H_ERR", "name": "国宾馆", "location": "120.1,30.2", "type": "住宿服务"}]
+
+    async def _fail_detail(*args: Any, **kwargs: Any) -> dict[str, Any] | None:
+        raise AMapAPIError("detail failed")
+
+    monkeypatch.setattr(deps.map_service, "search_poi", _one_hotel_hit)
+    monkeypatch.setattr(deps.map_service, "get_poi_detail", _fail_detail)
+    h_out_detail_err = await worker_hotels({"trip_request": req}, deps)
+    assert "hotel_pool" in h_out_detail_err
+
+    monkeypatch.setattr(deps.map_service, "ground_candidate", _fail_ground_candidate)
+    v_out = await validate_custom_pois(
+        {
+            "trip_request": req,
+            "hitl2_decision": HITL2ResumeInput(
+                action="confirm",
+                custom_pois=["灵隐寺"],
+                custom_hotel="西湖国宾馆",
+            ),
+        },
+        deps,
+    )
+    assert len(v_out["custom_poi_errors"]) == 2
+    assert any("灵隐寺" in err for err in v_out["custom_poi_errors"])
+    assert any("西湖国宾馆" in err for err in v_out["custom_poi_errors"])

@@ -588,3 +588,190 @@ async def test_e2e_restart_trip_preserves_structured_seed_intent_fields(tmp_path
         assert cross_intent.must_visit == ["成都大熊猫繁育研究基地"]
         assert cross_intent.return_hub == "成都东站"
         assert cross_intent.return_departure_minute == 1020
+
+
+@pytest.mark.asyncio
+async def test_e2e_event_sink_failure_on_trace_completed_preserves_completed_trace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        llm_mode="mock",
+        amap_mode="mock",
+        weather_mode="mock",
+        search_mode="mock",
+        cache_db_path=str(tmp_path / "cache.db"),
+    )
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+
+    call_order: list[str] = []
+    orig_save_trace = app_db.save_run_trace
+    orig_release_lock = app_db.release_run_lock
+
+    async def _spy_save_trace(*args: Any, **kwargs: Any) -> Any:
+        call_order.append("save_run_trace")
+        return await orig_save_trace(*args, **kwargs)
+
+    async def _spy_release_lock(*args: Any, **kwargs: Any) -> Any:
+        call_order.append("release_run_lock")
+        return await orig_release_lock(*args, **kwargs)
+
+    monkeypatch.setattr(app_db, "save_run_trace", _spy_save_trace)
+    monkeypatch.setattr(app_db, "release_run_lock", _spy_release_lock)
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
+        start_d = (shanghai_today() + dt.timedelta(days=3)).isoformat()
+
+        r1 = await runner.start_or_chat(
+            user_id="u_sink_err",
+            message=f"{start_d}去杭州玩2天",
+        )
+        assert r1.status == "waiting_hitl" and r1.interrupt_type == "hitl2"
+        assert call_order[:2] == ["save_run_trace", "release_run_lock"]
+
+        call_order.clear()
+
+        async def _flaky_sink(evt: str, payload: dict[str, Any]) -> None:
+            if evt == "trace_completed":
+                raise ConnectionError("SSE client disconnected")
+
+        r_done = await runner.resume_hitl(
+            user_id="u_sink_err",
+            thread_id=r1.thread_id,
+            resume_payload={"action": "confirm"},
+            event_sink=_flaky_sink,
+        )
+        assert call_order[:2] == ["save_run_trace", "release_run_lock"]
+        assert r_done.status == "completed"
+        assert r_done.itinerary is not None
+        assert r_done.trace is not None
+
+        traces = await app_db.list_run_traces(r1.thread_id, user_id="u_sink_err")
+        assert traces[0].run_id == r_done.run_id
+        assert traces[0].status == "completed"
+        persisted_events = await app_db.list_run_events(
+            r_done.run_id, thread_id=r1.thread_id, user_id="u_sink_err"
+        )
+        assert any(e.event_type == "trace_completed" for e in persisted_events)
+        trip = await app_db.get_trip_for_user(r1.thread_id, user_id="u_sink_err")
+        assert trip.status == "completed" and trip.active_run_id is None
+
+
+@pytest.mark.asyncio
+async def test_e2e_restart_trip_child_failure_preserves_parent_completed_trace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        llm_mode="mock",
+        amap_mode="mock",
+        weather_mode="mock",
+        search_mode="mock",
+        cache_db_path=str(tmp_path / "cache.db"),
+    )
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
+        start_d = (shanghai_today() + dt.timedelta(days=3)).isoformat()
+
+        r1 = await runner.start_or_chat(user_id="u_child_fail", message=f"{start_d}去杭州玩2天")
+        assert r1.status == "waiting_hitl" and r1.interrupt_type == "hitl2"
+        r2 = await runner.resume_hitl(
+            user_id="u_child_fail",
+            thread_id=r1.thread_id,
+            resume_payload={"action": "confirm"},
+        )
+        assert r2.status == "completed" and r2.itinerary is not None
+
+        orig_create_trip = app_db.create_trip
+
+        async def _boom_child_create_trip(*args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("parent_thread_id") == r1.thread_id:
+                raise RuntimeError("child trip creation failed")
+            return await orig_create_trip(*args, **kwargs)
+
+        monkeypatch.setattr(app_db, "create_trip", _boom_child_create_trip)
+
+        with pytest.raises(RuntimeError, match="child trip creation failed"):
+            await runner.start_or_chat(
+                user_id="u_child_fail",
+                thread_id=r1.thread_id,
+                message="不去杭州了，换成去成都玩3天",
+            )
+
+        parent_traces = await app_db.list_run_traces(r1.thread_id, user_id="u_child_fail")
+        assert len(parent_traces) == 3
+        assert parent_traces[0].status == "completed"
+        assert parent_traces[1].status == "completed"
+        assert all(t.status != "failed" for t in parent_traces)
+        parent_trip = await app_db.get_trip_for_user(r1.thread_id, user_id="u_child_fail")
+        assert parent_trip.status == "completed"
+        assert parent_trip.active_run_id is None
+        assert parent_trip.latest_itinerary is not None
+        assert parent_trip.latest_itinerary.request.destination == "杭州"
+
+
+@pytest.mark.asyncio
+async def test_e2e_failed_partial_checkpoint_cleared_on_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        llm_mode="mock",
+        amap_mode="mock",
+        weather_mode="mock",
+        search_mode="mock",
+        cache_db_path=str(tmp_path / "cache.db"),
+    )
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
+        trip = await app_db.create_trip(
+            user_id="u_fail_retry", title="失败重试", destination="杭州"
+        )
+
+        # 写入一个没有 current_itinerary 的部分 checkpoint，并把 trip 状态置为 failed
+        start_d = (shanghai_today() + dt.timedelta(days=3)).isoformat()
+        await runner.start_or_chat(
+            user_id="u_fail_retry",
+            thread_id=trip.thread_id,
+            message=f"{start_d}去杭州玩2天",
+        )
+        lock_id = await app_db.acquire_run_lock(
+            trip.thread_id, user_id="u_fail_retry", run_id="force-fail"
+        )
+        await app_db.release_run_lock(
+            thread_id=trip.thread_id, run_id=lock_id, final_status="failed"
+        )
+
+        adelete_calls: list[str] = []
+        orig_adelete = ckpt.adelete_thread
+
+        async def _spy_adelete(tid: str) -> None:
+            adelete_calls.append(tid)
+            await orig_adelete(tid)
+
+        monkeypatch.setattr(ckpt, "adelete_thread", _spy_adelete)
+
+        r_retry = await runner.start_or_chat(
+            user_id="u_fail_retry",
+            thread_id=trip.thread_id,
+            message=f"{start_d}去成都玩2天",
+        )
+        assert adelete_calls == [trip.thread_id]
+        assert r_retry.status == "waiting_hitl" and r_retry.interrupt_type == "hitl2"
+        st = await ckpt.aget_tuple({"configurable": {"thread_id": trip.thread_id}})
+        assert st is not None
+        assert st.checkpoint["channel_values"]["trip_request"].destination == "成都"

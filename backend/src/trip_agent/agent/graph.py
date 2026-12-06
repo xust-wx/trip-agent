@@ -478,7 +478,18 @@ class TripSessionRunner:
         async def _recording_sink(evt: str, payload: dict[str, Any]) -> None:
             await self.app_db.append_run_event(run_id, thread_id, evt, payload)
             if event_sink is not None:
-                await event_sink(evt, payload)
+                if evt == "trace_completed":
+                    try:
+                        await event_sink(evt, payload)
+                    except Exception:
+                        logger.warning(
+                            "External event_sink failed on trace_completed for run=%s thread=%s",
+                            run_id,
+                            thread_id,
+                            exc_info=True,
+                        )
+                else:
+                    await event_sink(evt, payload)
 
         tracer = TraceCollector(
             run_id=run_id,
@@ -601,7 +612,7 @@ class TripSessionRunner:
             next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
             ckpt_values = dict(ckpt_state.values) if ckpt_state and ckpt_state.values else {}
 
-            if prev_status == "cancelled":
+            if prev_status in ("cancelled", "failed"):
                 if ckpt_values.get("current_itinerary") is None:
                     await self.checkpointer.adelete_thread(active_thread_id)
             elif prev_status == "waiting_hitl" and any(
@@ -686,21 +697,6 @@ class TripSessionRunner:
 
         try:
             graph_input = await prepare_input(graph, config)
-            return await self._execute_and_handle_restart(
-                user_id=user_id,
-                thread_id=thread_id,
-                parent_thread_id=parent_thread_id,
-                prev_status=prev_status,
-                run_id=run_id,
-                original_message=original_message,
-                graph_input=graph_input,
-                graph=graph,
-                config=config,
-                deps=deps,
-                tracer=tracer,
-                event_sink=event_sink,
-                run_background_memory=run_background_memory,
-            )
         except _InvalidStatePreconditionError as exc:
             raise ValueError(str(exc)) from exc
         except asyncio.CancelledError:
@@ -724,6 +720,62 @@ class TripSessionRunner:
             )
             raise
 
+        return await self._execute_and_handle_restart(
+            user_id=user_id,
+            thread_id=thread_id,
+            parent_thread_id=parent_thread_id,
+            prev_status=prev_status,
+            run_id=run_id,
+            original_message=original_message,
+            graph_input=graph_input,
+            graph=graph,
+            config=config,
+            deps=deps,
+            tracer=tracer,
+            event_sink=event_sink,
+            run_background_memory=run_background_memory,
+        )
+
+    async def _persist_trace_and_release_lock(
+        self,
+        *,
+        user_id: str,
+        thread_id: str,
+        run_id: str,
+        final_status: TripStatus,
+        deps: GraphDependencies,
+        tracer: TraceCollector,
+        values: dict[str, Any] | None = None,
+        title: str | None = None,
+        destination: str | None = None,
+        latest_itinerary: TripItinerary | None = None,
+    ) -> RunTraceSummary:
+        state_vals = values or {}
+        trace_summary = tracer.finalize(
+            repair_rounds=int(state_vals.get("repair_rounds") or 0),
+            data_sources=_collect_data_sources(deps, state_vals),
+        )
+        await self.app_db.save_run_trace(
+            RunTraceRecord(
+                run_id=run_id,
+                thread_id=thread_id,
+                user_id=user_id,
+                status=final_status,
+                total_elapsed_ms=trace_summary.total_elapsed_ms,
+                total_tokens=trace_summary.total_tokens,
+                trace_payload=trace_summary.model_dump(),
+            )
+        )
+        await self.app_db.release_run_lock(
+            thread_id=thread_id,
+            run_id=run_id,
+            final_status=final_status,
+            title=title,
+            destination=destination,
+            latest_itinerary=latest_itinerary,
+        )
+        return trace_summary
+
     async def _execute_and_handle_restart(
         self,
         *,
@@ -741,159 +793,172 @@ class TripSessionRunner:
         event_sink: EventSink | None,
         run_background_memory: bool,
     ) -> SessionRunResult:
-        await tracer.emit_event(
-            "run_started",
-            {
-                "run_id": run_id,
-                "thread_id": thread_id,
-                "parent_thread_id": parent_thread_id,
-            },
-        )
-        raw_result = await graph.ainvoke(graph_input, config)
-        post_state = await graph.aget_state(config)
-        next_nodes = tuple(post_state.next) if post_state and post_state.next else ()
-        tasks = tuple(post_state.tasks) if post_state and post_state.tasks else ()
-        values = dict(post_state.values) if post_state and post_state.values else dict(raw_result)
+        run_finalized = False
+        restart_needed = False
+        restart_intent: TripIntent | None = None
 
-        if values.get("restart_requested") is True:
-            old_status: TripStatus = (
-                prev_status
-                if prev_status in ("completed", "waiting_hitl")
-                else ("completed" if values.get("current_itinerary") is not None else "failed")
-            )
-            await self.app_db.release_run_lock(
-                thread_id=thread_id,
-                run_id=run_id,
-                final_status=old_status,
-                title=None,
-                destination=None,
-                latest_itinerary=None,
-            )
-            old_trace = tracer.finalize(
-                repair_rounds=int(values.get("repair_rounds") or 0),
-                data_sources=_collect_data_sources(deps, values),
-            )
-            await self.app_db.save_run_trace(
-                RunTraceRecord(
-                    run_id=run_id,
-                    thread_id=thread_id,
-                    user_id=user_id,
-                    status=old_status,
-                    total_elapsed_ms=old_trace.total_elapsed_ms,
-                    total_tokens=old_trace.total_tokens,
-                    trace_payload=old_trace.model_dump(),
-                )
-            )
-            restart_intent: TripIntent | None = values.get("restart_intent")
-            child_dest = restart_intent.destination if restart_intent else None
-            child_title = f"{child_dest}之旅" if child_dest else "新行程"
-            child_trip = await self.app_db.create_trip(
-                user_id=user_id,
-                title=child_title,
-                destination=child_dest,
-                parent_thread_id=thread_id,
-            )
-            child_message = _build_restart_user_message(restart_intent, original_message)
-            return await self._run_start_or_chat(
-                user_id=user_id,
-                message=child_message,
-                thread_id=child_trip.thread_id,
-                event_sink=event_sink,
-                run_background_memory=run_background_memory,
-                seed_intent=restart_intent,
-            )
-
-        interrupt_type, interrupt_payload = _extract_interrupt_info(
-            raw_result if isinstance(raw_result, dict) else None,
-            next_nodes,
-            tasks,
-            values,
-        )
-        final_status: TripStatus = "waiting_hitl" if interrupt_type is not None else "completed"
-        if interrupt_type is not None:
+        try:
             await tracer.emit_event(
-                "hitl_interrupt",
+                "run_started",
                 {
                     "run_id": run_id,
                     "thread_id": thread_id,
-                    "interrupt_type": interrupt_type,
-                    "payload": interrupt_payload,
-                    "validation_errors": list(
-                        (interrupt_payload or {}).get("validation_errors") or []
-                    ),
+                    "parent_thread_id": parent_thread_id,
                 },
             )
-
-        itinerary: TripItinerary | None = values.get("current_itinerary")
-        trip_req = values.get("trip_request")
-        intent: TripIntent | None = values.get("intent")
-        destination = (
-            (itinerary.request.destination if itinerary is not None else None)
-            or (trip_req.destination if trip_req is not None else None)
-            or (intent.destination if intent is not None else None)
-        )
-        title = f"{destination}之旅" if destination else None
-        response_text = str(values.get("general_reply") or values.get("summary_markdown") or "")
-
-        trace_summary = tracer.finalize(
-            repair_rounds=int(values.get("repair_rounds") or 0),
-            data_sources=_collect_data_sources(deps, values),
-        )
-        await self.app_db.release_run_lock(
-            thread_id=thread_id,
-            run_id=run_id,
-            final_status=final_status,
-            title=title,
-            destination=destination,
-            latest_itinerary=itinerary,
-        )
-        await self.app_db.save_run_trace(
-            RunTraceRecord(
-                run_id=run_id,
-                thread_id=thread_id,
-                user_id=user_id,
-                status=final_status,
-                total_elapsed_ms=trace_summary.total_elapsed_ms,
-                total_tokens=trace_summary.total_tokens,
-                trace_payload=trace_summary.model_dump(),
+            raw_result = await graph.ainvoke(graph_input, config)
+            post_state = await graph.aget_state(config)
+            next_nodes = tuple(post_state.next) if post_state and post_state.next else ()
+            tasks = tuple(post_state.tasks) if post_state and post_state.tasks else ()
+            values = (
+                dict(post_state.values) if post_state and post_state.values else dict(raw_result)
             )
-        )
-        await tracer.emit_event(
-            "trace_completed",
-            {
-                "run_id": run_id,
-                "thread_id": thread_id,
-                "status": final_status,
-                "trace": trace_summary.model_dump(),
-            },
-        )
 
-        if final_status == "completed" and itinerary is not None and run_background_memory:
-            committed_msgs = list(values.get("committed_user_messages") or [])
-            try:
-                await self.run_memory_extraction(
+            if values.get("restart_requested") is True:
+                old_status: TripStatus = (
+                    prev_status
+                    if prev_status in ("completed", "waiting_hitl")
+                    else ("completed" if values.get("current_itinerary") is not None else "failed")
+                )
+                await self._persist_trace_and_release_lock(
                     user_id=user_id,
-                    itinerary=itinerary,
-                    committed_user_messages=committed_msgs,
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    final_status=old_status,
+                    deps=deps,
+                    tracer=tracer,
+                    values=values,
                 )
-            except Exception:
-                logger.warning(
-                    "Background memory extraction failed for user=%s thread=%s",
-                    user_id,
-                    thread_id,
-                    exc_info=True,
+                run_finalized = True
+                restart_needed = True
+                restart_intent = values.get("restart_intent")
+            else:
+                interrupt_type, interrupt_payload = _extract_interrupt_info(
+                    raw_result if isinstance(raw_result, dict) else None,
+                    next_nodes,
+                    tasks,
+                    values,
+                )
+                final_status: TripStatus = (
+                    "waiting_hitl" if interrupt_type is not None else "completed"
+                )
+                if interrupt_type is not None:
+                    await tracer.emit_event(
+                        "hitl_interrupt",
+                        {
+                            "run_id": run_id,
+                            "thread_id": thread_id,
+                            "interrupt_type": interrupt_type,
+                            "payload": interrupt_payload,
+                            "validation_errors": list(
+                                (interrupt_payload or {}).get("validation_errors") or []
+                            ),
+                        },
+                    )
+
+                itinerary: TripItinerary | None = values.get("current_itinerary")
+                trip_req = values.get("trip_request")
+                intent: TripIntent | None = values.get("intent")
+                destination = (
+                    (itinerary.request.destination if itinerary is not None else None)
+                    or (trip_req.destination if trip_req is not None else None)
+                    or (intent.destination if intent is not None else None)
+                )
+                title = f"{destination}之旅" if destination else None
+                response_text = str(
+                    values.get("general_reply") or values.get("summary_markdown") or ""
                 )
 
-        return SessionRunResult(
-            run_id=run_id,
-            thread_id=thread_id,
-            parent_thread_id=parent_thread_id,
-            status=final_status,
-            interrupt_type=interrupt_type,
-            interrupt_payload=interrupt_payload,
-            response_text=response_text,
-            itinerary=itinerary,
-            trace=trace_summary,
+                trace_summary = await self._persist_trace_and_release_lock(
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    final_status=final_status,
+                    deps=deps,
+                    tracer=tracer,
+                    values=values,
+                    title=title,
+                    destination=destination,
+                    latest_itinerary=itinerary,
+                )
+                run_finalized = True
+                await tracer.emit_event(
+                    "trace_completed",
+                    {
+                        "run_id": run_id,
+                        "thread_id": thread_id,
+                        "status": final_status,
+                        "trace": trace_summary.model_dump(),
+                    },
+                )
+
+                if final_status == "completed" and itinerary is not None and run_background_memory:
+                    committed_msgs = list(values.get("committed_user_messages") or [])
+                    try:
+                        await self.run_memory_extraction(
+                            user_id=user_id,
+                            itinerary=itinerary,
+                            committed_user_messages=committed_msgs,
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Background memory extraction failed for user=%s thread=%s",
+                            user_id,
+                            thread_id,
+                            exc_info=True,
+                        )
+
+                return SessionRunResult(
+                    run_id=run_id,
+                    thread_id=thread_id,
+                    parent_thread_id=parent_thread_id,
+                    status=final_status,
+                    interrupt_type=interrupt_type,
+                    interrupt_payload=interrupt_payload,
+                    response_text=response_text,
+                    itinerary=itinerary,
+                    trace=trace_summary,
+                )
+        except asyncio.CancelledError:
+            if not run_finalized:
+                await self._handle_run_failure(
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    status="cancelled",
+                    deps=deps,
+                    tracer=tracer,
+                )
+            raise
+        except BaseException:
+            if not run_finalized:
+                await self._handle_run_failure(
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    status="failed",
+                    deps=deps,
+                    tracer=tracer,
+                )
+            raise
+
+        assert restart_needed
+        child_dest = restart_intent.destination if restart_intent else None
+        child_title = f"{child_dest}之旅" if child_dest else "新行程"
+        child_trip = await self.app_db.create_trip(
+            user_id=user_id,
+            title=child_title,
+            destination=child_dest,
+            parent_thread_id=thread_id,
+        )
+        child_message = _build_restart_user_message(restart_intent, original_message)
+        return await self._run_start_or_chat(
+            user_id=user_id,
+            message=child_message,
+            thread_id=child_trip.thread_id,
+            event_sink=event_sink,
+            run_background_memory=run_background_memory,
+            seed_intent=restart_intent,
         )
 
     async def _handle_run_failure(
@@ -906,20 +971,11 @@ class TripSessionRunner:
         deps: GraphDependencies,
         tracer: TraceCollector,
     ) -> None:
-        await self.app_db.release_run_lock(
+        await self._persist_trace_and_release_lock(
+            user_id=user_id,
             thread_id=thread_id,
             run_id=run_id,
             final_status=status,
-        )
-        trace_summary = tracer.finalize(data_sources=_collect_data_sources(deps, {}))
-        await self.app_db.save_run_trace(
-            RunTraceRecord(
-                run_id=run_id,
-                thread_id=thread_id,
-                user_id=user_id,
-                status=status,
-                total_elapsed_ms=trace_summary.total_elapsed_ms,
-                total_tokens=trace_summary.total_tokens,
-                trace_payload=trace_summary.model_dump(),
-            )
+            deps=deps,
+            tracer=tracer,
         )

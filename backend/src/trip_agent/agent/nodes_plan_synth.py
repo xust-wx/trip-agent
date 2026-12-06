@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
+import httpx
+
 from trip_agent.agent.state import GraphDependencies, TripGraphState
+from trip_agent.mcp_client import AMapAPIError
 from trip_agent.optimizer import (
     apply_partial_replan,
     compute_single_repair_step,
@@ -26,6 +30,15 @@ from trip_agent.tools import SearchResult, format_search_results_for_prompt
 
 _PARENS_RE = re.compile(r"[（(][^）)]*[）)]")
 _REMOVAL_CUES: tuple[str, ...] = ("去掉", "删掉", "删除", "取消", "移除", "不去")
+logger = logging.getLogger(__name__)
+_MAP_TRANSIENT_ERRORS = (
+    AMapAPIError,
+    httpx.HTTPError,
+    TimeoutError,
+    RuntimeError,
+    OSError,
+    ValueError,
+)
 
 _DELTA_PLANNER_SYSTEM_PROMPT = (
     "你是 TripAgent 2.0 局部微调补丁解析器（Delta Planner）。"
@@ -275,6 +288,18 @@ def route_after_delta(
     return "spatio_temporal_optimizer"
 
 
+async def _safe_ground_candidate(
+    deps: GraphDependencies,
+    candidate: POICandidate,
+    city: str,
+) -> GroundedPOI | None:
+    try:
+        return await deps.map_service.ground_candidate(candidate, city)
+    except _MAP_TRANSIENT_ERRORS as exc:
+        logger.warning("delta_fetch ground_candidate failed (%s/%s): %s", city, candidate.name, exc)
+        return None
+
+
 async def delta_fetch(state: TripGraphState, deps: GraphDependencies) -> dict[str, Any]:
     """按需补采缺失的新增景点、替换酒店或特定口味餐厅，并合并入对应候选池。"""
     async with _maybe_span(deps, "delta_fetch") as span_ctx:
@@ -294,7 +319,8 @@ async def delta_fetch(state: TripGraphState, deps: GraphDependencies) -> dict[st
                 name = add_tok.strip()
                 if not name or any(_poi_matches_token(p, name) for p in poi_pool):
                     continue
-                grounded = await deps.map_service.ground_candidate(
+                grounded = await _safe_ground_candidate(
+                    deps,
                     POICandidate(name=name, category="scenic", priority=4),
                     city,
                 )
@@ -304,7 +330,8 @@ async def delta_fetch(state: TripGraphState, deps: GraphDependencies) -> dict[st
             if patch.replace_hotel and patch.replace_hotel.strip():
                 hotel_kw = patch.replace_hotel.strip()
                 if not any(_poi_matches_token(h, hotel_kw) for h in hotel_pool):
-                    grounded_hotel = await deps.map_service.ground_candidate(
+                    grounded_hotel = await _safe_ground_candidate(
+                        deps,
                         POICandidate(
                             name=hotel_kw,
                             category="hotel",

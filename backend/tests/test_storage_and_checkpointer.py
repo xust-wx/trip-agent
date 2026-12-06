@@ -317,3 +317,15 @@ async def test_delete_trip_everywhere_retries_cleanly_after_checkpointer_failure
         assert await db.list_run_events("r-retry") == []
         with pytest.raises(TripNotFoundError):
             await db.get_trip_for_user(trip.thread_id, user_id="u1")
+
+
+@pytest.mark.asyncio
+async def test_open_sqlite_checkpointer_enables_wal_and_busy_timeout(tmp_path: Path) -> None:
+    ckpt_path = tmp_path / "wal_check.db"
+    async with open_sqlite_checkpointer(ckpt_path) as saver:
+        async with saver.conn.execute("PRAGMA journal_mode") as cur:
+            row = await cur.fetchone()
+        assert row is not None and str(row[0]).lower() == "wal"
+        async with saver.conn.execute("PRAGMA busy_timeout") as cur2:
+            row2 = await cur2.fetchone()
+        assert row2 is not None and int(row2[0]) == 10000

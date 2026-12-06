@@ -454,3 +454,152 @@ async def test_hitl1_revise_confirm_date_shadowing_and_rejected_city_guard(
     assert rejected["hitl1_required"] is True
     assert rejected["trip_request"] is None
     assert rejected["intent"].start_date is None
+
+
+@pytest.mark.asyncio
+async def test_entry_b_live_mcp_does_not_restrict_prompt_to_six_mock_cities(
+    tmp_path: Path,
+) -> None:
+    from trip_agent.agent.nodes_entry import _supported_domestic_cities
+    from trip_agent.agent.state import DestinationRecommendationList
+    from trip_agent.mcp_client.base import MapProvider
+    from trip_agent.schemas import GeoPoint, TransitLeg, WeatherDay
+
+    class _LiveStubProvider(MapProvider):
+        @property
+        def provider_name(self) -> str:
+            return "amap_mcp"
+
+        def supported_cities(self) -> tuple[str, ...] | None:
+            return None
+
+        async def list_tools(self) -> list[str]:
+            return []
+
+        async def search_poi(self, keywords: str, city: str) -> list[dict[str, Any]]:
+            return []
+
+        async def search_around(
+            self, location: GeoPoint, keywords: str, radius_m: int = 5000
+        ) -> list[dict[str, Any]]:
+            return []
+
+        async def geocode_city(self, city: str) -> GeoPoint | None:
+            return GeoPoint(lng=109.5119, lat=18.2528)
+
+        async def get_poi_detail(self, poi_id: str) -> dict[str, Any] | None:
+            return None
+
+        async def get_weather(self, city: str) -> list[WeatherDay]:
+            return []
+
+        async def get_route(
+            self, origin: GeoPoint, destination: GeoPoint, mode: Any, city: str = ""
+        ) -> TransitLeg:
+            raise NotImplementedError
+
+        async def get_distances(
+            self, origins: list[GeoPoint], destination: GeoPoint, mode: Any
+        ) -> list[tuple[int, int]]:
+            return []
+
+    deps = _make_deps(tmp_path)
+    deps.map_service = MapService(
+        settings=deps.settings,
+        provider=_LiveStubProvider(),
+        cache=deps.map_service.cache,
+    )
+    assert _supported_domestic_cities(deps) is None
+
+    captured_prompts: list[str] = []
+    orig_structured = deps.llm_client.complete_structured
+
+    async def _spy_structured(sys_p: str, usr_p: str, model: Any, **kw: Any) -> Any:
+        if model is DestinationRecommendationList:
+            captured_prompts.append(usr_p)
+            return DestinationRecommendationList(
+                destinations=[
+                    DestinationOption(city="三亚", reason="热带海滨", highlights=["亚龙湾"]),
+                    DestinationOption(city="台北", reason="美食夜市", highlights=["士林夜市"]),
+                ]
+            )
+        return await orig_structured(sys_p, usr_p, model, **kw)
+
+    deps.llm_client.complete_structured = _spy_structured  # type: ignore[method-assign]
+
+    adv = await destination_weather_advisor(
+        {
+            "user_id": "u_live",
+            "thread_id": "t_live",
+            "user_message": "想找个暖和的海边城市玩3天",
+            "intent": TripIntent(days=3),
+        },
+        deps,
+    )
+    assert len(captured_prompts) == 1
+    assert "可选支持城市" not in captured_prompts[0]
+    assert "杭州、成都、厦门、上海、北京、西安" not in captured_prompts[0]
+    assert [opt.city for opt in adv["destination_options"]] == ["三亚", "台北"]
+
+
+@pytest.mark.asyncio
+async def test_load_memory_and_route_resets_transient_fields_on_new_trip(tmp_path: Path) -> None:
+    from trip_agent.schemas import GeoPoint, GroundedPOI
+
+    deps = _make_deps(tmp_path)
+    stale_poi = GroundedPOI(
+        poi_id="STALE_1",
+        name="旧景点",
+        city="杭州",
+        location=GeoPoint(lng=120.1, lat=30.2),
+    )
+    out = await load_memory_and_route(
+        {
+            "user_id": "u_reset",
+            "thread_id": "t_reset",
+            "user_message": "下周去杭州玩2天",
+            "hotel_keyword": "旧酒店关键词",
+            "poi_keywords": ["旧景点关键词"],
+            "selected_hotel": stale_poi,
+            "confirmed_pois": [stale_poi],
+        },
+        deps,
+    )
+    assert out["route"] == "new_trip"
+    assert out["hotel_keyword"] is None
+    assert out["poi_keywords"] == []
+    assert out["selected_hotel"] is None
+    assert out["confirmed_pois"] == []
+
+
+@pytest.mark.asyncio
+async def test_apply_hitl1_decision_ignores_whitespace_message_and_logs_default_coord_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from trip_agent.agent.nodes_entry import _DEFAULT_CITY_POINT, _resolve_city_location
+
+    calls: list[str] = []
+    deps = _make_deps(tmp_path, llm_spy=calls)
+    res = await apply_hitl1_decision(
+        {
+            "intent": TripIntent(destination="杭州", days=2),
+            "hitl1_decision": HITL1ResumeInput(action="revise", message="   \t  "),
+            "hitl_revise_messages": ["之前意见"],
+        },
+        deps,
+    )
+    assert calls == []
+    assert res["hitl_revise_messages"] == ["之前意见"]
+
+    async def _none_geocode(city: str) -> None:
+        return None
+
+    monkeypatch.setattr(deps.map_service, "geocode_city", _none_geocode)
+    with caplog.at_level(logging.WARNING):
+        pt = await _resolve_city_location("未知城市", deps)
+    assert pt == _DEFAULT_CITY_POINT
+    assert any("未知城市" in rec.message for rec in caplog.records)

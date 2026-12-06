@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -37,6 +38,7 @@ from trip_agent.tools import (
 
 _DEFAULT_CITY_FALLBACK_ORDER: tuple[str, ...] = ("杭州", "成都", "厦门", "上海", "北京", "西安")
 _DEFAULT_CITY_POINT = GeoPoint(lng=120.1551, lat=30.2741)
+logger = logging.getLogger(__name__)
 
 _PACE_KEYWORDS = ("relaxed", "intensive", "轻松", "慢", "悠闲", "紧凑", "特种兵")
 _TRANSPORT_KEYWORDS = ("driving", "walking", "自驾", "打车", "开车", "步行", "徒步")
@@ -116,7 +118,14 @@ def _slice_weather_days(
 
 async def _resolve_city_location(city: str, deps: GraphDependencies) -> GeoPoint:
     loc = await deps.map_service.geocode_city(city)
-    return loc if loc is not None else _DEFAULT_CITY_POINT
+    if loc is None:
+        logger.warning(
+            "_resolve_city_location failed for city=%s; falling back to default coordinates (%s)",
+            city,
+            _DEFAULT_CITY_POINT.to_amap_str(),
+        )
+        return _DEFAULT_CITY_POINT
+    return loc
 
 
 async def _fetch_city_forecast_and_windows(
@@ -138,11 +147,11 @@ async def _fetch_city_forecast_and_windows(
     return forecast_res.days, windows
 
 
-def _supported_domestic_cities(deps: GraphDependencies) -> list[str]:
+def _supported_domestic_cities(deps: GraphDependencies) -> list[str] | None:
     supported = deps.map_service.provider.supported_cities()
-    if supported:
-        return list(supported)
-    return list(_DEFAULT_CITY_FALLBACK_ORDER)
+    if supported is None:
+        return None
+    return list(supported) if supported else list(_DEFAULT_CITY_FALLBACK_ORDER)
 
 
 async def _recommend_domestic_options(
@@ -156,7 +165,14 @@ async def _recommend_domestic_options(
         if search_resp.results
         else ""
     )
-    prompt = f"用户需求: {user_text}\n可选支持城市: {'、'.join(supported)}{search_block}"
+    if supported is not None:
+        constraint_line = f"可选支持城市: {'、'.join(supported)}"
+    else:
+        constraint_line = (
+            "可自由推荐任意合适的中国国内城市（含港澳台地区），"
+            "请结合用户偏好与季节特色给出 2 到 3 个最佳城市。"
+        )
+    prompt = f"用户需求: {user_text}\n{constraint_line}{search_block}"
     rec = await deps.llm_client.complete_structured(
         _DEST_RECOMMEND_SYSTEM_PROMPT,
         prompt,
@@ -165,13 +181,14 @@ async def _recommend_domestic_options(
     valid = [opt for opt in rec.destinations if deps.map_service.check_city_support(opt.city)[0]]
     if valid:
         return valid[:3]
+    fallback_cities = supported if supported is not None else list(_DEFAULT_CITY_FALLBACK_ORDER)
     return [
         DestinationOption(
             city=city,
             reason=f"{city}交通便利、文化与美食体验兼备，适合近期国内出行。",
             highlights=[f"{city}经典地标", f"{city}口碑美食"],
         )
-        for city in supported[:3]
+        for city in fallback_cities[:3]
     ]
 
 
@@ -242,7 +259,7 @@ async def load_memory_and_route(
         )
 
         span_ctx["summary"] = f"route={route}, dest={intent.destination or '待推荐'}"
-        return {
+        result: dict[str, Any] = {
             "user_preferences": prefs,
             "route": route,
             "intent": intent,
@@ -254,6 +271,16 @@ async def load_memory_and_route(
             "hitl1_decision": None,
             "error_message": None,
         }
+        if route == "new_trip":
+            result.update(
+                {
+                    "hotel_keyword": None,
+                    "poi_keywords": [],
+                    "selected_hotel": None,
+                    "confirmed_pois": [],
+                }
+            )
+        return result
 
 
 def route_from_entry(
@@ -390,7 +417,9 @@ async def destination_weather_advisor(
         if dest:
             supported, support_msg = deps.map_service.check_city_support(dest)
             if not supported:
-                fallback_cities = _supported_domestic_cities(deps)
+                fallback_cities = _supported_domestic_cities(deps) or list(
+                    _DEFAULT_CITY_FALLBACK_ORDER
+                )
                 fallback_opts = [
                     DestinationOption(
                         city=city,
@@ -698,11 +727,12 @@ async def apply_hitl1_decision(
         if decision.action == "revise":
             parsed = TripIntent()
             revise_msgs = list(state.get("hitl_revise_messages") or [])
-            if decision.message:
-                revise_msgs.append(decision.message)
+            revise_msg = (decision.message or "").strip()
+            if revise_msg:
+                revise_msgs.append(revise_msg)
                 parsed = await deps.llm_client.complete_structured(
                     _REVISE_INTENT_SYSTEM_PROMPT,
-                    decision.message,
+                    revise_msg,
                     TripIntent,
                 )
             updated_intent = _merge_revised_intent(intent, parsed, decision)

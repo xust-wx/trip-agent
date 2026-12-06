@@ -428,6 +428,41 @@ class MapService:
             raw_metadata=merged,
         )
 
+    async def ground_raw_item(
+        self,
+        raw_item: dict[str, Any],
+        city: str,
+        fallback_category: POICategory = "scenic",
+        duration_min: int = 90,
+        fallback_cost: float = 0.0,
+        priority: int = 3,
+    ) -> GroundedPOI | None:
+        """安全将单条原始地图 POI 字典转换为 GroundedPOI，异常时告警并降级返回 None。"""
+        try:
+            return await self._raw_to_grounded(
+                raw_item=raw_item,
+                city=city,
+                fallback_category=fallback_category,
+                duration_min=duration_min,
+                fallback_cost=fallback_cost,
+                priority=priority,
+            )
+        except (
+            AMapAPIError,
+            httpx.HTTPError,
+            TimeoutError,
+            RuntimeError,
+            OSError,
+            ValueError,
+        ) as exc:
+            logger.warning(
+                "ground_raw_item failed (%s/%s): %s",
+                city,
+                raw_item.get("name") or raw_item.get("poi_id") or "",
+                exc,
+            )
+            return None
+
     async def ground_candidate(self, candidate: POICandidate, city: str) -> GroundedPOI | None:
         """将单个 LLM 候选 POI 与地图真值库对齐；不满足类别或名称相似度门槛则过滤。"""
         hits = await self.search_poi(keywords=candidate.name, city=city)
@@ -489,7 +524,7 @@ class MapService:
         out: list[GroundedPOI] = []
         seen: set[str] = set()
         for item in hits:
-            grounded = await self._raw_to_grounded(
+            grounded = await self.ground_raw_item(
                 raw_item=item,
                 city=city,
                 fallback_category=category,
