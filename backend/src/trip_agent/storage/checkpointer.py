@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from pydantic import BaseModel
+
+from trip_agent.schemas import models as schema_models
+from trip_agent.storage.app_db import AppDatabase
+
+
+def _discover_schema_models(module: Any) -> list[tuple[str, str]]:
+    """收集模块中定义的所有 Pydantic BaseModel 子类全限定名元组。"""
+    discovered: list[tuple[str, str]] = []
+    for obj in vars(module).values():
+        if (
+            isinstance(obj, type)
+            and issubclass(obj, BaseModel)
+            and obj is not BaseModel
+            and obj.__module__ == module.__name__
+        ):
+            discovered.append((obj.__module__, obj.__name__))
+    return discovered
+
+
+def build_checkpoint_serializer(
+    extra_models: Iterable[tuple[str, str]] = (),
+) -> JsonPlusSerializer:
+    """构造挂载完整 schema 模型白名单的严格 msgpack 序列化器。"""
+    allowlist = sorted(set(_discover_schema_models(schema_models)) | set(extra_models))
+    return JsonPlusSerializer(allowed_msgpack_modules=allowlist)
+
+
+@asynccontextmanager
+async def open_sqlite_checkpointer(
+    db_path: str | Path,
+    extra_models: Iterable[tuple[str, str]] = (),
+) -> AsyncIterator[AsyncSqliteSaver]:
+    """打开并初始化带严格 msgpack 白名单的 AsyncSqliteSaver 上下文。"""
+    path_str = str(db_path)
+    if path_str != ":memory:":
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = await aiosqlite.connect(path_str)
+    try:
+        saver = AsyncSqliteSaver(
+            conn,
+            serde=build_checkpoint_serializer(extra_models),
+        )
+        await saver.setup()
+        yield saver
+    finally:
+        await conn.close()
+
+
+async def delete_trip_everywhere(
+    app_db: AppDatabase,
+    checkpointer: AsyncSqliteSaver,
+    thread_id: str,
+    user_id: str,
+) -> None:
+    """校验归属后级联清除 app.db 与 checkpoints.db 中该行程的全部数据。"""
+    await app_db.delete_trip_records(thread_id, user_id)
+    await checkpointer.adelete_thread(thread_id)
