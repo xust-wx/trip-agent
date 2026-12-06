@@ -1,0 +1,362 @@
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
+
+from trip_agent.agent.nodes_entry import (
+    apply_hitl1_decision,
+    destination_weather_advisor,
+    general_responder,
+    hitl1_wait,
+    load_memory_and_route,
+    mark_restart,
+    route_after_advisor,
+    route_after_hitl1,
+    route_from_entry,
+)
+from trip_agent.agent.state import AGENT_STATE_MODELS, GraphDependencies, TripGraphState
+from trip_agent.core import Settings, SQLiteCache
+from trip_agent.llm import create_llm_client
+from trip_agent.mcp_client import MapService
+from trip_agent.observability import TraceCollector
+from trip_agent.schemas import (
+    HITL1Payload,
+    TripIntent,
+    TripItinerary,
+    TripRequest,
+    UserPreferences,
+)
+from trip_agent.storage import AppDatabase, build_checkpoint_serializer
+from trip_agent.tools import SearchService, WeatherService, shanghai_today
+
+
+def _make_deps(
+    tmp_path: Path,
+    llm_spy: list[str] | None = None,
+    app_db: AppDatabase | None = None,
+    tracer: TraceCollector | None = None,
+) -> GraphDependencies:
+    settings = Settings(
+        llm_mode="mock",
+        amap_mode="mock",
+        weather_mode="mock",
+        search_mode="mock",
+        cache_db_path=str(tmp_path / "cache.db"),
+    )
+    cache = SQLiteCache(settings.resolved_cache_db_path)
+    llm = create_llm_client(
+        settings,
+        on_usage=tracer.record_llm_usage if tracer is not None else None,
+    )
+    if llm_spy is not None:
+        orig = llm.complete_structured
+
+        async def _wrapped(sys_p: str, usr_p: str, model: Any, **kw: Any) -> Any:
+            llm_spy.append(model.__name__)
+            return await orig(sys_p, usr_p, model, **kw)
+
+        llm.complete_structured = _wrapped  # type: ignore[method-assign]
+
+    return GraphDependencies(
+        settings=settings,
+        llm_client=llm,
+        map_service=MapService(settings=settings, cache=cache),
+        weather_service=WeatherService(settings=settings, cache=cache),
+        search_service=SearchService(settings=settings, cache=cache),
+        app_db=app_db,
+        tracer=tracer,
+    )
+
+
+@pytest.mark.asyncio
+async def test_entry_routing_and_skip_vs_trigger_hitl1(tmp_path: Path) -> None:
+    deps = _make_deps(tmp_path)
+
+    # 1. 境外城市拦截 + 国内替代建议
+    s_foreign = await load_memory_and_route(
+        {"user_id": "u1", "thread_id": "t1", "user_message": "下周想去东京玩4天"}, deps
+    )
+    assert route_from_entry(s_foreign) == "general_responder"
+    resp_foreign = await general_responder(s_foreign, deps)
+    assert resp_foreign["general_reply"] is not None
+    assert "国内" in resp_foreign["general_reply"]
+    assert any(c in resp_foreign["general_reply"] for c in ("杭州", "成都", "厦门", "上海"))
+
+    # 2. Mock 模式下不支持城市（大理）提示 6 城边界与 AMAP_API_KEY
+    s_dali = await load_memory_and_route(
+        {"user_id": "u1", "thread_id": "t2", "user_message": "去大理玩3天"}, deps
+    )
+    assert route_from_entry(s_dali) == "destination_weather_advisor"
+    adv_dali = await destination_weather_advisor(s_dali, deps)
+    assert adv_dali["hitl1_required"] is True
+    assert route_after_advisor(adv_dali) == "hitl1_wait"
+    assert adv_dali["hitl1_payload"] is not None
+    assert "AMAP_API_KEY" in adv_dali["hitl1_payload"].prompt_message
+
+    # 3. 入口 A 显式唯一日期 + 唯一支持城市 + days -> 跳过 HITL #1（缺 origin_city 不单独拦）
+    future = (shanghai_today() + dt.timedelta(days=3)).isoformat()
+    s_exact = await load_memory_and_route(
+        {"user_id": "u1", "thread_id": "t3", "user_message": f"{future}去杭州玩3天"}, deps
+    )
+    adv_exact = await destination_weather_advisor(s_exact, deps)
+    assert adv_exact["hitl1_required"] is False
+    assert route_after_advisor(adv_exact) == "dispatch_workers"
+    assert adv_exact["trip_request"] is not None
+    assert adv_exact["trip_request"].destination == "杭州"
+    assert adv_exact["trip_request"].origin_city is None
+    assert [w.date for w in adv_exact["weather_days"]] == [
+        (shanghai_today() + dt.timedelta(days=3 + i)).isoformat() for i in range(3)
+    ]
+
+    # 4. 入口 A 相对日期区间 + 过去日期 + 入口 B -> 一律触发 HITL #1
+    for msg in ("下周去杭州玩3天", "2020-01-01去杭州玩3天", "近期想找个暖和海边吃美食的地方玩3天"):
+        s_case = await load_memory_and_route(
+            {"user_id": "u1", "thread_id": "t4", "user_message": msg}, deps
+        )
+        adv_case = await destination_weather_advisor(s_case, deps)
+        assert adv_case["hitl1_required"] is True
+        assert route_after_advisor(adv_case) == "hitl1_wait"
+        assert isinstance(adv_case["hitl1_payload"], HITL1Payload)
+        assert len(adv_case["hitl1_payload"].date_windows) >= 1
+
+
+@pytest.mark.asyncio
+async def test_hitl1_wait_idempotent_zero_duplicate_llm_calls_and_restart_mark(
+    tmp_path: Path,
+) -> None:
+    calls: list[str] = []
+    deps = _make_deps(tmp_path, llm_spy=calls)
+
+    async def _route_node(state: TripGraphState) -> dict[str, Any]:
+        return await load_memory_and_route(state, deps)
+
+    async def _adv_node(state: TripGraphState) -> dict[str, Any]:
+        return await destination_weather_advisor(state, deps)
+
+    async def _apply_node(state: TripGraphState) -> dict[str, Any]:
+        return await apply_hitl1_decision(state, deps)
+
+    async def _dispatch_stub(state: TripGraphState) -> dict[str, Any]:
+        return {}
+
+    g = StateGraph(TripGraphState)
+    g.add_node("load", _route_node)
+    g.add_node("destination_weather_advisor", _adv_node)
+    g.add_node("hitl1_wait", hitl1_wait)
+    g.add_node("apply_h1", _apply_node)
+    g.add_node("dispatch_workers", _dispatch_stub)
+    g.add_edge(START, "load")
+    g.add_edge("load", "destination_weather_advisor")
+    g.add_conditional_edges(
+        "destination_weather_advisor",
+        route_after_advisor,
+        ["hitl1_wait", "dispatch_workers"],
+    )
+    g.add_edge("hitl1_wait", "apply_h1")
+    g.add_conditional_edges(
+        "apply_h1",
+        route_after_hitl1,
+        ["destination_weather_advisor", "dispatch_workers"],
+    )
+    g.add_edge("dispatch_workers", END)
+    app = g.compile(
+        checkpointer=InMemorySaver(
+            serde=build_checkpoint_serializer(extra_models=AGENT_STATE_MODELS)
+        )
+    )
+
+    cfg = {"configurable": {"thread_id": "th1"}}
+    await app.ainvoke({"user_id": "u1", "thread_id": "th1", "user_message": "下周去杭州玩3天"}, cfg)
+    calls_before_resume = len(calls)
+
+    target_date = (shanghai_today() + dt.timedelta(days=5)).isoformat()
+    res = await app.ainvoke(
+        Command(
+            resume={
+                "action": "confirm",
+                "destination": "杭州",
+                "start_date": target_date,
+                "days": 3,
+            }
+        ),
+        cfg,
+    )
+    assert len(calls) == calls_before_resume
+    assert res["trip_request"] is not None
+    assert res["trip_request"].start_date == target_date
+    assert [w.date for w in res["weather_days"]] == [
+        (dt.date.fromisoformat(target_date) + dt.timedelta(days=i)).isoformat() for i in range(3)
+    ]
+
+    # restart_trip 节点必须保持只设标记不覆写原 itinerary，并继承忌口与节奏
+    prev_itinerary = TripItinerary(
+        request=TripRequest(
+            destination="杭州",
+            days=3,
+            start_date=target_date,
+            dietary_restrictions=["不吃辣"],
+            pace="relaxed",
+        )
+    )
+    r_mark = await mark_restart(
+        {
+            "user_id": "u1",
+            "thread_id": "th1",
+            "user_message": "改去成都",
+            "intent": TripIntent(destination="成都", days=4),
+            "user_preferences": None,
+            "current_itinerary": prev_itinerary,
+        },
+        deps,
+    )
+    assert r_mark["restart_requested"] is True
+    assert r_mark["restart_intent"] is not None
+    assert r_mark["restart_intent"].destination == "成都"
+    assert "不吃辣" in r_mark["restart_intent"].dietary_restrictions
+    assert r_mark["restart_intent"].pace == "relaxed"
+    assert "current_itinerary" not in r_mark
+
+
+@pytest.mark.asyncio
+async def test_hitl1_revise_isolation_and_confirmed_city_weather_resolution(
+    tmp_path: Path,
+) -> None:
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+    await app_db.save_user_preferences(
+        UserPreferences(
+            user_id="u_mem",
+            origin_city="南京",
+            dietary_restrictions=["少油"],
+            pace="relaxed",
+        )
+    )
+    tracer = TraceCollector("r_entry", "th_entry")
+    deps = _make_deps(tmp_path, app_db=app_db, tracer=tracer)
+
+    async def _route_node(state: TripGraphState) -> dict[str, Any]:
+        return await load_memory_and_route(state, deps)
+
+    async def _adv_node(state: TripGraphState) -> dict[str, Any]:
+        return await destination_weather_advisor(state, deps)
+
+    async def _apply_node(state: TripGraphState) -> dict[str, Any]:
+        return await apply_hitl1_decision(state, deps)
+
+    async def _dispatch_stub(state: TripGraphState) -> dict[str, Any]:
+        return {}
+
+    g = StateGraph(TripGraphState)
+    g.add_node("load", _route_node)
+    g.add_node("destination_weather_advisor", _adv_node)
+    g.add_node("hitl1_wait", hitl1_wait)
+    g.add_node("apply_h1", _apply_node)
+    g.add_node("dispatch_workers", _dispatch_stub)
+    g.add_edge(START, "load")
+    g.add_edge("load", "destination_weather_advisor")
+    g.add_conditional_edges(
+        "destination_weather_advisor",
+        route_after_advisor,
+        ["hitl1_wait", "dispatch_workers"],
+    )
+    g.add_edge("hitl1_wait", "apply_h1")
+    g.add_conditional_edges(
+        "apply_h1",
+        route_after_hitl1,
+        ["destination_weather_advisor", "dispatch_workers"],
+    )
+    g.add_edge("dispatch_workers", END)
+    app = g.compile(
+        checkpointer=InMemorySaver(
+            serde=build_checkpoint_serializer(extra_models=AGENT_STATE_MODELS)
+        )
+    )
+
+    cfg = {"configurable": {"thread_id": "th_entry"}}
+    # 入口 B 启动 -> 加载偏好（南京/少油/relaxed），停在 HITL #1
+    await app.ainvoke(
+        {
+            "user_id": "u_mem",
+            "thread_id": "th_entry",
+            "user_message": "近期想找个暖和海边吃美食的地方玩2天",
+        },
+        cfg,
+    )
+    st1 = (await app.aget_state(cfg)).values
+    assert st1["committed_user_messages"] == ["近期想找个暖和海边吃美食的地方玩2天"]
+    assert st1["intent"].origin_city == "南京"
+    assert "少油" in st1["intent"].dietary_restrictions
+
+    # 纯文本 revise -> 仅写入 hitl_revise_messages，绝不污染 committed_user_messages
+    await app.ainvoke(Command(resume="还是去杭州吧"), cfg)
+    st_rev = (await app.aget_state(cfg)).values
+    assert st_rev["hitl_revise_messages"] == ["还是去杭州吧"]
+    assert st_rev["committed_user_messages"] == ["近期想找个暖和海边吃美食的地方玩2天"]
+    assert st_rev["intent"].destination == "杭州"
+    assert st_rev["intent"].days == 2
+
+    # 确认切换至与预加载不同城市（成都）及指定出发日 -> Pre-flight Ruling #2 必须匹配成都天气
+    target_start = (shanghai_today() + dt.timedelta(days=6)).isoformat()
+    res = await app.ainvoke(
+        Command(
+            resume={
+                "action": "confirm",
+                "destination": "成都",
+                "start_date": target_start,
+                "days": 2,
+            }
+        ),
+        cfg,
+    )
+    assert res["trip_request"] is not None
+    assert res["trip_request"].destination == "成都"
+    assert res["trip_request"].origin_city == "南京"
+    assert [w.date for w in res["weather_days"]] == [
+        target_start,
+        (dt.date.fromisoformat(target_start) + dt.timedelta(days=1)).isoformat(),
+    ]
+    # 验证成都预报与天气服务直查一致
+    cd_pt = await deps.map_service.geocode_city("成都")
+    assert cd_pt is not None
+    cd_forecast = await deps.weather_service.get_forecast("成都", cd_pt, days=16)
+    expected_cd = [w for w in cd_forecast.days if w.date in {d.date for d in res["weather_days"]}]
+    assert [w.model_dump() for w in res["weather_days"]] == [w.model_dump() for w in expected_cd]
+
+    # 验证 active itinerary 路由与 general_qa 路由 + TraceCollector spans
+    s_replan = await load_memory_and_route(
+        {
+            "user_id": "u_mem",
+            "thread_id": "th_entry",
+            "user_message": "第二天改轻松点，我想吃火锅",
+            "current_itinerary": TripItinerary(request=res["trip_request"]),
+        },
+        deps,
+    )
+    assert route_from_entry(s_replan) == "delta_planner"
+
+    s_restart = await load_memory_and_route(
+        {
+            "user_id": "u_mem",
+            "thread_id": "th_entry",
+            "user_message": "改去北京玩3天",
+            "current_itinerary": TripItinerary(request=res["trip_request"]),
+        },
+        deps,
+    )
+    assert route_from_entry(s_restart) == "mark_restart"
+
+    s_qa = await load_memory_and_route(
+        {"user_id": "u_mem", "thread_id": "th_qa", "user_message": "西湖一般什么时候去最好"},
+        deps,
+    )
+    assert route_from_entry(s_qa) == "general_responder"
+    qa_resp = await general_responder(s_qa, deps)
+    assert qa_resp["general_reply"]
+    summary = tracer.finalize()
+    assert any(sp.node == "load_memory_and_route" for sp in summary.spans)
