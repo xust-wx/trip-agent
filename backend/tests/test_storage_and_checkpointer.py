@@ -264,3 +264,56 @@ async def test_concurrent_locks_events_listing_preferences_and_cleanup(tmp_path:
     # serializer extra_models 可正常扩展
     serde = build_checkpoint_serializer(extra_models=[("custom.mod", "CustomState")])
     assert serde is not None
+
+
+@pytest.mark.asyncio
+async def test_delete_trip_everywhere_retries_cleanly_after_checkpointer_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = AppDatabase(tmp_path / "app.db")
+    await db.initialize()
+    trip = await db.create_trip(user_id="u1", title="重试删除测试", destination="成都")
+    await db.append_run_event("r-retry", trip.thread_id, "run_started", {})
+
+    class _MiniState(TypedDict, total=False):
+        intent: TripIntent
+
+    async def _node(state: _MiniState) -> dict[str, object]:
+        return {"intent": TripIntent(destination="成都", days=2)}
+
+    async with open_sqlite_checkpointer(tmp_path / "checkpoints.db") as saver:
+        g = StateGraph(_MiniState)
+        g.add_node("n", _node)
+        g.add_edge(START, "n")
+        g.add_edge("n", END)
+        app = g.compile(checkpointer=saver)
+        cfg = {"configurable": {"thread_id": trip.thread_id}}
+        await app.ainvoke({}, cfg)
+
+        orig_adelete_thread = saver.adelete_thread
+        attempts = 0
+
+        async def _flaky_adelete_thread(thread_id: str) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("transient checkpoint IO error")
+            await orig_adelete_thread(thread_id)
+
+        monkeypatch.setattr(saver, "adelete_thread", _flaky_adelete_thread)
+
+        with pytest.raises(RuntimeError, match="transient checkpoint IO error"):
+            await delete_trip_everywhere(db, saver, trip.thread_id, user_id="u1")
+
+        # 首次删除 checkpoint 失败后，app.db 行程索引必须保留，保证后续可重试且不会产生孤儿数据
+        still_exists = await db.get_trip_for_user(trip.thread_id, user_id="u1")
+        assert still_exists.thread_id == trip.thread_id
+
+        # 重试后彻底清空双库
+        await delete_trip_everywhere(db, saver, trip.thread_id, user_id="u1")
+        assert attempts == 2
+        assert (await app.aget_state(cfg)).values == {}
+        assert await db.list_run_events("r-retry") == []
+        with pytest.raises(TripNotFoundError):
+            await db.get_trip_for_user(trip.thread_id, user_id="u1")

@@ -63,6 +63,9 @@ async def delete_trip_everywhere(
     thread_id: str,
     user_id: str,
 ) -> None:
-    """校验归属后级联清除 app.db 与 checkpoints.db 中该行程的全部数据。"""
-    await app_db.delete_trip_records(thread_id, user_id)
+    """校验归属后级联清除 checkpoints.db 与 app.db 中该行程的全部数据。"""
+    # 先校验归属再幂等删除 checkpoints.db，最后删除 app.db 索引记录；
+    # 防止 adelete_thread 失败时 app.db 记录已消失导致无法重试清理孤儿隐私数据。
+    await app_db.get_trip_for_user(thread_id, user_id)
     await checkpointer.adelete_thread(thread_id)
+    await app_db.delete_trip_records(thread_id, user_id)
