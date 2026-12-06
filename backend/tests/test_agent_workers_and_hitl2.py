@@ -22,7 +22,7 @@ from trip_agent.agent.nodes_workers import (
     worker_pois,
     worker_restaurants,
 )
-from trip_agent.agent.state import GraphDependencies, TripGraphState
+from trip_agent.agent.state import GraphDependencies, HITL2ResumeInput, TripGraphState
 from trip_agent.core import Settings, SQLiteCache
 from trip_agent.llm import create_llm_client
 from trip_agent.mcp_client import MapService
@@ -301,3 +301,102 @@ async def test_custom_hotel_validation_and_revise_message_isolation(tmp_path: Pa
     assert res["selected_hotel"] is not None
     assert "全季" in res["selected_hotel"].name
     assert res["custom_poi_errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_revise_router_empty_message_structured_ignores_stale_user_message(
+    tmp_path: Path,
+) -> None:
+    llm_calls: list[str] = []
+    deps = _deps(tmp_path, llm_spy=llm_calls)
+    req = TripRequest(destination="北京", days=2, start_date="2026-12-10")
+
+    # 1. 单元验证：decision.message 为 None/空白时忽略陈旧 user_message 且零 LLM 调用
+    for msg_val in (None, "   "):
+        stale_state: TripGraphState = {
+            "trip_request": req,
+            "user_message": "去北京玩2天，酒店换全季",
+            "hitl_revise_messages": [],
+            "hitl2_decision": HITL2ResumeInput(
+                action="revise",
+                message=msg_val,
+                dietary_restrictions=["不吃辣"],
+            ),
+        }
+        out = await revise_router(stale_state, deps)
+        assert llm_calls == []
+        assert out["revise_scope"] == "restaurants"
+        assert out["hotel_keyword"] is None
+        assert out["hitl_revise_messages"] == []
+        assert out["trip_request"].dietary_restrictions == ["不吃辣"]
+
+    # 2. 图内回归：结构化仅改忌口时只刷新餐厅池
+    counts = {"pois": 0, "hotels": 0, "restaurants": 0, "merger": 0}
+
+    async def w_p(st: TripGraphState) -> dict[str, Any]:
+        counts["pois"] += 1
+        return await worker_pois(st, deps)
+
+    async def w_h(st: TripGraphState) -> dict[str, Any]:
+        counts["hotels"] += 1
+        return await worker_hotels(st, deps)
+
+    async def w_r(st: TripGraphState) -> dict[str, Any]:
+        counts["restaurants"] += 1
+        return await worker_restaurants(st, deps)
+
+    async def m_node(st: TripGraphState) -> dict[str, Any]:
+        counts["merger"] += 1
+        return await pool_merger(st, deps)
+
+    g = StateGraph(TripGraphState)
+    g.add_node("worker_pois", w_p)
+    g.add_node("worker_hotels", w_h)
+    g.add_node("worker_restaurants", w_r)
+    g.add_node("pool_merger", m_node, defer=True)
+    g.add_node("hitl2_wait", hitl2_wait)
+    g.add_node("revise_router", partial(revise_router, deps=deps))
+    g.add_node("validate_custom_pois", partial(validate_custom_pois, deps=deps))
+
+    g.add_conditional_edges(
+        START, dispatch_workers, ["worker_pois", "worker_hotels", "worker_restaurants"]
+    )
+    g.add_edge("worker_pois", "pool_merger")
+    g.add_edge("worker_hotels", "pool_merger")
+    g.add_edge("worker_restaurants", "pool_merger")
+    g.add_edge("pool_merger", "hitl2_wait")
+    g.add_conditional_edges(
+        "hitl2_wait", route_after_hitl2, ["revise_router", "validate_custom_pois"]
+    )
+    g.add_conditional_edges(
+        "revise_router",
+        dispatch_workers,
+        ["worker_pois", "worker_hotels", "worker_restaurants"],
+    )
+    g.add_conditional_edges(
+        "validate_custom_pois",
+        route_after_validate_custom,
+        {"hitl2_wait": "hitl2_wait", "spatio_temporal_optimizer": END},
+    )
+    app = g.compile(checkpointer=InMemorySaver())
+    cfg = {"configurable": {"thread_id": "t_empty_msg_revise"}}
+
+    await app.ainvoke(
+        {
+            "trip_request": req,
+            "revise_scope": "all",
+            "user_message": "去北京玩2天，酒店换全季",
+        },
+        cfg,
+    )
+    llm_before = len(llm_calls)
+    await app.ainvoke(
+        Command(resume={"action": "revise", "dietary_restrictions": ["不吃辣"]}),
+        cfg,
+    )
+    assert len(llm_calls) == llm_before
+    assert counts == {"pois": 1, "hotels": 1, "restaurants": 2, "merger": 2}
+    st = (await app.aget_state(cfg)).values
+    assert st["revise_scope"] == "restaurants"
+    assert st["hitl_revise_messages"] == []
+    assert st["trip_request"].dietary_restrictions == ["不吃辣"]

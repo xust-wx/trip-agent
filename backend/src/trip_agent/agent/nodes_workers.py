@@ -452,15 +452,46 @@ def route_after_hitl2(
     return "revise_router"
 
 
+def _infer_structured_revise_scope(
+    decision: HITL2ResumeInput | None,
+    state: TripGraphState,
+) -> ReviseScopeDecision:
+    """无自然语言描述时，依据结构化 HITL #2 修订字段推断刷新域。"""
+    if decision is None:
+        return ReviseScopeDecision(revise_scope="all")
+
+    dietary = [d.strip() for d in decision.dietary_restrictions if d and d.strip()]
+    custom_hotel = (decision.custom_hotel or "").strip() or None
+    state_hotel_kw = (state.get("hotel_keyword") or "").strip() or None
+    hotel_kw = custom_hotel or (state_hotel_kw if decision.selected_hotel_id else None)
+    has_hotel = bool(custom_hotel or (decision.selected_hotel_id or "").strip())
+    custom_pois = [p.strip() for p in decision.custom_pois if p and p.strip()]
+    has_pois = bool(custom_pois or decision.selected_poi_ids)
+
+    hits: list[Literal["restaurants", "hotels", "pois"]] = []
+    if dietary:
+        hits.append("restaurants")
+    if has_hotel:
+        hits.append("hotels")
+    if has_pois:
+        hits.append("pois")
+    scope: Literal["pois", "hotels", "restaurants", "all"] = hits[0] if len(hits) == 1 else "all"
+    return ReviseScopeDecision(
+        revise_scope=scope,
+        hotel_keyword=hotel_kw,
+        poi_keywords=custom_pois,
+    )
+
+
 async def revise_router(state: TripGraphState, deps: GraphDependencies) -> dict[str, Any]:
     """解析 HITL #2 自然语言修订意见为刷新域并更新请求条件，仅写入 hitl_revise_messages。"""
     async with _maybe_span(deps, "revise_router") as span_ctx:
         req = _require_trip_request(state)
         decision = state.get("hitl2_decision")
-        revise_msg = (
-            (decision.message if decision is not None and decision.message else None)
-            or str(state.get("user_message") or "")
-        ).strip()
+        if decision is None:
+            revise_msg = str(state.get("user_message") or "").strip()
+        else:
+            revise_msg = (decision.message or "").strip()
 
         if revise_msg:
             scope_decision = await deps.llm_client.complete_structured(
@@ -469,7 +500,7 @@ async def revise_router(state: TripGraphState, deps: GraphDependencies) -> dict[
                 ReviseScopeDecision,
             )
         else:
-            scope_decision = ReviseScopeDecision(revise_scope="all")
+            scope_decision = _infer_structured_revise_scope(decision, state)
 
         restriction_notes = [n for n in scope_decision.dietary_notes if _is_restriction_note(n)]
         flavor_prefs = [n for n in scope_decision.dietary_notes if not _is_restriction_note(n)]
