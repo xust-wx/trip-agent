@@ -8,7 +8,7 @@ import time
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from trip_agent.mcp_client import MapService
 from trip_agent.mcp_client.amap_mcp import AMapAPIError
@@ -64,6 +64,15 @@ class OptimizationResult(BaseModel):
     elapsed_ms: float = 0.0
     matrix_is_estimated: bool = False
     attraction_transit_min: int = 0
+
+
+class RepairStepOutcome(BaseModel):
+    """Single bounded repair step outcome for graph-level Critic loops."""
+
+    changed: bool
+    new_hotel: GroundedPOI | None = None
+    working_buckets: list[list[GroundedPOI]] = Field(default_factory=list)
+    banned_restaurant_ids: list[str] = Field(default_factory=list)
 
 
 def _normalize_token(text: str) -> str:
@@ -1112,6 +1121,129 @@ def _build_summary_markdown(
     return "\n".join(lines)
 
 
+def compute_single_repair_step(
+    request: TripRequest,
+    days: list[DayPlan],
+    violations: list[ConstraintViolation],
+    active_pois: list[GroundedPOI],
+    weather_days: list[WeatherDay],
+    current_hotel: GroundedPOI | None,
+    candidate_hotels: list[GroundedPOI],
+    candidate_restaurants: list[GroundedPOI],
+    banned_restaurant_ids: set[str] | list[str] | None = None,
+    dur_matrix: list[list[int]] | None = None,
+    index_map: dict[str, int] | None = None,
+    working_buckets: list[list[GroundedPOI]] | None = None,
+) -> RepairStepOutcome:
+    """Execute one bounded local repair step from Critic error violations."""
+    buckets = (
+        [list(bucket) for bucket in working_buckets]
+        if working_buckets is not None
+        else _extract_scenic_buckets(days)
+    )
+    banned_set: set[str] = set(banned_restaurant_ids or ())
+    errors = [v for v in violations if v.severity == "error"]
+    if not errors:
+        return RepairStepOutcome(
+            changed=False,
+            new_hotel=current_hotel,
+            working_buckets=buckets,
+            banned_restaurant_ids=sorted(banned_set),
+        )
+
+    deduped_active = _dedup_pois(active_pois)
+    day_contexts = _build_day_contexts(request, weather_days)
+    must_tokens = [_normalize_token(m) for m in request.must_visit if m.strip()]
+    prev_sig = _buckets_signature(current_hotel, banned_set, buckets)
+    has_budget_err = any(v.code == "BUDGET_EXCEEDED" for v in errors)
+    budget_hotel_or_drop = False
+    resolved_hotel = current_hotel
+
+    if has_budget_err:
+        avail_rests = [r for r in candidate_restaurants if r.poi_id not in banned_set]
+        new_hotel, remove_ids, budget_changed = suggest_budget_downgrade(
+            request=request,
+            days=days,
+            hotel_anchor=resolved_hotel,
+            candidate_hotels=candidate_hotels,
+            candidate_restaurants=avail_rests,
+        )
+        if budget_changed:
+            if new_hotel is not None and (
+                resolved_hotel is None or new_hotel.poi_id != resolved_hotel.poi_id
+            ):
+                resolved_hotel = new_hotel
+            if remove_ids:
+                rest_id_set = {r.poi_id for r in candidate_restaurants}
+                for rid in remove_ids:
+                    if rid in rest_id_set:
+                        banned_set.add(rid)
+                buckets = [
+                    [
+                        p
+                        for p in bucket
+                        if p.poi_id not in remove_ids or _is_must_visit(p, must_tokens)
+                    ]
+                    for bucket in buckets
+                ]
+            budget_hotel_or_drop = True
+
+    directional_fix = False
+    directional_fix |= _repair_missing_must_visit(
+        errors,
+        deduped_active,
+        buckets,
+        day_contexts,
+        must_tokens,
+        request.day_start_minute,
+    )
+    directional_fix |= _repair_day_closures(
+        errors, buckets, day_contexts, must_tokens, request.day_start_minute
+    )
+    directional_fix |= _repair_rainy_outdoor(
+        errors, buckets, day_contexts, must_tokens, request.day_start_minute
+    )
+    directional_fix |= _repair_day_overtime_or_window(
+        errors, buckets, day_contexts, must_tokens, request.day_start_minute
+    )
+
+    new_sig = _buckets_signature(resolved_hotel, banned_set, buckets)
+    if new_sig == prev_sig:
+        return RepairStepOutcome(
+            changed=False,
+            new_hotel=resolved_hotel,
+            working_buckets=buckets,
+            banned_restaurant_ids=sorted(banned_set),
+        )
+
+    remaining_pois = [p for bucket in buckets for p in bucket]
+    if (
+        budget_hotel_or_drop
+        and not directional_fix
+        and any(not b for b in buckets)
+        and len(remaining_pois) >= request.days
+    ):
+        rem_dur = (
+            _submatrix_duration(remaining_pois, dur_matrix, index_map)
+            if dur_matrix is not None and index_map is not None
+            else None
+        )
+        buckets = cluster_pois_into_days(
+            pois=remaining_pois,
+            day_contexts=day_contexts,
+            pace=request.pace,
+            duration_matrix_min=rem_dur,
+            must_visit_names=request.must_visit,
+        )
+
+    return RepairStepOutcome(
+        changed=True,
+        new_hotel=resolved_hotel,
+        working_buckets=buckets,
+        banned_restaurant_ids=sorted(banned_set),
+    )
+
+
 async def optimize_itinerary(
     request: TripRequest,
     pois: list[GroundedPOI],
@@ -1122,6 +1254,9 @@ async def optimize_itinerary(
     selected_hotel: GroundedPOI | None = None,
     return_hub_poi: GroundedPOI | None = None,
     total_candidates: int | None = None,
+    max_repair_rounds: int = 2,
+    initial_buckets: list[list[GroundedPOI]] | None = None,
+    banned_restaurant_ids: set[str] | None = None,
 ) -> OptimizationResult:
     """Orchestrate hotel anchoring, clustering, TSPTW, meals, critic, and bounded repair."""
     t0 = time.perf_counter()
@@ -1137,7 +1272,6 @@ async def optimize_itinerary(
     resolved_hub = await _resolve_return_hub(map_service, request, return_hub_poi)
 
     day_contexts = _build_day_contexts(request, weather_days)
-    must_tokens = [_normalize_token(m) for m in request.must_visit if m.strip()]
     must_visit_ids = _resolve_must_visit_ids(active_pois, request.must_visit)
 
     core_pois, dist_m, dur_m, index_map, leg_source, is_estimated = await _build_core_matrix(
@@ -1152,16 +1286,23 @@ async def optimize_itinerary(
         leg_source=leg_source,
         matrix_is_estimated=is_estimated,
     )
-    sub_dur = _submatrix_duration(active_pois, dur_m, index_map)
-    buckets = cluster_pois_into_days(
-        pois=active_pois,
-        day_contexts=day_contexts,
-        pace=request.pace,
-        duration_matrix_min=sub_dur if active_pois else None,
-        must_visit_names=request.must_visit,
-    )
+    if initial_buckets is not None:
+        buckets = [list(bucket) for bucket in initial_buckets[: request.days]]
+        if len(buckets) < request.days:
+            buckets.extend([] for _ in range(request.days - len(buckets)))
+    else:
+        sub_dur = _submatrix_duration(active_pois, dur_m, index_map)
+        buckets = cluster_pois_into_days(
+            pois=active_pois,
+            day_contexts=day_contexts,
+            pace=request.pace,
+            duration_matrix_min=sub_dur if active_pois else None,
+            must_visit_names=request.must_visit,
+        )
     distance_fn = _make_distance_fn(dist_m, dur_m, index_map, request.transport_mode)
 
+    banned_restaurants: set[str] = set(banned_restaurant_ids or ())
+    initial_restaurants = [r for r in candidate_restaurants if r.poi_id not in banned_restaurants]
     days, _, meal_warnings, attraction_transit_min = await _build_all_days(
         request=request,
         day_contexts=day_contexts,
@@ -1171,93 +1312,38 @@ async def optimize_itinerary(
         must_visit_ids=must_visit_ids,
         hotel_anchor=current_hotel,
         return_hub_poi=resolved_hub,
-        candidate_restaurants=candidate_restaurants,
+        candidate_restaurants=initial_restaurants,
         map_service=route_proxy,  # type: ignore[arg-type]
     )
     violations = evaluate_itinerary(request, days, weather_days, hotel_anchor=current_hotel)
 
     # Bounded Local Repair loop (<= 2 rounds)
     repair_rounds = 0
-    banned_restaurants: set[str] = set()
+    repair_limit = max(0, min(max_repair_rounds, _MAX_REPAIR_ROUNDS))
     working_buckets = _extract_scenic_buckets(days)
 
-    while repair_rounds < _MAX_REPAIR_ROUNDS:
-        errors = [v for v in violations if v.severity == "error"]
-        if not errors:
-            break
-
-        prev_sig = _buckets_signature(current_hotel, banned_restaurants, working_buckets)
-        has_budget_err = any(v.code == "BUDGET_EXCEEDED" for v in errors)
-        budget_hotel_or_drop = False
-
-        if has_budget_err:
-            avail_rests = [r for r in candidate_restaurants if r.poi_id not in banned_restaurants]
-            new_hotel, remove_ids, budget_changed = suggest_budget_downgrade(
-                request=request,
-                days=days,
-                hotel_anchor=current_hotel,
-                candidate_hotels=candidate_hotels,
-                candidate_restaurants=avail_rests,
-            )
-            if budget_changed:
-                if new_hotel is not None and (
-                    current_hotel is None or new_hotel.poi_id != current_hotel.poi_id
-                ):
-                    current_hotel = new_hotel
-                if remove_ids:
-                    rest_id_set = {r.poi_id for r in candidate_restaurants}
-                    for rid in remove_ids:
-                        if rid in rest_id_set:
-                            banned_restaurants.add(rid)
-                    working_buckets = [
-                        [
-                            p
-                            for p in bucket
-                            if p.poi_id not in remove_ids or _is_must_visit(p, must_tokens)
-                        ]
-                        for bucket in working_buckets
-                    ]
-                budget_hotel_or_drop = True
-
-        directional_fix = False
-        directional_fix |= _repair_missing_must_visit(
-            errors,
-            active_pois,
-            working_buckets,
-            day_contexts,
-            must_tokens,
-            request.day_start_minute,
+    while repair_rounds < repair_limit:
+        step = compute_single_repair_step(
+            request=request,
+            days=days,
+            violations=violations,
+            active_pois=active_pois,
+            weather_days=weather_days,
+            current_hotel=current_hotel,
+            candidate_hotels=candidate_hotels,
+            candidate_restaurants=candidate_restaurants,
+            banned_restaurant_ids=banned_restaurants,
+            dur_matrix=dur_m,
+            index_map=index_map,
+            working_buckets=working_buckets,
         )
-        directional_fix |= _repair_day_closures(
-            errors, working_buckets, day_contexts, must_tokens, request.day_start_minute
-        )
-        directional_fix |= _repair_rainy_outdoor(
-            errors, working_buckets, day_contexts, must_tokens, request.day_start_minute
-        )
-        directional_fix |= _repair_day_overtime_or_window(
-            errors, working_buckets, day_contexts, must_tokens, request.day_start_minute
-        )
-
-        new_sig = _buckets_signature(current_hotel, banned_restaurants, working_buckets)
-        if new_sig == prev_sig:
+        if not step.changed:
             break
 
         repair_rounds += 1
-        remaining_pois = [p for bucket in working_buckets for p in bucket]
-        if (
-            budget_hotel_or_drop
-            and not directional_fix
-            and any(not b for b in working_buckets)
-            and len(remaining_pois) >= request.days
-        ):
-            rem_dur = _submatrix_duration(remaining_pois, dur_m, index_map)
-            working_buckets = cluster_pois_into_days(
-                pois=remaining_pois,
-                day_contexts=day_contexts,
-                pace=request.pace,
-                duration_matrix_min=rem_dur,
-                must_visit_names=request.must_visit,
-            )
+        current_hotel = step.new_hotel
+        working_buckets = step.working_buckets
+        banned_restaurants = set(step.banned_restaurant_ids)
 
         if current_hotel is not None and current_hotel.poi_id not in index_map:
             core_pois, dist_m, dur_m, index_map, leg_source, est_flag = await _build_core_matrix(
