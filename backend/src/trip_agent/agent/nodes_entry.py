@@ -189,26 +189,35 @@ async def load_memory_and_route(
             prefs = await deps.app_db.get_user_preferences(user_id)
 
         current_itinerary = state.get("current_itinerary")
-        routing_prompt = (
-            f"[已有行程目的地:{current_itinerary.request.destination}] {user_message}"
-            if current_itinerary is not None
-            else user_message
+        seed_intent = state.get("intent")
+        is_seeded_new_trip = (
+            current_itinerary is None and state.get("route") is None and seed_intent is not None
         )
-        decision = await deps.llm_client.complete_structured(
-            _ROUTE_SYSTEM_PROMPT,
-            routing_prompt,
-            IntentRouteDecision,
-        )
+        if is_seeded_new_trip:
+            assert seed_intent is not None
+            intent = seed_intent
+            route: RouteType = "new_trip"
+            general_reply: str | None = None
+        else:
+            routing_prompt = (
+                f"[已有行程目的地:{current_itinerary.request.destination}] {user_message}"
+                if current_itinerary is not None
+                else user_message
+            )
+            decision = await deps.llm_client.complete_structured(
+                _ROUTE_SYSTEM_PROMPT,
+                routing_prompt,
+                IntentRouteDecision,
+            )
+            intent = decision.intent
+            route = decision.route
+            general_reply = decision.reply or None
 
-        intent = decision.intent
         cleaned_dest = _clean_destination(intent.destination)
         if cleaned_dest != intent.destination:
             intent = intent.model_copy(update={"destination": cleaned_dest})
         if prefs is not None:
             intent = merge_preferences_into_intent(intent, prefs, raw_user_text=user_message)
-
-        route: RouteType = decision.route
-        general_reply = decision.reply or None
 
         dest_text = (intent.destination or "").strip()
         if route in ("new_trip", "restart_trip"):
@@ -304,6 +313,22 @@ async def mark_restart(
                 updates["travelers"] = prev_req.travelers
             if intent.traveler_count == 1 and prev_req.traveler_count > 1:
                 updates["traveler_count"] = prev_req.traveler_count
+            same_city_restart = (
+                not intent.destination
+                or _clean_destination(intent.destination) == prev_req.destination
+            )
+            if same_city_restart:
+                if not intent.destination:
+                    updates["destination"] = prev_req.destination
+                if not intent.must_visit and prev_req.must_visit:
+                    updates["must_visit"] = list(prev_req.must_visit)
+                if intent.return_hub is None and prev_req.return_hub is not None:
+                    updates["return_hub"] = prev_req.return_hub
+                if (
+                    intent.return_departure_minute is None
+                    and prev_req.return_departure_minute is not None
+                ):
+                    updates["return_departure_minute"] = prev_req.return_departure_minute
             intent = intent.model_copy(update=updates)
 
         span_ctx["summary"] = f"restart_dest={intent.destination or ''}"

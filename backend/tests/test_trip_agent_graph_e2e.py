@@ -6,10 +6,11 @@ from typing import Any
 
 import pytest
 
-from trip_agent.agent import AGENT_STATE_MODELS, TripSessionRunner
+from trip_agent.agent import AGENT_STATE_MODELS, IntentRouteDecision, TripSessionRunner
+from trip_agent.agent import graph as agent_graph_mod
 from trip_agent.core import Settings
 from trip_agent.llm import create_llm_client
-from trip_agent.schemas import EditPatch
+from trip_agent.schemas import EditPatch, TripIntent
 from trip_agent.storage import AppDatabase, TripAccessDeniedError, open_sqlite_checkpointer
 from trip_agent.tools import shanghai_today
 
@@ -411,3 +412,179 @@ async def test_e2e_multiday_partial_replan_freeze_and_replace_hotel_order(tmp_pa
         assert "君悦" in r_hotel.itinerary.hotel_anchor.name
         post_hotel_orders = [[s.poi.poi_id for s in day.stops] for day in r_hotel.itinerary.days]
         assert post_hotel_orders == pre_hotel_orders
+
+
+@pytest.mark.asyncio
+async def test_e2e_background_memory_failure_does_not_overwrite_completed_trace_or_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        llm_mode="mock",
+        amap_mode="mock",
+        weather_mode="mock",
+        search_mode="mock",
+        cache_db_path=str(tmp_path / "cache.db"),
+    )
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+
+    async def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("mem extraction boom")
+
+    monkeypatch.setattr(agent_graph_mod, "extract_and_save_preferences", _boom)
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
+        start_d = (shanghai_today() + dt.timedelta(days=3)).isoformat()
+
+        r1 = await runner.start_or_chat(
+            user_id="u_mem_err",
+            message=f"{start_d}去杭州玩2天",
+        )
+        assert r1.status == "waiting_hitl" and r1.interrupt_type == "hitl2"
+
+        r_done = await runner.resume_hitl(
+            user_id="u_mem_err",
+            thread_id=r1.thread_id,
+            resume_payload={"action": "confirm"},
+        )
+        assert r_done.status == "completed"
+        assert r_done.itinerary is not None
+        assert r_done.trace is not None
+
+        traces = await app_db.list_run_traces(r1.thread_id, user_id="u_mem_err")
+        assert traces[0].run_id == r_done.run_id
+        assert traces[0].status == "completed"
+        trip = await app_db.get_trip_for_user(r1.thread_id, user_id="u_mem_err")
+        assert trip.status == "completed" and trip.active_run_id is None
+
+
+@pytest.mark.asyncio
+async def test_e2e_restart_trip_preserves_structured_seed_intent_fields(tmp_path: Path) -> None:
+    settings = Settings(
+        llm_mode="mock",
+        amap_mode="mock",
+        weather_mode="mock",
+        search_mode="mock",
+        cache_db_path=str(tmp_path / "cache.db"),
+    )
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+
+    start_d = (shanghai_today() + dt.timedelta(days=3)).isoformat()
+    win_start = (shanghai_today() + dt.timedelta(days=5)).isoformat()
+    win_end = (shanghai_today() + dt.timedelta(days=8)).isoformat()
+
+    base_llm = create_llm_client(settings)
+    orig_structured = base_llm.complete_structured
+
+    async def _structured_route_llm(
+        system_prompt: str,
+        user_prompt: str,
+        response_model: type[Any],
+        **kwargs: Any,
+    ) -> Any:
+        if response_model is IntentRouteDecision:
+            if "杭州" in user_prompt and "已有行程目的地" not in user_prompt:
+                return IntentRouteDecision(
+                    route="new_trip",
+                    intent=TripIntent(
+                        destination="杭州",
+                        days=2,
+                        start_date=start_d,
+                        travelers="亲子游",
+                        traveler_count=3,
+                        transport_mode="driving",
+                        must_visit=["西湖风景区"],
+                        return_hub="杭州东站",
+                        return_departure_minute=1080,
+                    ),
+                )
+            if "已有行程目的地:杭州" in user_prompt and "改成玩3天" in user_prompt:
+                return IntentRouteDecision(
+                    route="restart_trip",
+                    intent=TripIntent(destination="杭州", days=3),
+                )
+            if "已有行程目的地:杭州" in user_prompt and "改去成都" in user_prompt:
+                return IntentRouteDecision(
+                    route="restart_trip",
+                    intent=TripIntent(
+                        destination="成都",
+                        days=3,
+                        date_window_start=win_start,
+                        date_window_end=win_end,
+                        must_visit=["成都大熊猫繁育研究基地"],
+                        return_hub="成都东站",
+                        return_departure_minute=1020,
+                    ),
+                )
+        return await orig_structured(system_prompt, user_prompt, response_model, **kwargs)
+
+    base_llm.complete_structured = _structured_route_llm  # type: ignore[method-assign]
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(
+            settings=settings,
+            app_db=app_db,
+            checkpointer=ckpt,
+            llm_client=base_llm,
+        )
+
+        r1 = await runner.start_or_chat(
+            user_id="u_seed",
+            message=f"{start_d}去杭州玩2天",
+        )
+        assert r1.status == "waiting_hitl" and r1.interrupt_type == "hitl2"
+        r2 = await runner.resume_hitl(
+            user_id="u_seed",
+            thread_id=r1.thread_id,
+            resume_payload={"action": "confirm"},
+        )
+        assert r2.status == "completed" and r2.itinerary is not None
+
+        # 1. 同城天数重开 -> 继承 traveler_count/travelers/transport_mode/must_visit/return_hub
+        r_same_restart = await runner.start_or_chat(
+            user_id="u_seed",
+            thread_id=r1.thread_id,
+            message="改成玩3天",
+        )
+        assert r_same_restart.parent_thread_id == r1.thread_id
+        same_ckpt = await ckpt.aget_tuple({"configurable": {"thread_id": r_same_restart.thread_id}})
+        assert same_ckpt is not None
+        same_intent = same_ckpt.checkpoint["channel_values"]["intent"]
+        assert same_intent.destination == "杭州"
+        assert same_intent.days == 3
+        assert same_intent.travelers == "亲子游"
+        assert same_intent.traveler_count == 3
+        assert same_intent.transport_mode == "driving"
+        assert same_intent.must_visit == ["西湖风景区"]
+        assert same_intent.return_hub == "杭州东站"
+        assert same_intent.return_departure_minute == 1080
+
+        # 2. 跨城重开（携带 date_window / must_visit / return_hub）-> 保留继承字段及新重开结构化字段
+        r_cross_restart = await runner.start_or_chat(
+            user_id="u_seed",
+            thread_id=r1.thread_id,
+            message="改去成都玩3天",
+        )
+        assert r_cross_restart.parent_thread_id == r1.thread_id
+        cross_ckpt = await ckpt.aget_tuple(
+            {"configurable": {"thread_id": r_cross_restart.thread_id}}
+        )
+        assert cross_ckpt is not None
+        cross_intent = cross_ckpt.checkpoint["channel_values"]["intent"]
+        assert cross_intent.destination == "成都"
+        assert cross_intent.days == 3
+        assert cross_intent.travelers == "亲子游"
+        assert cross_intent.traveler_count == 3
+        assert cross_intent.transport_mode == "driving"
+        assert cross_intent.date_window_start == win_start
+        assert cross_intent.date_window_end == win_end
+        assert cross_intent.must_visit == ["成都大熊猫繁育研究基地"]
+        assert cross_intent.return_hub == "成都东站"
+        assert cross_intent.return_departure_minute == 1020

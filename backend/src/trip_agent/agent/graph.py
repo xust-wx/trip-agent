@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal, TypeVar
@@ -71,6 +72,8 @@ from trip_agent.storage import AppDatabase, RunTraceRecord
 from trip_agent.tools import SearchService, WeatherService
 
 T = TypeVar("T", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
 
 _HITL_WAIT_NODES = ("hitl1_wait", "hitl2_wait")
 
@@ -552,6 +555,24 @@ class TripSessionRunner:
         run_background_memory: bool = True,
     ) -> SessionRunResult:
         """发起新会话、在 HITL 中断态自动转 revise 续跑，或恢复已取消/已完成的线程。"""
+        return await self._run_start_or_chat(
+            user_id=user_id,
+            message=message,
+            thread_id=thread_id,
+            event_sink=event_sink,
+            run_background_memory=run_background_memory,
+        )
+
+    async def _run_start_or_chat(
+        self,
+        *,
+        user_id: str,
+        message: str,
+        thread_id: str | None = None,
+        event_sink: EventSink | None = None,
+        run_background_memory: bool = True,
+        seed_intent: TripIntent | None = None,
+    ) -> SessionRunResult:
         if thread_id is None:
             trip = await self.app_db.create_trip(user_id=user_id)
         else:
@@ -571,6 +592,8 @@ class TripSessionRunner:
                 "user_id": user_id,
                 "user_message": message,
             }
+            if seed_intent is not None:
+                graph_input["intent"] = seed_intent
             if thread_id is None:
                 return graph_input
 
@@ -771,12 +794,13 @@ class TripSessionRunner:
                 parent_thread_id=thread_id,
             )
             child_message = _build_restart_user_message(restart_intent, original_message)
-            return await self.start_or_chat(
+            return await self._run_start_or_chat(
                 user_id=user_id,
                 message=child_message,
                 thread_id=child_trip.thread_id,
                 event_sink=event_sink,
                 run_background_memory=run_background_memory,
+                seed_intent=restart_intent,
             )
 
         interrupt_type, interrupt_payload = _extract_interrupt_info(
@@ -846,11 +870,19 @@ class TripSessionRunner:
 
         if final_status == "completed" and itinerary is not None and run_background_memory:
             committed_msgs = list(values.get("committed_user_messages") or [])
-            await self.run_memory_extraction(
-                user_id=user_id,
-                itinerary=itinerary,
-                committed_user_messages=committed_msgs,
-            )
+            try:
+                await self.run_memory_extraction(
+                    user_id=user_id,
+                    itinerary=itinerary,
+                    committed_user_messages=committed_msgs,
+                )
+            except Exception:
+                logger.warning(
+                    "Background memory extraction failed for user=%s thread=%s",
+                    user_id,
+                    thread_id,
+                    exc_info=True,
+                )
 
         return SessionRunResult(
             run_id=run_id,
