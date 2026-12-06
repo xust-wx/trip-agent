@@ -20,12 +20,19 @@ from trip_agent.agent.nodes_entry import (
     route_after_hitl1,
     route_from_entry,
 )
-from trip_agent.agent.state import AGENT_STATE_MODELS, GraphDependencies, TripGraphState
+from trip_agent.agent.state import (
+    AGENT_STATE_MODELS,
+    GraphDependencies,
+    HITL1ResumeInput,
+    TripGraphState,
+)
 from trip_agent.core import Settings, SQLiteCache
 from trip_agent.llm import create_llm_client
 from trip_agent.mcp_client import MapService
 from trip_agent.observability import TraceCollector
 from trip_agent.schemas import (
+    DateWindowOption,
+    DestinationOption,
     HITL1Payload,
     TripIntent,
     TripItinerary,
@@ -360,3 +367,90 @@ async def test_hitl1_revise_isolation_and_confirmed_city_weather_resolution(
     assert qa_resp["general_reply"]
     summary = tracer.finalize()
     assert any(sp.node == "load_memory_and_route" for sp in summary.spans)
+
+
+@pytest.mark.asyncio
+async def test_hitl1_revise_confirm_date_shadowing_and_rejected_city_guard(
+    tmp_path: Path,
+) -> None:
+    deps = _make_deps(tmp_path)
+    today = shanghai_today()
+    old_explicit = (today + dt.timedelta(days=12)).isoformat()
+    new_explicit = (today + dt.timedelta(days=4)).isoformat()
+
+    # 1. 原先有显式 start_date，revise 改为相对表达“下周” -> 必须清空旧 start_date，重算为“下周”窗口
+    rev_rel = await apply_hitl1_decision(
+        {
+            "intent": TripIntent(destination="杭州", days=3, start_date=old_explicit),
+            "hitl1_decision": HITL1ResumeInput(action="revise", message="改成下周去杭州"),
+        },
+        deps,
+    )
+    assert rev_rel["intent"].raw_date_expr == "下周"
+    assert rev_rel["intent"].start_date is None
+    adv_rel = await destination_weather_advisor({"intent": rev_rel["intent"]}, deps)
+    assert adv_rel["hitl1_required"] is True
+    assert all(w.start_date != old_explicit for w in adv_rel["date_windows"])
+
+    # 2. 原先有 raw_date_expr="下周"，revise 覆盖 start_date -> 清空 raw_date_expr
+    rev_exact = await apply_hitl1_decision(
+        {
+            "intent": rev_rel["intent"],
+            "hitl1_decision": HITL1ResumeInput(action="revise", start_date=new_explicit),
+        },
+        deps,
+    )
+    assert rev_exact["intent"].start_date == new_explicit
+    assert rev_exact["intent"].raw_date_expr is None
+    adv_exact = await destination_weather_advisor({"intent": rev_exact["intent"]}, deps)
+    assert adv_exact["hitl1_required"] is False
+    assert adv_exact["trip_request"] is not None
+    assert adv_exact["trip_request"].start_date == new_explicit
+
+    # 3. confirm 未显式传 start_date 时，优先采纳目标城市推荐窗口而非过时/跨城 intent.start_date
+    cd_win_start = (today + dt.timedelta(days=6)).isoformat()
+    cd_win_end = (today + dt.timedelta(days=7)).isoformat()
+    payload = HITL1Payload(
+        destinations=[
+            DestinationOption(
+                city="成都",
+                reason="推荐",
+                best_window=DateWindowOption(
+                    start_date=cd_win_start,
+                    end_date=cd_win_end,
+                    score=92,
+                ),
+            )
+        ],
+        date_windows=[
+            DateWindowOption(
+                start_date=old_explicit,
+                end_date=(today + dt.timedelta(days=3)).isoformat(),
+                score=80,
+            )
+        ],
+    )
+    confirm_cross = await apply_hitl1_decision(
+        {
+            "intent": TripIntent(destination="杭州", days=2, start_date="2020-01-01"),
+            "hitl1_payload": payload,
+            "hitl1_decision": HITL1ResumeInput(action="confirm", destination="成都"),
+        },
+        deps,
+    )
+    assert confirm_cross["trip_request"] is not None
+    assert confirm_cross["trip_request"].destination == "成都"
+    assert confirm_cross["trip_request"].start_date == cd_win_start
+
+    # 4. confirm 不支持城市（大理）被拒时，不得将回退 final_start 写回 intent.start_date
+    rejected = await apply_hitl1_decision(
+        {
+            "intent": TripIntent(destination="大理", days=2, start_date=None),
+            "hitl1_payload": HITL1Payload(prompt_message="请选择城市"),
+            "hitl1_decision": HITL1ResumeInput(action="confirm", destination="大理"),
+        },
+        deps,
+    )
+    assert rejected["hitl1_required"] is True
+    assert rejected["trip_request"] is None
+    assert rejected["intent"].start_date is None

@@ -357,7 +357,7 @@ async def destination_weather_advisor(
         intent = state.get("intent") or TripIntent()
         dest = (intent.destination or "").strip()
         trip_days = intent.days or 3
-        date_expr = intent.raw_date_expr or intent.start_date
+        date_expr = intent.start_date or intent.raw_date_expr
         if not date_expr and intent.date_window_start and intent.date_window_end:
             date_expr = f"{intent.date_window_start}到{intent.date_window_end}"
         parsed = parse_date_expression(date_expr, days=trip_days)
@@ -570,10 +570,21 @@ def _merge_revised_intent(
         updates["destination"] = cleaned_parsed_dest
     if parsed.days is not None:
         updates["days"] = parsed.days
-    if parsed.start_date:
+    if parsed.start_date and not parsed.raw_date_expr:
         updates["start_date"] = parsed.start_date
-    if parsed.raw_date_expr:
+        updates["raw_date_expr"] = None
+        updates["date_window_start"] = None
+        updates["date_window_end"] = None
+    elif parsed.raw_date_expr and not parsed.start_date:
         updates["raw_date_expr"] = parsed.raw_date_expr
+        updates["start_date"] = None
+        updates["date_window_start"] = None
+        updates["date_window_end"] = None
+    elif parsed.start_date and parsed.raw_date_expr:
+        updates["start_date"] = parsed.start_date
+        updates["raw_date_expr"] = parsed.raw_date_expr
+        updates["date_window_start"] = None
+        updates["date_window_end"] = None
     if parsed.origin_city:
         updates["origin_city"] = parsed.origin_city
     if parsed.budget_cny is not None:
@@ -595,7 +606,9 @@ def _merge_revised_intent(
         updates["days"] = decision.days
     if decision.start_date is not None:
         updates["start_date"] = decision.start_date
-        updates["raw_date_expr"] = decision.start_date
+        updates["raw_date_expr"] = None
+        updates["date_window_start"] = None
+        updates["date_window_end"] = None
     if decision.origin_city is not None:
         updates["origin_city"] = decision.origin_city
 
@@ -692,11 +705,12 @@ async def apply_hitl1_decision(
                     matched_opt_window = opt.best_window
                     break
 
+        same_dest_as_intent = _clean_destination(intent.destination) == final_dest
         raw_start = (
             (decision.start_date or "").strip()
-            or (intent.start_date or "").strip()
             or (matched_opt_window.start_date if matched_opt_window is not None else "")
             or (payload.date_windows[0].start_date if payload and payload.date_windows else "")
+            or ((intent.start_date or "").strip() if same_dest_as_intent else "")
             or (shanghai_today() + dt.timedelta(days=1)).isoformat()
         )
         try:
@@ -710,7 +724,6 @@ async def apply_hitl1_decision(
                 update={
                     "destination": final_dest,
                     "days": final_days,
-                    "start_date": final_start,
                 }
             )
             new_payload = (
