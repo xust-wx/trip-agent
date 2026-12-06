@@ -147,8 +147,15 @@ class TripGraphState(TypedDict, total=False):
 
     search_tips: list[str]
     search_sources: list[dict[str, str]]
+    poi_sources: list[dict[str, str]]
+    food_sources: list[dict[str, str]]
     total_candidates: int
     pool_merge_count: int
+
+    confirmed_pois: list[GroundedPOI]
+    selected_hotel: GroundedPOI | None
+    execution_mode: Literal["full_optimize", "partial_replan"]
+    needs_delta_fetch: bool
 
     edit_patch: EditPatch | None
     days: list[DayPlan]
@@ -158,6 +165,7 @@ class TripGraphState(TypedDict, total=False):
     violations: list[ConstraintViolation]
     repair_rounds: int
     repair_changed: bool
+    repair_exhausted: bool
     summary_markdown: str
     error_message: str | None
 
