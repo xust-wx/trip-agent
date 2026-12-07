@@ -248,4 +248,51 @@ describe('SSE client, API client & safe renderer', () => {
     expect(htmlLineText).toContain('<script>alert("xss")</script>')
     expect(htmlLineText).toContain('<img src=x onerror=alert(1)>')
   })
+
+  it('test_discards_unterminated_trailing_sse_frame_without_throwing', async () => {
+    const encoder = new TextEncoder()
+    const completeFrame =
+      'id: 1\nevent: token_delta\ndata: {"type":"token_delta","seq":1,"run_id":"run-1","thread_id":"thr-1","delta":"完整片段"}\n\n'
+    const truncatedTrailing =
+      'id: 2\nevent: token_delta\ndata: {"type":"token_delta","seq":2,"delta":"被截断'
+
+    const response = createChunkedResponse(
+      [encoder.encode(completeFrame), encoder.encode(truncatedTrailing)],
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+    )
+
+    const receivedEvents: SseEvent[] = []
+    await expect(
+      consumeSseResponse(response, {
+        onEvent: (ev) => receivedEvents.push(ev),
+      }),
+    ).resolves.toBeUndefined()
+
+    expect(receivedEvents).toHaveLength(1)
+    expect(receivedEvents[0]).toMatchObject({
+      type: 'token_delta',
+      seq: 1,
+      delta: '完整片段',
+    })
+  })
+
+  it('test_malformed_complete_sse_frame_throws_structured_api_error', async () => {
+    const encoder = new TextEncoder()
+    const malformedCompleteFrame = 'id: 3\nevent: node_update\ndata: {not-valid-json}\n\n'
+
+    const response = createChunkedResponse([encoder.encode(malformedCompleteFrame)], {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })
+
+    await expect(
+      consumeSseResponse(response, {
+        onEvent: () => {},
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError)
+      const e = err as ApiError
+      return e.status === 500 && e.code === 'INVALID_SSE_FRAME'
+    })
+  })
 })

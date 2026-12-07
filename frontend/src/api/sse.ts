@@ -42,7 +42,21 @@ function parseSseFrame(rawFrame: string): SseEvent | null {
   }
 
   const rawData = dataLines.join('\n')
-  const parsed = JSON.parse(rawData) as Record<string, unknown>
+  let parsedValue: unknown
+  try {
+    parsedValue = JSON.parse(rawData)
+  } catch (err) {
+    throw new ApiError(
+      500,
+      'INVALID_SSE_FRAME',
+      'Malformed SSE event payload',
+      err instanceof Error ? err.message : rawData,
+    )
+  }
+  if (!parsedValue || typeof parsedValue !== 'object' || Array.isArray(parsedValue)) {
+    throw new ApiError(500, 'INVALID_SSE_FRAME', 'SSE event payload must be a JSON object', rawData)
+  }
+  const parsed = parsedValue as Record<string, unknown>
   if (!parsed.type && eventName) {
     parsed.type = eventName
   }
@@ -106,13 +120,7 @@ export async function consumeSseResponse(
 
     buffer += decoder.decode()
     drainBuffer()
-
-    if (buffer.trim()) {
-      const trailingEvent = parseSseFrame(buffer)
-      if (trailingEvent) {
-        handlers.onEvent(trailingEvent)
-      }
-    }
+    // 依据 WHATWG SSE 规范：未以空行（\n\n / \r\n\r\n）终止的残留帧属于不完整事件，直接丢弃
   } finally {
     reader.releaseLock()
   }
