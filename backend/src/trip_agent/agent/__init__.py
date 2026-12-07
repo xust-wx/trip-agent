@@ -1,6 +1,9 @@
 """LangGraph multi-node travel planning agent & Critic loop (Phase 3)."""
 
 from trip_agent.agent.graph import (
+    InvalidResumeStateError,
+    PreparedRun,
+    RecordSink,
     SessionRunResult,
     TripSessionRunner,
     build_trip_agent_graph,
@@ -27,6 +30,7 @@ from trip_agent.agent.nodes_plan_synth import (
     synthesizer,
 )
 from trip_agent.agent.nodes_workers import (
+    build_logistics_advice,
     dispatch_workers,
     dispatch_workers_node,
     hitl2_wait,
@@ -60,12 +64,16 @@ __all__ = [
     "HITL1ResumeInput",
     "HITL2ResumeInput",
     "IntentRouteDecision",
+    "InvalidResumeStateError",
+    "PreparedRun",
+    "RecordSink",
     "ReviseScopeDecision",
     "RouteType",
     "SessionRunResult",
     "TripGraphState",
     "TripSessionRunner",
     "apply_hitl1_decision",
+    "build_logistics_advice",
     "build_trip_agent_graph",
     "delta_fetch",
     "delta_planner",

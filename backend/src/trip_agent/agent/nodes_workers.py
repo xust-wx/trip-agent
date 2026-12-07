@@ -15,7 +15,7 @@ from trip_agent.agent.state import (
     ReviseScopeDecision,
     TripGraphState,
 )
-from trip_agent.mcp_client import AMapAPIError
+from trip_agent.mcp_client import AMapAPIError, MapService
 from trip_agent.optimizer import filter_restaurants_by_dietary, select_or_enrich_hotels
 from trip_agent.schemas import (
     GroundedPOI,
@@ -188,9 +188,12 @@ def _normalize_hitl2_resume(raw_resume: Any) -> HITL2ResumeInput:
     return HITL2ResumeInput(action="revise", message=str(raw_resume))
 
 
-async def _find_city_hub_name(city: str, deps: GraphDependencies) -> str:
+async def _find_city_hub_name(city: str, map_or_deps: MapService | GraphDependencies) -> str:
+    map_service = (
+        map_or_deps.map_service if isinstance(map_or_deps, GraphDependencies) else map_or_deps
+    )
     try:
-        hits = await deps.map_service.search_poi(keywords="火车站", city=city)
+        hits = await map_service.search_poi(keywords="火车站", city=city)
     except _MAP_TRANSIENT_ERRORS as exc:
         logger.warning("_find_city_hub_name search_poi failed (%s): %s", city, exc)
         hits = []
@@ -214,13 +217,14 @@ async def _safe_ground_candidate(
         return None
 
 
-async def _build_logistics_advice(
+async def build_logistics_advice(
     city: str,
     origin_city: str | None,
     traveler_count: int,
-    deps: GraphDependencies,
+    map_service: MapService,
 ) -> LogisticsAdvice:
-    hub_name = await _find_city_hub_name(city, deps)
+    """根据目的地、出发城市、人数与地图服务生成城际交通与枢纽接驳建议。"""
+    hub_name = await _find_city_hub_name(city, map_service)
     clean_origin = (origin_city or "").strip() or None
     if clean_origin is None:
         return LogisticsAdvice(
@@ -253,6 +257,20 @@ async def _build_logistics_advice(
         ],
         hub_transfer_tips=(f"抵达{hub_name}或{city}机场后，可换乘地铁或打车直达核心住宿商圈。"),
         estimated_intercity_cost_cny=total_est,
+    )
+
+
+async def _build_logistics_advice(
+    city: str,
+    origin_city: str | None,
+    traveler_count: int,
+    deps: GraphDependencies,
+) -> LogisticsAdvice:
+    return await build_logistics_advice(
+        city=city,
+        origin_city=origin_city,
+        traveler_count=traveler_count,
+        map_service=deps.map_service,
     )
 
 

@@ -384,6 +384,8 @@ async def general_responder(
                 f"为你推荐以下风格相近的国内替代城市：{suggestions}。"
                 "如果你希望改期前往其中任意国内城市，可直接告诉我城市与天数。"
             )
+            if deps.tracer is not None and reply:
+                await deps.tracer.emit_event("token_delta", {"delta": reply})
             span_ctx["summary"] = f"unsupported_region={dest_label}"
             return {
                 "general_reply": reply,
@@ -396,6 +398,8 @@ async def general_responder(
         )
         if not reply and state.get("general_reply"):
             reply = str(state["general_reply"])
+        if deps.tracer is not None and reply:
+            await deps.tracer.emit_event("token_delta", {"delta": reply})
         span_ctx["summary"] = "general_qa_replied"
         return {"general_reply": reply}
 

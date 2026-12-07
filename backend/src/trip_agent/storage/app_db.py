@@ -598,6 +598,92 @@ class AppDatabase:
             for row in rows
         ]
 
+    async def update_trip_itinerary_snapshot(
+        self,
+        thread_id: str,
+        user_id: str,
+        latest_itinerary: TripItinerary,
+    ) -> TripRecord:
+        """校验归属并在无活动运行锁时持久化更新行程快照。"""
+        await self.get_trip_for_user(thread_id, user_id)
+        now = time.time()
+        itinerary_json = latest_itinerary.model_dump_json()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                """
+                UPDATE trips
+                SET latest_itinerary_json = ?, updated_at = ?
+                WHERE thread_id = ? AND user_id = ? AND active_run_id IS NULL
+                """,
+                (itinerary_json, now, thread_id, user_id),
+            )
+            await db.commit()
+            if cursor.rowcount == 0:
+                raise RunInProgressError(f"Trip '{thread_id}' already has an active run")
+        return await self.get_trip_for_user(thread_id, user_id)
+
+    async def get_latest_run_id(self, thread_id: str, user_id: str) -> str | None:
+        """校验归属后返回当前活动 run_id，否则返回最近一次事件或 Trace 的 run_id。"""
+        trip = await self.get_trip_for_user(thread_id, user_id)
+        if trip.active_run_id is not None:
+            return trip.active_run_id
+
+        async with self._connect() as db:
+            async with db.execute(
+                """
+                SELECT run_id, created_at
+                FROM run_events
+                WHERE thread_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (thread_id,),
+            ) as cursor:
+                event_row = await cursor.fetchone()
+
+            async with db.execute(
+                """
+                SELECT run_id, created_at
+                FROM run_traces
+                WHERE thread_id = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (thread_id,),
+            ) as cursor:
+                trace_row = await cursor.fetchone()
+
+        if event_row is not None and trace_row is not None:
+            return (
+                str(event_row["run_id"])
+                if event_row["created_at"] >= trace_row["created_at"]
+                else str(trace_row["run_id"])
+            )
+        if event_row is not None:
+            return str(event_row["run_id"])
+        if trace_row is not None:
+            return str(trace_row["run_id"])
+        return None
+
+    async def has_run_for_thread(self, thread_id: str, run_id: str, user_id: str) -> bool:
+        """校验归属后判断指定 run_id 是否属于该行程。"""
+        trip = await self.get_trip_for_user(thread_id, user_id)
+        if trip.active_run_id == run_id:
+            return True
+
+        async with self._connect() as db:
+            async with db.execute(
+                "SELECT 1 FROM run_events WHERE thread_id = ? AND run_id = ? LIMIT 1",
+                (thread_id, run_id),
+            ) as cursor:
+                if await cursor.fetchone() is not None:
+                    return True
+            async with db.execute(
+                "SELECT 1 FROM run_traces WHERE thread_id = ? AND run_id = ? LIMIT 1",
+                (thread_id, run_id),
+            ) as cursor:
+                return await cursor.fetchone() is not None
+
     async def delete_trip_records(self, thread_id: str, user_id: str) -> None:
         """校验归属后在单事务内清除 app.db 中该行程关联的所有记录。"""
         await self.get_trip_for_user(thread_id, user_id)

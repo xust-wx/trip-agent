@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     app_host: str = Field(default="127.0.0.1")
     app_port: int = Field(default=8000)
     log_level: str = Field(default="INFO")
+    sse_heartbeat_seconds: float = Field(default=15.0, gt=0.0, le=120.0)
+    run_event_retention_seconds: int = Field(default=86400, ge=60)
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+    )
 
     @property
     def effective_llm_mode(self) -> Literal["live", "mock"]:

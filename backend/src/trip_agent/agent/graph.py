@@ -68,7 +68,7 @@ from trip_agent.schemas import (
     TripStatus,
     UserPreferences,
 )
-from trip_agent.storage import AppDatabase, RunTraceRecord
+from trip_agent.storage import AppDatabase, RunEventRecord, RunTraceRecord
 from trip_agent.tools import SearchService, WeatherService
 
 T = TypeVar("T", bound=BaseModel)
@@ -77,9 +77,21 @@ logger = logging.getLogger(__name__)
 
 _HITL_WAIT_NODES = ("hitl1_wait", "hitl2_wait")
 
+RecordSink = Callable[[RunEventRecord], Awaitable[None]]
 
-class _InvalidStatePreconditionError(ValueError):
-    """会话状态不满足恢复前置条件，已在释放原锁后安全退出。"""
+
+class InvalidResumeStateError(ValueError):
+    """目标线程未处于 HITL 挂起态，拒绝恢复并已释放原子锁。"""
+
+
+class PreparedRun(BaseModel):
+    """SSE 建流前完成鉴权、原子抢锁与挂起态预检后的运行句柄。"""
+
+    run_id: str
+    thread_id: str
+    parent_thread_id: str | None = None
+    prev_status: TripStatus
+    is_new_trip: bool = False
 
 
 class SessionRunResult(BaseModel):
@@ -474,22 +486,34 @@ class TripSessionRunner:
         run_id: str,
         thread_id: str,
         event_sink: EventSink | None,
+        record_sink: RecordSink | None = None,
     ) -> tuple[TraceCollector, GraphDependencies]:
+        async def _safe_notify(
+            sink_name: str,
+            coro: Awaitable[None],
+            evt: str,
+        ) -> None:
+            if evt in ("trace_completed", "error"):
+                try:
+                    await coro
+                except Exception:
+                    logger.warning(
+                        "External %s failed on %s for run=%s thread=%s",
+                        sink_name,
+                        evt,
+                        run_id,
+                        thread_id,
+                        exc_info=True,
+                    )
+            else:
+                await coro
+
         async def _recording_sink(evt: str, payload: dict[str, Any]) -> None:
-            await self.app_db.append_run_event(run_id, thread_id, evt, payload)
+            rec = await self.app_db.append_run_event(run_id, thread_id, evt, payload)
             if event_sink is not None:
-                if evt == "trace_completed":
-                    try:
-                        await event_sink(evt, payload)
-                    except Exception:
-                        logger.warning(
-                            "External event_sink failed on trace_completed for run=%s thread=%s",
-                            run_id,
-                            thread_id,
-                            exc_info=True,
-                        )
-                else:
-                    await event_sink(evt, payload)
+                await _safe_notify("event_sink", event_sink(evt, payload), evt)
+            if record_sink is not None:
+                await _safe_notify("record_sink", record_sink(rec), evt)
 
         tracer = TraceCollector(
             run_id=run_id,
@@ -512,6 +536,12 @@ class TripSessionRunner:
             tracer=tracer,
         )
         return tracer, deps
+
+    async def _get_thread_state(self, thread_id: str) -> Any:
+        """构造只读图读取指定线程的 Checkpoint 状态快照。"""
+        _, deps = self._build_run_deps("__inspect__", thread_id, event_sink=None)
+        readonly_graph = build_trip_agent_graph(deps, checkpointer=self.checkpointer)
+        return await readonly_graph.aget_state({"configurable": {"thread_id": thread_id}})
 
     async def run_memory_extraction(
         self,
@@ -557,6 +587,200 @@ class TripSessionRunner:
                 {"run_id": run_id, "thread_id": thread_id},
             )
 
+    async def inspect_thread_snapshot(self, user_id: str, thread_id: str) -> dict[str, Any]:
+        """校验归属并从 Checkpoint 提炼线程的挂起中断、历史消息、回复与最新行程。"""
+        trip = await self.app_db.get_trip_for_user(thread_id, user_id)
+        ckpt_state = await self._get_thread_state(thread_id)
+        next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
+        tasks = tuple(ckpt_state.tasks) if ckpt_state and ckpt_state.tasks else ()
+        values = dict(ckpt_state.values) if ckpt_state and ckpt_state.values else {}
+
+        interrupt_type, interrupt_payload = _extract_interrupt_info(
+            None,
+            next_nodes,
+            tasks,
+            values,
+        )
+        pending_interrupt: dict[str, Any] | None = None
+        if interrupt_type is not None:
+            payload_dict = dict(interrupt_payload or {})
+            pending_interrupt = {
+                "interrupt_type": interrupt_type,
+                "payload": payload_dict,
+                "validation_errors": list(payload_dict.get("validation_errors") or []),
+            }
+
+        committed_user_messages = [str(m) for m in (values.get("committed_user_messages") or [])]
+        itinerary: TripItinerary | None = values.get("current_itinerary") or trip.latest_itinerary
+        response_text = str(
+            values.get("general_reply")
+            or values.get("summary_markdown")
+            or (itinerary.summary_markdown if itinerary is not None else "")
+            or ""
+        )
+        return {
+            "pending_interrupt": pending_interrupt,
+            "committed_user_messages": committed_user_messages,
+            "response_text": response_text,
+            "itinerary": itinerary,
+        }
+
+    async def prepare_chat_run(
+        self,
+        user_id: str,
+        thread_id: str | None = None,
+    ) -> PreparedRun:
+        """在建流前创建或校验行程归属并原子抢占 active_run_id 锁。"""
+        if thread_id is None:
+            trip = await self.app_db.create_trip(user_id=user_id)
+            is_new_trip = True
+        else:
+            trip = await self.app_db.get_trip_for_user(thread_id, user_id)
+            is_new_trip = False
+
+        run_id = await self.app_db.acquire_run_lock(trip.thread_id, user_id=user_id)
+        return PreparedRun(
+            run_id=run_id,
+            thread_id=trip.thread_id,
+            parent_thread_id=trip.parent_thread_id,
+            prev_status=trip.status,
+            is_new_trip=is_new_trip,
+        )
+
+    async def execute_prepared_chat_run(
+        self,
+        *,
+        prepared: PreparedRun,
+        user_id: str,
+        message: str,
+        event_sink: EventSink | None = None,
+        record_sink: RecordSink | None = None,
+        run_background_memory: bool = True,
+        seed_intent: TripIntent | None = None,
+    ) -> SessionRunResult:
+        """基于预锁句柄执行对话/规划运行，支持实时回传持久化 RunEventRecord。"""
+
+        async def _prepare_input(
+            graph: CompiledStateGraph[Any, Any, Any, Any],
+            config: dict[str, Any],
+        ) -> Any:
+            graph_input: Any = {
+                "thread_id": prepared.thread_id,
+                "run_id": prepared.run_id,
+                "user_id": user_id,
+                "user_message": message,
+            }
+            if seed_intent is not None:
+                graph_input["intent"] = seed_intent
+            if prepared.is_new_trip:
+                return graph_input
+
+            ckpt_state = await graph.aget_state(config)
+            next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
+            ckpt_values = dict(ckpt_state.values) if ckpt_state and ckpt_state.values else {}
+
+            if prepared.prev_status in ("cancelled", "failed"):
+                if ckpt_values.get("current_itinerary") is None:
+                    await self.checkpointer.adelete_thread(prepared.thread_id)
+            elif prepared.prev_status == "waiting_hitl" and any(
+                node in next_nodes for node in _HITL_WAIT_NODES
+            ):
+                return Command(resume={"action": "revise", "message": message})
+            return graph_input
+
+        return await self._run_with_lock_guard(
+            user_id=user_id,
+            thread_id=prepared.thread_id,
+            parent_thread_id=prepared.parent_thread_id,
+            prev_status=prepared.prev_status,
+            run_id=prepared.run_id,
+            original_message=message,
+            prepare_input=_prepare_input,
+            event_sink=event_sink,
+            record_sink=record_sink,
+            run_background_memory=run_background_memory,
+        )
+
+    async def prepare_resume_run(
+        self,
+        user_id: str,
+        thread_id: str,
+    ) -> PreparedRun:
+        """在建流前抢锁并校验目标线程是否处于 HITL 挂起态，否则立即释放锁并抛错。"""
+        trip = await self.app_db.get_trip_for_user(thread_id, user_id)
+        run_id = await self.app_db.acquire_run_lock(thread_id, user_id=user_id)
+        try:
+            ckpt_state = await self._get_thread_state(thread_id)
+            next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
+            if not any(node in next_nodes for node in _HITL_WAIT_NODES):
+                await self.app_db.release_run_lock(
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    final_status=trip.status,
+                )
+                raise InvalidResumeStateError(
+                    f"Trip '{thread_id}' is not waiting at an HITL interrupt"
+                )
+        except InvalidResumeStateError:
+            raise
+        except BaseException:
+            await self.app_db.release_run_lock(
+                thread_id=thread_id,
+                run_id=run_id,
+                final_status=trip.status,
+            )
+            raise
+
+        return PreparedRun(
+            run_id=run_id,
+            thread_id=thread_id,
+            parent_thread_id=trip.parent_thread_id,
+            prev_status=trip.status,
+            is_new_trip=False,
+        )
+
+    async def execute_prepared_resume_run(
+        self,
+        *,
+        prepared: PreparedRun,
+        user_id: str,
+        resume_payload: dict[str, Any],
+        event_sink: EventSink | None = None,
+        record_sink: RecordSink | None = None,
+        run_background_memory: bool = True,
+    ) -> SessionRunResult:
+        """基于预锁句柄恢复 HITL 中断，支持实时回传持久化 RunEventRecord。"""
+
+        async def _prepare_input(
+            graph: CompiledStateGraph[Any, Any, Any, Any],
+            config: dict[str, Any],
+        ) -> Any:
+            ckpt_state = await graph.aget_state(config)
+            next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
+            if not any(node in next_nodes for node in _HITL_WAIT_NODES):
+                await self.app_db.release_run_lock(
+                    thread_id=prepared.thread_id,
+                    run_id=prepared.run_id,
+                    final_status=prepared.prev_status,
+                )
+                raise InvalidResumeStateError(
+                    f"Trip '{prepared.thread_id}' is not waiting at an HITL interrupt"
+                )
+            return Command(resume=resume_payload)
+
+        return await self._run_with_lock_guard(
+            user_id=user_id,
+            thread_id=prepared.thread_id,
+            parent_thread_id=prepared.parent_thread_id,
+            prev_status=prepared.prev_status,
+            run_id=prepared.run_id,
+            original_message="",
+            prepare_input=_prepare_input,
+            event_sink=event_sink,
+            record_sink=record_sink,
+            run_background_memory=run_background_memory,
+        )
+
     async def start_or_chat(
         self,
         user_id: str,
@@ -566,69 +790,11 @@ class TripSessionRunner:
         run_background_memory: bool = True,
     ) -> SessionRunResult:
         """发起新会话、在 HITL 中断态自动转 revise 续跑，或恢复已取消/已完成的线程。"""
-        return await self._run_start_or_chat(
+        prepared = await self.prepare_chat_run(user_id=user_id, thread_id=thread_id)
+        return await self.execute_prepared_chat_run(
+            prepared=prepared,
             user_id=user_id,
             message=message,
-            thread_id=thread_id,
-            event_sink=event_sink,
-            run_background_memory=run_background_memory,
-        )
-
-    async def _run_start_or_chat(
-        self,
-        *,
-        user_id: str,
-        message: str,
-        thread_id: str | None = None,
-        event_sink: EventSink | None = None,
-        run_background_memory: bool = True,
-        seed_intent: TripIntent | None = None,
-    ) -> SessionRunResult:
-        if thread_id is None:
-            trip = await self.app_db.create_trip(user_id=user_id)
-        else:
-            trip = await self.app_db.get_trip_for_user(thread_id, user_id)
-
-        active_thread_id = trip.thread_id
-        prev_status = trip.status
-        run_id = await self.app_db.acquire_run_lock(active_thread_id, user_id=user_id)
-
-        async def _prepare_input(
-            graph: CompiledStateGraph[Any, Any, Any, Any],
-            config: dict[str, Any],
-        ) -> Any:
-            graph_input: Any = {
-                "thread_id": active_thread_id,
-                "run_id": run_id,
-                "user_id": user_id,
-                "user_message": message,
-            }
-            if seed_intent is not None:
-                graph_input["intent"] = seed_intent
-            if thread_id is None:
-                return graph_input
-
-            ckpt_state = await graph.aget_state(config)
-            next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
-            ckpt_values = dict(ckpt_state.values) if ckpt_state and ckpt_state.values else {}
-
-            if prev_status in ("cancelled", "failed"):
-                if ckpt_values.get("current_itinerary") is None:
-                    await self.checkpointer.adelete_thread(active_thread_id)
-            elif prev_status == "waiting_hitl" and any(
-                node in next_nodes for node in _HITL_WAIT_NODES
-            ):
-                return Command(resume={"action": "revise", "message": message})
-            return graph_input
-
-        return await self._run_with_lock_guard(
-            user_id=user_id,
-            thread_id=active_thread_id,
-            parent_thread_id=trip.parent_thread_id,
-            prev_status=prev_status,
-            run_id=run_id,
-            original_message=message,
-            prepare_input=_prepare_input,
             event_sink=event_sink,
             run_background_memory=run_background_memory,
         )
@@ -642,35 +808,11 @@ class TripSessionRunner:
         run_background_memory: bool = True,
     ) -> SessionRunResult:
         """校验归属与中断状态后，通过 Command(resume=...) 幂等恢复 HITL #1 或 HITL #2。"""
-        trip = await self.app_db.get_trip_for_user(thread_id, user_id)
-        prev_status = trip.status
-        run_id = await self.app_db.acquire_run_lock(thread_id, user_id=user_id)
-
-        async def _prepare_input(
-            graph: CompiledStateGraph[Any, Any, Any, Any],
-            config: dict[str, Any],
-        ) -> Any:
-            ckpt_state = await graph.aget_state(config)
-            next_nodes = tuple(ckpt_state.next) if ckpt_state and ckpt_state.next else ()
-            if not any(node in next_nodes for node in _HITL_WAIT_NODES):
-                await self.app_db.release_run_lock(
-                    thread_id=thread_id,
-                    run_id=run_id,
-                    final_status=prev_status,
-                )
-                raise _InvalidStatePreconditionError(
-                    f"Trip '{thread_id}' is not waiting at an HITL interrupt"
-                )
-            return Command(resume=resume_payload)
-
-        return await self._run_with_lock_guard(
+        prepared = await self.prepare_resume_run(user_id=user_id, thread_id=thread_id)
+        return await self.execute_prepared_resume_run(
+            prepared=prepared,
             user_id=user_id,
-            thread_id=thread_id,
-            parent_thread_id=trip.parent_thread_id,
-            prev_status=prev_status,
-            run_id=run_id,
-            original_message="",
-            prepare_input=_prepare_input,
+            resume_payload=resume_payload,
             event_sink=event_sink,
             run_background_memory=run_background_memory,
         )
@@ -689,16 +831,17 @@ class TripSessionRunner:
             Awaitable[Any],
         ],
         event_sink: EventSink | None,
+        record_sink: RecordSink | None,
         run_background_memory: bool,
     ) -> SessionRunResult:
-        tracer, deps = self._build_run_deps(run_id, thread_id, event_sink)
+        tracer, deps = self._build_run_deps(run_id, thread_id, event_sink, record_sink=record_sink)
         graph = build_trip_agent_graph(deps, checkpointer=self.checkpointer)
         config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
 
         try:
             graph_input = await prepare_input(graph, config)
-        except _InvalidStatePreconditionError as exc:
-            raise ValueError(str(exc)) from exc
+        except InvalidResumeStateError:
+            raise
         except asyncio.CancelledError:
             await self._handle_run_failure(
                 user_id=user_id,
@@ -709,7 +852,7 @@ class TripSessionRunner:
                 tracer=tracer,
             )
             raise
-        except BaseException:
+        except BaseException as exc:
             await self._handle_run_failure(
                 user_id=user_id,
                 thread_id=thread_id,
@@ -717,6 +860,7 @@ class TripSessionRunner:
                 status="failed",
                 deps=deps,
                 tracer=tracer,
+                error=exc,
             )
             raise
 
@@ -733,6 +877,7 @@ class TripSessionRunner:
             deps=deps,
             tracer=tracer,
             event_sink=event_sink,
+            record_sink=record_sink,
             run_background_memory=run_background_memory,
         )
 
@@ -791,6 +936,7 @@ class TripSessionRunner:
         deps: GraphDependencies,
         tracer: TraceCollector,
         event_sink: EventSink | None,
+        record_sink: RecordSink | None,
         run_background_memory: bool,
     ) -> SessionRunResult:
         run_finalized = False
@@ -930,7 +1076,7 @@ class TripSessionRunner:
                     tracer=tracer,
                 )
             raise
-        except BaseException:
+        except BaseException as exc:
             if not run_finalized:
                 await self._handle_run_failure(
                     user_id=user_id,
@@ -939,6 +1085,7 @@ class TripSessionRunner:
                     status="failed",
                     deps=deps,
                     tracer=tracer,
+                    error=exc,
                 )
             raise
 
@@ -952,11 +1099,16 @@ class TripSessionRunner:
             parent_thread_id=thread_id,
         )
         child_message = _build_restart_user_message(restart_intent, original_message)
-        return await self._run_start_or_chat(
+        child_prepared = await self.prepare_chat_run(
+            user_id=user_id,
+            thread_id=child_trip.thread_id,
+        )
+        return await self.execute_prepared_chat_run(
+            prepared=child_prepared,
             user_id=user_id,
             message=child_message,
-            thread_id=child_trip.thread_id,
             event_sink=event_sink,
+            record_sink=record_sink,
             run_background_memory=run_background_memory,
             seed_intent=restart_intent,
         )
@@ -970,7 +1122,33 @@ class TripSessionRunner:
         status: TripStatus,
         deps: GraphDependencies,
         tracer: TraceCollector,
+        error: BaseException | None = None,
     ) -> None:
+        if status == "failed":
+            error_code = type(error).__name__ if error is not None else "RUN_FAILED"
+            error_message = (
+                (str(error).strip() or type(error).__name__)
+                if error is not None
+                else "Run execution failed"
+            )
+            try:
+                await tracer.emit_event(
+                    "error",
+                    {
+                        "run_id": run_id,
+                        "thread_id": thread_id,
+                        "code": error_code,
+                        "message": error_message,
+                        "recoverable": True,
+                    },
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to emit error event for run=%s thread=%s",
+                    run_id,
+                    thread_id,
+                    exc_info=True,
+                )
         await self._persist_trace_and_release_lock(
             user_id=user_id,
             thread_id=thread_id,
