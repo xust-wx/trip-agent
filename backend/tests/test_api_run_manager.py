@@ -543,3 +543,200 @@ async def test_cancel_active_for_thread_and_stream_validation_guards(tmp_path: P
 
         await stream.aclose()
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_double_cancel_and_immediate_shutdown_do_not_leak_lock(
+    tmp_path: Path,
+) -> None:
+    settings = _make_settings(tmp_path)
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+    gate = asyncio.Event()
+    gated_llm = _SlowLLMWrapper(
+        create_llm_client(settings),
+        gate=gate,
+        gate_keyword="杭州",
+    )
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(
+            settings=settings, app_db=app_db, checkpointer=ckpt, llm_client=gated_llm
+        )
+        manager = RunManager(runner=runner, heartbeat_seconds=15.0)
+        start_d = (shanghai_today() + dt.timedelta(days=9)).isoformat()
+
+        # 1. 并发重复取消不打断清理路径，且仅产生一条 run_cancelled
+        prep1, stream1 = await manager.start_chat_stream(
+            user_id="u1",
+            message=f"从上海出发，{start_d}去杭州玩2天",
+        )
+        _ = _parse_sse_frame(await anext(stream1))
+
+        res_a, res_b, _ = await asyncio.gather(
+            manager.cancel_run(user_id="u1", thread_id=prep1.thread_id, run_id=prep1.run_id),
+            manager.cancel_run(user_id="u1", thread_id=prep1.thread_id, run_id=prep1.run_id),
+            manager.cancel_active_for_thread(user_id="u1", thread_id=prep1.thread_id),
+        )
+        assert res_a["status"] == "cancelled"
+        assert res_b["status"] == "cancelled"
+
+        trip1 = await app_db.get_trip_for_user(prep1.thread_id, user_id="u1")
+        assert trip1.status == "cancelled"
+        assert trip1.active_run_id is None
+        events1 = await app_db.list_run_events(
+            prep1.run_id, thread_id=prep1.thread_id, user_id="u1"
+        )
+        assert sum(1 for e in events1 if e.event_type == "run_cancelled") == 1
+        rest_frames1 = [_parse_sse_frame(raw) async for raw in stream1]
+        assert sum(1 for f in rest_frames1 if f["event"] == "run_cancelled") == 1
+
+        # 2. start_chat_stream 返回后未经 await 立即 shutdown()，锁必须释放且流不挂起
+        prep2, stream2 = await manager.start_chat_stream(
+            user_id="u1",
+            message=f"从上海出发，{start_d}去杭州玩2天",
+        )
+        await manager.shutdown()
+
+        trip2 = await app_db.get_trip_for_user(prep2.thread_id, user_id="u1")
+        assert trip2.status == "cancelled"
+        assert trip2.active_run_id is None
+        events2 = await app_db.list_run_events(
+            prep2.run_id, thread_id=prep2.thread_id, user_id="u1"
+        )
+        assert sum(1 for e in events2 if e.event_type == "run_cancelled") == 1
+        frames2 = [_parse_sse_frame(raw) async for raw in stream2]
+        assert any(f["event"] == "run_cancelled" for f in frames2)
+
+
+@pytest.mark.asyncio
+async def test_replay_parent_run_while_active_child_run_already_started_includes_child_events(
+    tmp_path: Path,
+) -> None:
+    settings = _make_settings(tmp_path)
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+    child_gate = asyncio.Event()
+    gated_llm = _SlowLLMWrapper(
+        create_llm_client(settings),
+        gate=child_gate,
+        gate_keyword="成都",
+    )
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(
+            settings=settings, app_db=app_db, checkpointer=ckpt, llm_client=gated_llm
+        )
+        manager = RunManager(runner=runner, heartbeat_seconds=15.0)
+        start_d = (shanghai_today() + dt.timedelta(days=10)).isoformat()
+
+        prep1, stream1 = await manager.start_chat_stream(
+            user_id="u1",
+            message=f"从上海出发，{start_d}去杭州玩2天",
+        )
+        _ = [_parse_sse_frame(raw) async for raw in stream1]
+        _, resume_stream = await manager.start_resume_stream(
+            user_id="u1",
+            thread_id=prep1.thread_id,
+            resume_payload={"action": "confirm"},
+        )
+        _ = [_parse_sse_frame(raw) async for raw in resume_stream]
+
+        prep_restart, restart_stream = await manager.start_chat_stream(
+            user_id="u1",
+            thread_id=prep1.thread_id,
+            message="改去成都玩 2 天",
+        )
+
+        # 等到子线程 T2 已经发射 run_started 并落库后，断掉原流并使用父 (T1, R1) 重连补拉
+        child_thread_id: str | None = None
+        child_run_id: str | None = None
+        try:
+            async for raw in restart_stream:
+                frame = _parse_sse_frame(raw)
+                if (
+                    frame["event"] == "run_started"
+                    and frame["data"]["thread_id"] != prep1.thread_id
+                ):
+                    child_thread_id = frame["data"]["thread_id"]
+                    child_run_id = frame["data"]["run_id"]
+                    break
+        finally:
+            await restart_stream.aclose()
+
+        assert child_thread_id is not None and child_run_id is not None
+        assert manager.is_run_active(prep1.thread_id, prep_restart.run_id) is True
+
+        reconnected_stream = await manager.stream_run_events(
+            user_id="u1",
+            thread_id=prep1.thread_id,
+            run_id=prep_restart.run_id,
+            after_seq=1,
+        )
+        child_gate.set()
+        reconnected_frames = [_parse_sse_frame(raw) async for raw in reconnected_stream]
+
+        child_starts = [
+            f
+            for f in reconnected_frames
+            if f["event"] == "run_started" and f["data"]["run_id"] == child_run_id
+        ]
+        assert len(child_starts) == 1
+        assert child_starts[0]["data"]["seq"] == 1
+        assert child_starts[0]["data"]["parent_thread_id"] == prep1.thread_id
+
+        child_seqs = [
+            f["data"]["seq"] for f in reconnected_frames if f["data"]["run_id"] == child_run_id
+        ]
+        assert child_seqs == list(range(1, len(child_seqs) + 1))
+        assert any(
+            f["event"] == "trace_completed" and f["data"]["run_id"] == child_run_id
+            for f in reconnected_frames
+        )
+
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_terminal_status_finalized_does_not_emit_spurious_run_cancelled(
+    tmp_path: Path,
+) -> None:
+    settings = _make_settings(tmp_path)
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
+        orig_execute = runner.execute_prepared_chat_run
+
+        async def _cancel_after_finalized(**kwargs: Any) -> Any:
+            await orig_execute(**kwargs)
+            raise asyncio.CancelledError
+
+        runner.execute_prepared_chat_run = _cancel_after_finalized  # type: ignore[method-assign]
+        manager = RunManager(runner=runner, heartbeat_seconds=15.0)
+
+        prep, stream = await manager.start_chat_stream(
+            user_id="u1",
+            message="我想去东京玩 5 天",
+        )
+        frames = [_parse_sse_frame(raw) async for raw in stream]
+
+        assert any(f["event"] == "trace_completed" for f in frames)
+        assert not any(f["event"] == "run_cancelled" for f in frames)
+
+        trip = await app_db.get_trip_for_user(prep.thread_id, user_id="u1")
+        assert trip.status == "completed"
+        assert trip.active_run_id is None
+        db_events = await app_db.list_run_events(
+            prep.run_id, thread_id=prep.thread_id, user_id="u1"
+        )
+        assert not any(e.event_type == "run_cancelled" for e in db_events)
+
+        await manager.shutdown()

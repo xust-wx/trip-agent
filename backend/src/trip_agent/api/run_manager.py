@@ -27,9 +27,11 @@ class _ActiveExecution:
     current_run_id: str
     subscribers: set[asyncio.Queue[RunEventRecord | None]] = field(default_factory=set)
     done: asyncio.Event = field(default_factory=asyncio.Event)
-    linked_keys: set[tuple[str, str]] = field(default_factory=set)
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    linked_keys: list[tuple[str, str]] = field(default_factory=list)
     linked_threads: set[str] = field(default_factory=set)
     task: asyncio.Task[Any] | None = None
+    cancel_requested: bool = False
     broadcasted_cancelled_runs: set[str] = field(default_factory=set)
 
 
@@ -68,7 +70,7 @@ class RunManager:
     ) -> tuple[PreparedRun, AsyncIterator[str]]:
         """在建流前同步抢锁，启动独立后台运行并返回 (PreparedRun, SSE 流)。"""
         prepared = await self.runner.prepare_chat_run(user_id=user_id, thread_id=thread_id)
-        return self._launch_execution(
+        return await self._launch_execution(
             prepared=prepared,
             user_id=user_id,
             execute_fn=lambda record_sink: self.runner.execute_prepared_chat_run(
@@ -89,7 +91,7 @@ class RunManager:
     ) -> tuple[PreparedRun, AsyncIterator[str]]:
         """在建流前完成抢锁与 HITL 挂起态预检，启动独立后台恢复运行并返回 SSE 流。"""
         prepared = await self.runner.prepare_resume_run(user_id=user_id, thread_id=thread_id)
-        return self._launch_execution(
+        return await self._launch_execution(
             prepared=prepared,
             user_id=user_id,
             execute_fn=lambda record_sink: self.runner.execute_prepared_resume_run(
@@ -117,6 +119,7 @@ class RunManager:
             # 必须先挂载订阅队列再查询 DB，防止补拉窗口内丢失实时事件
             queue: asyncio.Queue[RunEventRecord | None] = asyncio.Queue()
             exec_handle.subscribers.add(queue)
+            keys_snapshot = list(exec_handle.linked_keys)
             try:
                 history = await self.runner.app_db.list_run_events(
                     run_id,
@@ -124,6 +127,17 @@ class RunManager:
                     thread_id=thread_id,
                     user_id=user_id,
                 )
+                target_key = (thread_id, run_id)
+                if target_key in keys_snapshot:
+                    target_idx = keys_snapshot.index(target_key)
+                    for child_tid, child_rid in keys_snapshot[target_idx + 1 :]:
+                        child_history = await self.runner.app_db.list_run_events(
+                            child_rid,
+                            after_seq=0,
+                            thread_id=child_tid,
+                            user_id=user_id,
+                        )
+                        history.extend(child_history)
             except BaseException:
                 exec_handle.subscribers.discard(queue)
                 raise
@@ -167,8 +181,7 @@ class RunManager:
         exec_handle = self._active_by_key.get((thread_id, run_id))
 
         if exec_handle is not None and exec_handle.task is not None and not exec_handle.task.done():
-            exec_handle.task.cancel()
-            await asyncio.gather(exec_handle.task, return_exceptions=True)
+            await self._cancel_execution_handle(exec_handle)
         elif trip.active_run_id == run_id:
             await self.runner.cancel_run_state(user_id, thread_id, run_id)
 
@@ -185,8 +198,7 @@ class RunManager:
         trip = await self.runner.app_db.get_trip_for_user(thread_id, user_id)
         exec_handle = self._active_by_thread.get(thread_id)
         if exec_handle is not None and exec_handle.task is not None and not exec_handle.task.done():
-            exec_handle.task.cancel()
-            await asyncio.gather(exec_handle.task, return_exceptions=True)
+            await self._cancel_execution_handle(exec_handle)
             return
         if trip.active_run_id is not None:
             await self.runner.cancel_run_state(user_id, thread_id, trip.active_run_id)
@@ -211,16 +223,22 @@ class RunManager:
     async def shutdown(self) -> None:
         """取消全部活跃后台运行并等待异步记忆任务收尾。"""
         handles = list({id(h): h for h in self._active_by_key.values()}.values())
-        tasks_to_await: list[asyncio.Task[Any]] = []
-        for handle in handles:
-            if handle.task is not None and not handle.task.done():
-                handle.task.cancel()
-                tasks_to_await.append(handle.task)
-        if tasks_to_await:
-            await asyncio.gather(*tasks_to_await, return_exceptions=True)
+        if handles:
+            await asyncio.gather(
+                *(self._cancel_execution_handle(handle) for handle in handles),
+                return_exceptions=True,
+            )
         await self.wait_for_background_tasks()
 
-    def _launch_execution(
+    async def _cancel_execution_handle(self, exec_handle: _ActiveExecution) -> None:
+        if exec_handle.task is None:
+            return
+        if not exec_handle.cancel_requested and not exec_handle.task.done():
+            exec_handle.cancel_requested = True
+            exec_handle.task.cancel()
+        await asyncio.gather(exec_handle.task, return_exceptions=True)
+
+    async def _launch_execution(
         self,
         *,
         prepared: PreparedRun,
@@ -234,7 +252,7 @@ class RunManager:
             current_thread_id=prepared.thread_id,
             current_run_id=prepared.run_id,
             subscribers={initial_queue},
-            linked_keys={(prepared.thread_id, prepared.run_id)},
+            linked_keys=[(prepared.thread_id, prepared.run_id)],
             linked_threads={prepared.thread_id},
         )
         self._active_by_key[(prepared.thread_id, prepared.run_id)] = exec_handle
@@ -248,6 +266,35 @@ class RunManager:
             )
         )
         exec_handle.task = task
+        task.add_done_callback(lambda _: exec_handle.started.set())
+
+        try:
+            await exec_handle.started.wait()
+        except BaseException:
+            if not exec_handle.done.is_set():
+                await self._cancel_execution_handle(exec_handle)
+                if not exec_handle.done.is_set():
+                    try:
+                        await self._finalize_cancelled_execution(
+                            user_id=user_id,
+                            exec_handle=exec_handle,
+                            thread_id=prepared.thread_id,
+                            run_id=prepared.run_id,
+                        )
+                    finally:
+                        self._cleanup_execution(exec_handle)
+            raise
+
+        if task.done() and not exec_handle.done.is_set():
+            try:
+                await self._finalize_cancelled_execution(
+                    user_id=user_id,
+                    exec_handle=exec_handle,
+                    thread_id=prepared.thread_id,
+                    run_id=prepared.run_id,
+                )
+            finally:
+                self._cleanup_execution(exec_handle)
 
         stream = self._stream_events(
             exec_handle=exec_handle,
@@ -271,7 +318,8 @@ class RunManager:
                 exec_handle.current_thread_id = rec.thread_id
                 exec_handle.current_run_id = rec.run_id
                 key = (rec.thread_id, rec.run_id)
-                exec_handle.linked_keys.add(key)
+                if key not in exec_handle.linked_keys:
+                    exec_handle.linked_keys.append(key)
                 exec_handle.linked_threads.add(rec.thread_id)
                 self._active_by_key[key] = exec_handle
                 self._active_by_thread[rec.thread_id] = exec_handle
@@ -283,24 +331,32 @@ class RunManager:
 
         result: SessionRunResult | None = None
         try:
+            exec_handle.started.set()
             result = await execute_fn(_record_sink)
         except asyncio.CancelledError:
             target_thread_id = exec_handle.current_thread_id
             target_run_id = exec_handle.current_run_id
-            try:
-                await self._finalize_cancelled_execution(
+            cleanup_task = asyncio.create_task(
+                self._finalize_cancelled_execution(
                     user_id=user_id,
                     exec_handle=exec_handle,
                     thread_id=target_thread_id,
                     run_id=target_run_id,
                 )
-            except Exception:
-                logger.warning(
-                    "Failed to finalize cancelled run=%s thread=%s",
-                    target_run_id,
-                    target_thread_id,
-                    exc_info=True,
-                )
+            )
+            while not cleanup_task.done():
+                try:
+                    await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    logger.warning(
+                        "Failed to finalize cancelled run=%s thread=%s",
+                        target_run_id,
+                        target_thread_id,
+                        exc_info=True,
+                    )
+                    break
             raise
         except Exception:
             logger.warning(
@@ -324,6 +380,9 @@ class RunManager:
         run_id: str,
     ) -> None:
         await self.runner.cancel_run_state(user_id, thread_id, run_id)
+        trip = await self.runner.app_db.get_trip_for_user(thread_id, user_id)
+        if trip.status != "cancelled":
+            return
         events = await self.runner.app_db.list_run_events(
             run_id,
             thread_id=thread_id,
