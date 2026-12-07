@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AlertTriangle,
   Compass,
@@ -276,8 +276,9 @@ function extractDayRoutePoints(day: DayPlan, hotel: GroundedPOI | null): GeoPoin
   const routePts: GeoPoint[] = []
 
   if (hotel && isValidGeoPoint(hotel.location) && day.stops.length > 0) {
-    const firstStopLoc = day.stops[0].poi.location
+    const firstStopLoc = day.stops[0]?.poi?.location
     if (
+      !isValidGeoPoint(firstStopLoc) ||
       firstStopLoc.lng !== hotel.location.lng ||
       firstStopLoc.lat !== hotel.location.lat
     ) {
@@ -493,6 +494,35 @@ function renderAMapOverlays(): void {
   }
 }
 
+async function ensureAMapInstanceAndRender(): Promise<void> {
+  const sdk = amapSdkRef.value
+  if (!sdk || typeof sdk.Map !== 'function' || !hasMapData.value) {
+    return
+  }
+
+  mapMode.value = 'amap'
+  await nextTick()
+
+  if (!amapContainerRef.value) {
+    mapMode.value = 'fallback_error'
+    return
+  }
+
+  try {
+    if (!amapInstanceRef.value) {
+      amapInstanceRef.value = new sdk.Map(amapContainerRef.value, {
+        zoom: 12,
+        resizeEnable: true,
+      })
+    } else {
+      amapInstanceRef.value.resize?.()
+    }
+    renderAMapOverlays()
+  } catch {
+    mapMode.value = 'fallback_error'
+  }
+}
+
 async function initMapEngine(): Promise<void> {
   if (!effectiveJsKey.value) {
     mapMode.value = 'fallback_no_key'
@@ -506,22 +536,10 @@ async function initMapEngine(): Promise<void> {
   }
 
   amapSdkRef.value = sdk
-  if (!amapContainerRef.value) {
-    mapMode.value = 'fallback_error'
-    return
-  }
+  mapMode.value = 'amap'
 
-  try {
-    if (!amapInstanceRef.value) {
-      amapInstanceRef.value = new sdk.Map(amapContainerRef.value, {
-        zoom: 12,
-        resizeEnable: true,
-      })
-    }
-    mapMode.value = 'amap'
-    renderAMapOverlays()
-  } catch {
-    mapMode.value = 'fallback_error'
+  if (hasMapData.value) {
+    await ensureAMapInstanceAndRender()
   }
 }
 
@@ -530,10 +548,10 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.itinerary, props.selectedDayIndex, props.selectedPoiId],
+  [() => props.itinerary, () => props.selectedDayIndex],
   () => {
-    if (mapMode.value === 'amap') {
-      renderAMapOverlays()
+    if (mapMode.value === 'amap' && hasMapData.value) {
+      void ensureAMapInstanceAndRender()
     }
   },
   { deep: true },
@@ -874,33 +892,33 @@ onBeforeUnmount(() => {
             </text>
           </g>
         </svg>
+      </div>
+    </div>
 
-        <!-- Selected POI Info Banner (when active) -->
-        <div
-          v-if="selectedPoiDetails"
-          data-testid="map-selected-detail"
-          class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs shadow-2xs"
+    <!-- Selected POI Info Banner (shared by both AMap and SVG fallback modes) -->
+    <div
+      v-if="hasMapData && selectedPoiDetails"
+      data-testid="map-selected-detail"
+      class="mx-3 my-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs shadow-2xs"
+    >
+      <div class="flex items-center gap-2">
+        <span
+          class="h-2.5 w-2.5 shrink-0 rounded-full"
+          :style="{ backgroundColor: selectedPoiDetails.color }"
+          aria-hidden="true"
+        />
+        <span class="font-semibold text-[#0F172A]">{{
+          selectedPoiDetails.name
+        }}</span>
+        <span
+          class="rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] text-[#475569]"
         >
-          <div class="flex items-center gap-2">
-            <span
-              class="h-2.5 w-2.5 shrink-0 rounded-full"
-              :style="{ backgroundColor: selectedPoiDetails.color }"
-              aria-hidden="true"
-            />
-            <span class="font-semibold text-[#0F172A]">{{
-              selectedPoiDetails.name
-            }}</span>
-            <span
-              class="rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] text-[#475569]"
-            >
-              {{ selectedPoiDetails.subtitle }}
-            </span>
-          </div>
-          <div class="flex items-center gap-3 text-[#475569] tabular-nums">
-            <span>{{ selectedPoiDetails.timeRange }}</span>
-            <span class="max-w-[220px] truncate">{{ selectedPoiDetails.address }}</span>
-          </div>
-        </div>
+          {{ selectedPoiDetails.subtitle }}
+        </span>
+      </div>
+      <div class="flex items-center gap-3 text-[#475569] tabular-nums">
+        <span>{{ selectedPoiDetails.timeRange }}</span>
+        <span class="max-w-[220px] truncate">{{ selectedPoiDetails.address }}</span>
       </div>
     </div>
 

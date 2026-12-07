@@ -349,4 +349,94 @@ describe('amapLoader & ItineraryMap', () => {
     expect(wrapper.text()).toContain('高德地图加载失败')
     expect(wrapper.find('[data-testid="itinerary-svg-map"]').exists()).toBe(true)
   })
+
+  it('test_amap_mode_defers_init_until_data_avoids_redraw_on_poi_select_and_shows_detail_bar', async () => {
+    const mapInstance = {
+      add: vi.fn(),
+      remove: vi.fn(),
+      setFitView: vi.fn(),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    }
+    const MapMock = vi.fn(function () {
+      return mapInstance
+    })
+    const PolylineMock = vi.fn(function () {
+      return {}
+    })
+    const MarkerMock = vi.fn(function () {
+      return { on: vi.fn() }
+    })
+
+    const origAppend = document.head.appendChild.bind(document.head)
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+      const ret = origAppend(node)
+      if (node instanceof HTMLScriptElement) {
+        ;(window as unknown as Record<string, unknown>).AMap = {
+          Map: MapMock,
+          Polyline: PolylineMock,
+          Marker: MarkerMock,
+        }
+        node.onload?.(new Event('load'))
+      }
+      return ret
+    })
+
+    const wrapper = mount(ItineraryMap, {
+      props: {
+        itinerary: null,
+        selectedDayIndex: 0,
+        selectedPoiId: null,
+        amapJsKey: 'live-amap-key',
+        amapSecurityJsCode: 'live-sec-code',
+      },
+    })
+
+    await flushPromises()
+
+    // Must NOT initialize AMap.Map inside hidden 0x0 container while itinerary is null
+    expect(MapMock).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ itinerary: makeSampleItinerary() })
+    await flushPromises()
+
+    expect(MapMock).toHaveBeenCalledTimes(1)
+    expect(mapInstance.add).toHaveBeenCalledTimes(1)
+    expect(mapInstance.setFitView).toHaveBeenCalledTimes(1)
+
+    // Changing selectedPoiId must NOT clear overlays or reset user zoom via setFitView
+    await wrapper.setProps({ selectedPoiId: 'poi-d1-2' })
+    await flushPromises()
+
+    expect(mapInstance.remove).not.toHaveBeenCalled()
+    expect(mapInstance.setFitView).toHaveBeenCalledTimes(1)
+
+    const detailBar = wrapper.find('[data-testid="map-selected-detail"]')
+    expect(detailBar.exists()).toBe(true)
+    expect(detailBar.text()).toContain('楼外楼')
+  })
+
+  it('test_itinerary_map_handles_invalid_first_stop_location_without_throwing', async () => {
+    const itinerary = makeSampleItinerary()
+    itinerary.days[0].stops[0].poi.location = null as unknown as {
+      lng: number
+      lat: number
+    }
+
+    const wrapper = mount(ItineraryMap, {
+      props: {
+        itinerary,
+        selectedDayIndex: 0,
+        selectedPoiId: null,
+        amapJsKey: '',
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="itinerary-svg-map"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="map-hotel-marker"]').exists()).toBe(true)
+    const markers = wrapper.findAll('[data-testid="map-poi-marker"]')
+    expect(markers).toHaveLength(2)
+  })
 })
