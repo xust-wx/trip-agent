@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, h } from 'vue'
+import { computed } from 'vue'
 import {
   AlertCircle,
   AlertTriangle,
@@ -25,7 +25,8 @@ import type {
   TripItinerary,
   WeatherConfidence,
 } from '../types/api'
-import { parseSafeMarkdownLines, sanitizeExternalUrl } from '../utils/safeRender'
+import { sanitizeExternalUrl } from '../utils/safeRender'
+import SafeMarkdown from './SafeMarkdown.vue'
 
 const props = defineProps<{
   itinerary: TripItinerary | null
@@ -37,85 +38,6 @@ const emit = defineEmits<{
   (e: 'select-day', dayIndex: number): void
   (e: 'select-poi', poiId: string, dayIndex: number): void
 }>()
-
-const SafeSummaryMarkdown = defineComponent({
-  name: 'SafeSummaryMarkdown',
-  props: {
-    markdown: {
-      type: String,
-      required: true,
-    },
-  },
-  setup(localProps) {
-    return () => {
-      const lines = parseSafeMarkdownLines(localProps.markdown)
-      return h(
-        'div',
-        { class: 'space-y-1.5 text-xs leading-relaxed text-[#334155]' },
-        lines.map((line, idx) => {
-          if (line.kind === 'blank') {
-            return h('div', { key: idx, class: 'h-1' })
-          }
-          const children = line.segments.map((seg, sIdx) => {
-            if (seg.type === 'bold') {
-              return h('strong', { key: sIdx, class: 'font-semibold text-[#0F172A]' }, seg.text)
-            }
-            if (seg.type === 'link') {
-              return h(
-                'a',
-                {
-                  key: sIdx,
-                  href: seg.href,
-                  target: '_blank',
-                  rel: 'noopener noreferrer',
-                  class:
-                    'underline decoration-[#0F766E]/60 underline-offset-2 text-[#0F766E] hover:text-[#115E59]',
-                },
-                seg.text,
-              )
-            }
-            return seg.text
-          })
-
-          if (line.kind === 'h1' || line.kind === 'h2') {
-            return h(
-              'h4',
-              { key: idx, class: 'pt-1 text-xs font-semibold tracking-tight text-[#0F172A]' },
-              children,
-            )
-          }
-          if (line.kind === 'h3') {
-            return h(
-              'h5',
-              { key: idx, class: 'pt-0.5 text-xs font-medium text-[#0F172A]' },
-              children,
-            )
-          }
-          if (line.kind === 'bullet') {
-            return h('div', { key: idx, class: 'flex items-start gap-2 pl-1' }, [
-              h('span', {
-                class: 'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0F766E]',
-                'aria-hidden': 'true',
-              }),
-              h('p', { class: 'min-w-0 flex-1' }, children),
-            ])
-          }
-          if (line.kind === 'ordered') {
-            return h('div', { key: idx, class: 'flex items-start gap-1.5 pl-1' }, [
-              h(
-                'span',
-                { class: 'tabular-nums shrink-0 font-semibold text-[#0F766E]' },
-                line.marker ?? '',
-              ),
-              h('p', { class: 'min-w-0 flex-1' }, children),
-            ])
-          }
-          return h('p', { key: idx, class: 'whitespace-pre-wrap' }, children)
-        }),
-      )
-    }
-  },
-})
 
 const visibleDays = computed<DayPlan[]>(() => {
   if (!props.itinerary) return []
@@ -484,7 +406,7 @@ function getCategoryLabel(category: POICategory): string {
           <Sparkles class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
           <span>行程攻略摘要</span>
         </div>
-        <SafeSummaryMarkdown :markdown="itinerary.summary_markdown" />
+        <SafeMarkdown :content="itinerary.summary_markdown" variant="compact" />
       </section>
 
       <!-- 参考来源（严格校验 http/https 外链） -->

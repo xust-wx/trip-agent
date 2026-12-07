@@ -24,6 +24,7 @@ const preferencesOpen = ref<boolean>(false)
 const tracesOpen = ref<boolean>(false)
 const tracesLoading = ref<boolean>(false)
 const actionError = ref<string | null>(null)
+const preferencesError = ref<string | null>(null)
 
 const DETAIL_TABS: ReadonlyArray<{ key: DetailTabKey; label: string }> = [
   { key: 'timeline', label: '每日时间轴' },
@@ -66,8 +67,14 @@ function handleOpenHistory(): void {
 
 function handleOpenPreferences(): void {
   actionError.value = null
+  preferencesError.value = null
   preferencesOpen.value = true
   void workspace.loadPreferences({ silent: true })
+}
+
+function handleClosePreferences(): void {
+  preferencesError.value = null
+  preferencesOpen.value = false
 }
 
 async function handleRefreshTraces(): Promise<void> {
@@ -128,21 +135,21 @@ async function handleUpdateOrigin(originCity: string, saveToPreferences: boolean
 }
 
 async function handleSavePreferences(payload: UserPreferencesUpdate): Promise<void> {
-  actionError.value = null
+  preferencesError.value = null
   try {
     await workspace.savePreferences(payload)
     preferencesOpen.value = false
   } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '保存偏好设置失败'
+    preferencesError.value = err instanceof Error ? err.message : '保存偏好设置失败'
   }
 }
 
 async function handleResetPreferences(): Promise<void> {
-  actionError.value = null
+  preferencesError.value = null
   try {
     await workspace.resetPreferences()
   } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '恢复默认偏好失败'
+    preferencesError.value = err instanceof Error ? err.message : '恢复默认偏好失败'
   }
 }
 </script>
@@ -293,7 +300,8 @@ async function handleResetPreferences(): Promise<void> {
       :open="preferencesOpen"
       :preferences="workspace.preferences.value"
       :saving="workspace.preferencesSaving.value"
-      @close="preferencesOpen = false"
+      :error="preferencesError"
+      @close="handleClosePreferences"
       @save="handleSavePreferences"
       @reset="handleResetPreferences"
     />

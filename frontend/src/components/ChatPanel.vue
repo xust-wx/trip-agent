@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, nextTick, ref, watch, type VNodeChild } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
   AlertTriangle,
   Compass,
@@ -19,91 +19,10 @@ import type {
   SseNodeUpdateEvent,
   TripMessageDTO,
 } from '../types/api'
-import { parseSafeMarkdownLines, type SafeMdSegment } from '../utils/safeRender'
 import Hitl1Card from './Hitl1Card.vue'
 import Hitl2Card from './Hitl2Card.vue'
+import SafeMarkdown from './SafeMarkdown.vue'
 import WorkerProgressCard from './WorkerProgressCard.vue'
-
-const SafeMarkdownView = defineComponent({
-  name: 'SafeMarkdownView',
-  props: {
-    content: { type: String, required: true },
-    inverse: { type: Boolean, default: false },
-  },
-  setup(localProps) {
-    const renderSegments = (segments: SafeMdSegment[]): VNodeChild[] =>
-      segments.map((seg, idx) => {
-        if (seg.type === 'bold') {
-          return h('strong', { key: idx, class: 'font-semibold' }, seg.text)
-        }
-        if (seg.type === 'link') {
-          return h(
-            'a',
-            {
-              key: idx,
-              href: seg.href,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              class: localProps.inverse
-                ? 'underline decoration-white/70 underline-offset-2 hover:text-[#CCFBF1]'
-                : 'font-medium text-[#0F766E] underline underline-offset-2 hover:text-[#115E59]',
-            },
-            seg.text,
-          )
-        }
-        return seg.text
-      })
-
-    return () => {
-      const lines = parseSafeMarkdownLines(localProps.content)
-      return h(
-        'div',
-        { class: 'space-y-1.5' },
-        lines.map((line, idx) => {
-          const children = renderSegments(line.segments)
-          if (line.kind === 'blank') {
-            return h('div', { key: idx, class: 'h-1.5' })
-          }
-          if (line.kind === 'h1') {
-            return h('h1', { key: idx, class: 'text-sm font-bold' }, children)
-          }
-          if (line.kind === 'h2') {
-            return h('h2', { key: idx, class: 'text-[13px] font-bold' }, children)
-          }
-          if (line.kind === 'h3') {
-            return h('h3', { key: idx, class: 'text-xs font-semibold' }, children)
-          }
-          if (line.kind === 'bullet') {
-            return h('div', { key: idx, class: 'flex items-start gap-2 pl-1' }, [
-              h('span', {
-                class: localProps.inverse
-                  ? 'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-white'
-                  : 'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0F766E]',
-                'aria-hidden': 'true',
-              }),
-              h('p', { class: 'min-w-0 flex-1' }, children),
-            ])
-          }
-          if (line.kind === 'ordered') {
-            return h('div', { key: idx, class: 'flex items-start gap-1.5 pl-1' }, [
-              h(
-                'span',
-                {
-                  class: localProps.inverse
-                    ? 'tabular-nums shrink-0 font-semibold text-white'
-                    : 'tabular-nums shrink-0 font-semibold text-[#0F766E]',
-                },
-                line.marker ?? '',
-              ),
-              h('p', { class: 'min-w-0 flex-1' }, children),
-            ])
-          }
-          return h('p', { key: idx, class: 'whitespace-pre-wrap' }, children)
-        }),
-      )
-    }
-  },
-})
 
 const props = defineProps<{
   messages: TripMessageDTO[]
@@ -268,7 +187,7 @@ watch(
           <div
             class="rounded-2xl rounded-tr-xs bg-[#0F766E] px-3.5 py-2.5 text-xs leading-relaxed text-white shadow-2xs"
           >
-            <SafeMarkdownView :content="msg.content" :inverse="true" />
+            <SafeMarkdown :content="msg.content" :inverse="true" />
           </div>
         </div>
 
@@ -285,7 +204,7 @@ watch(
           <div
             class="rounded-2xl rounded-tl-xs border border-[#E2E8F0] bg-white px-4 py-3 text-xs leading-relaxed text-[#0F172A] shadow-2xs"
           >
-            <SafeMarkdownView :content="msg.content" />
+            <SafeMarkdown :content="msg.content" />
           </div>
         </div>
       </div>
@@ -302,7 +221,7 @@ watch(
         <div
           class="space-y-2 rounded-2xl rounded-tl-xs border border-[#99F6E4] bg-white px-4 py-3 text-xs leading-relaxed text-[#0F172A] shadow-2xs"
         >
-          <SafeMarkdownView :content="streamingText" />
+          <SafeMarkdown :content="streamingText" />
           <span class="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F766E]">
             <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
             <span>正在生成攻略摘要...</span>

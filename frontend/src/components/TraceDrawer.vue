@@ -39,14 +39,26 @@ const emit = defineEmits<{
 const selectedRunId = ref<string | null>(null)
 
 watch(
-  () => [props.latestTrace?.run_id, props.tracesHistory] as const,
-  ([latestId, history]) => {
+  () => [props.latestTrace?.run_id ?? null, props.tracesHistory] as const,
+  ([latestId, history], oldVal) => {
+    const prevLatestId = oldVal?.[0] ?? null
+    const validIds = new Set<string>()
     if (latestId) {
+      validIds.add(latestId)
+    }
+    for (const item of history) {
+      if (item.run_id) {
+        validIds.add(item.run_id)
+      }
+    }
+
+    if (latestId && latestId !== prevLatestId) {
       selectedRunId.value = latestId
       return
     }
-    if (history.length > 0 && !selectedRunId.value) {
-      selectedRunId.value = history[0].run_id
+
+    if (!selectedRunId.value || !validIds.has(selectedRunId.value)) {
+      selectedRunId.value = latestId ?? history[0]?.run_id ?? null
     }
   },
   { immediate: true },

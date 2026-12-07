@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { Loader2, RotateCcw, Save, SlidersHorizontal, X } from 'lucide-vue-next'
+import { AlertCircle, Loader2, RotateCcw, Save, SlidersHorizontal, X } from 'lucide-vue-next'
 import type {
   BudgetScope,
   PaceMode,
@@ -14,9 +14,11 @@ const props = withDefaults(
     open: boolean
     preferences: UserPreferences | null
     saving?: boolean
+    error?: string | null
   }>(),
   {
     saving: false,
+    error: null,
   },
 )
 
@@ -141,6 +143,15 @@ function handleSave(): void {
         @submit.prevent="handleSave"
       >
         <div class="flex-1 space-y-4 p-4">
+          <div
+            v-if="error"
+            role="alert"
+            class="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#B91C1C]"
+          >
+            <AlertCircle class="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" aria-hidden="true" />
+            <span class="min-w-0 flex-1 leading-relaxed">{{ error }}</span>
+          </div>
+
           <p class="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
             保存后的偏好将跨会话记忆，新建行程规划时自动作为默认约束加载。
           </p>

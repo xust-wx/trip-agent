@@ -513,6 +513,106 @@ describe('TabsAndDrawers', () => {
     await wrapper.find('button[data-testid="trace-refresh-btn"]').trigger('click')
     expect(wrapper.emitted('refresh')).toHaveLength(1)
   })
+
+  it('test_preferences_drawer_renders_error_alert_inside_drawer', async () => {
+    const wrapper = mount(PreferencesDrawer, {
+      props: {
+        open: true,
+        preferences: null,
+        saving: false,
+        error: '保存偏好失败：网络超时',
+      },
+    })
+
+    const alertEl = wrapper.find('[role="alert"]')
+    expect(alertEl.exists()).toBe(true)
+    expect(alertEl.text()).toContain('保存偏好失败：网络超时')
+
+    await wrapper.setProps({ error: null })
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('test_trace_drawer_preserves_selected_run_on_refresh_and_resets_on_trip_switch', async () => {
+    const makeRun = (runId: string, elapsedMs: number): RunTraceSummary => ({
+      run_id: runId,
+      thread_id: 'thread-1',
+      total_elapsed_ms: elapsedMs,
+      llm_calls: 2,
+      prompt_tokens: 500,
+      completion_tokens: 300,
+      total_tokens: 800,
+      worker_wall_ms: 400,
+      worker_sum_ms: 700,
+      parallel_speedup: 1.75,
+      cache_hits_delta: 2,
+      cache_misses_delta: 1,
+      cache_hit_rate: 0.667,
+      map_api_calls: 2,
+      repair_rounds: 0,
+      data_sources: {},
+      spans: [],
+    })
+
+    const makeRecord = (summary: RunTraceSummary): RunTraceRecord => ({
+      run_id: summary.run_id,
+      thread_id: summary.thread_id,
+      user_id: 'u-1',
+      status: 'completed',
+      total_elapsed_ms: summary.total_elapsed_ms,
+      total_tokens: summary.total_tokens,
+      trace_payload: { ...summary },
+      created_at: 1765000000,
+    })
+
+    const run1 = makeRun('run-hist-111111', 1111)
+    const run2 = makeRun('run-curr-222222', 2222)
+    const run3 = makeRun('run-next-333333', 3333)
+    const otherTripRun = makeRun('run-other-444444', 4444)
+
+    const wrapper = mount(TraceDrawer, {
+      props: {
+        open: true,
+        latestTrace: run2,
+        tracesHistory: [makeRecord(run2), makeRecord(run1)],
+        baselines: [],
+      },
+    })
+
+    expect(wrapper.text()).toContain('2222 ms')
+
+    // 点击切换到历史 run-1
+    const histButtons = wrapper.findAll('button').filter((b) => b.text().includes('run-hist-111'))
+    expect(histButtons.length).toBeGreaterThan(0)
+    await histButtons[0].trigger('click')
+    expect(wrapper.text()).toContain('1111 ms')
+
+    // 模拟刷新：tracesHistory 重新返回新数组但 latestTrace.run_id 未变 -> 应保持选中 run-1
+    await wrapper.setProps({
+      tracesHistory: [makeRecord(run2), makeRecord(run1)],
+    })
+    expect(wrapper.text()).toContain('1111 ms')
+
+    // 模拟产生新的 latestTrace (run-3) -> 自动切换到 run-3
+    await wrapper.setProps({
+      latestTrace: run3,
+      tracesHistory: [makeRecord(run3), makeRecord(run2), makeRecord(run1)],
+    })
+    expect(wrapper.text()).toContain('3333 ms')
+
+    // 模拟切换到另一条行程（latestTrace 为 null，history 只有 otherTripRun）-> 应立刻切换为 otherTripRun
+    await wrapper.setProps({
+      latestTrace: null,
+      tracesHistory: [makeRecord(otherTripRun)],
+    })
+    expect(wrapper.text()).toContain('4444 ms')
+
+    // 模拟切换到暂无任何 trace 的新行程 -> 回到空态
+    await wrapper.setProps({
+      latestTrace: null,
+      tracesHistory: [],
+    })
+    expect(wrapper.text()).toContain('暂无运行观测记录')
+  })
 })
 
 describe('App workbench integration', () => {
