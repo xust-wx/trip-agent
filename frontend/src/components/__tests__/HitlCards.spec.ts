@@ -1,0 +1,388 @@
+import { describe, it, expect } from 'vitest'
+import { mount } from '@vue/test-utils'
+import Hitl1Card from '../Hitl1Card.vue'
+import Hitl2Card from '../Hitl2Card.vue'
+import TopBar from '../TopBar.vue'
+import TripHistoryDrawer from '../TripHistoryDrawer.vue'
+import WorkerProgressCard from '../WorkerProgressCard.vue'
+import ChatPanel from '../ChatPanel.vue'
+import type {
+  HITL1Payload,
+  HITL2Payload,
+  HealthResponse,
+  SseNodeUpdateEvent,
+  TripSummaryDTO,
+} from '../../types/api'
+
+const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
+
+describe('Hitl1Card', () => {
+  it('test_hitl1_card_renders_confidence_badges_and_emits_confirm_payload', async () => {
+    const payload: HITL1Payload = {
+      prompt_message: '请选择出行日期窗口并确认出发地',
+      suggested_origin_city: '上海',
+      destinations: [
+        {
+          city: '杭州',
+          reason: '气候宜人，适合漫步西湖',
+          best_window: {
+            start_date: '2026-05-01',
+            end_date: '2026-05-03',
+            score: 92,
+            confidence: 'medium',
+            rainy_days: 0,
+            reason: '多云为主，温度舒适',
+            weather_days: [],
+          },
+          estimated_budget_cny: 2400,
+          highlights: ['西湖', '灵隐寺'],
+        },
+        {
+          city: '成都',
+          reason: '美食丰富，熊猫基地适合休闲游',
+          best_window: {
+            start_date: '2026-05-10',
+            end_date: '2026-05-12',
+            score: 85,
+            confidence: 'climate_only',
+            rainy_days: 1,
+            reason: '历史气候温和',
+            weather_days: [],
+          },
+          estimated_budget_cny: 2800,
+          highlights: ['大熊猫基地', '宽窄巷子'],
+        },
+      ],
+      date_windows: [
+        {
+          start_date: '2026-05-01',
+          end_date: '2026-05-03',
+          score: 92,
+          confidence: 'medium',
+          rainy_days: 0,
+          reason: '五一假期天气较稳定',
+          weather_days: [],
+        },
+        {
+          start_date: '2026-05-10',
+          end_date: '2026-05-12',
+          score: 85,
+          confidence: 'climate_only',
+          rainy_days: 1,
+          reason: '气候温和微雨',
+          weather_days: [],
+        },
+      ],
+    }
+
+    const wrapper = mount(Hitl1Card, {
+      props: { payload },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('远期气象参考')
+    expect(text).toContain('气候特征参考')
+    expect(text).toContain('92')
+    expect(text).toContain('85')
+
+    const originInput = wrapper.find<HTMLInputElement>('[data-testid="hitl1-origin-input"]')
+    expect(originInput.element.value).toBe('上海')
+    await originInput.setValue('苏州')
+
+    const destCards = wrapper.findAll('[data-testid="hitl1-dest-option"]')
+    expect(destCards).toHaveLength(2)
+    await destCards[1].trigger('click')
+
+    const windowRadios = wrapper.findAll<HTMLInputElement>('[data-testid="hitl1-window-radio"]')
+    expect(windowRadios).toHaveLength(2)
+    await windowRadios[1].setValue(true)
+
+    await wrapper.find('[data-testid="hitl1-confirm-btn"]').trigger('click')
+
+    const emitted = wrapper.emitted('submit')
+    expect(emitted).toBeTruthy()
+    expect(emitted![0][0]).toEqual({
+      action: 'confirm',
+      destination: '成都',
+      start_date: '2026-05-10',
+      origin_city: '苏州',
+    })
+  })
+})
+
+describe('Hitl2Card', () => {
+  const baseHitl2Payload: HITL2Payload = {
+    pois: [
+      {
+        poi_id: 'poi-1',
+        name: '西湖风景名胜区',
+        city: '杭州',
+        address: '西湖区龙井路1号',
+        location: { lng: 120.14, lat: 30.25 },
+        category: 'scenic',
+        rating: 4.9,
+        open_window: { open_minute: 0, close_minute: 1440 },
+        closed_weekdays: [],
+        suggested_duration_min: 180,
+        estimated_cost_cny: 0,
+        price_source: 'amap_verified',
+        price_confidence: 'high',
+        priority: 5,
+        indoor: false,
+        source: 'amap_mcp',
+        raw_metadata: {},
+      },
+      {
+        poi_id: 'poi-2',
+        name: '浙江省博物馆',
+        city: '杭州',
+        address: '西湖区孤山路25号',
+        location: { lng: 120.145, lat: 30.254 },
+        category: 'museum',
+        rating: 4.8,
+        open_window: { open_minute: 540, close_minute: 1020 },
+        closed_weekdays: [1],
+        suggested_duration_min: 120,
+        estimated_cost_cny: 0,
+        price_source: 'amap_verified',
+        price_confidence: 'high',
+        priority: 3,
+        indoor: true,
+        source: 'amap_mcp',
+        raw_metadata: {},
+      },
+    ],
+    hotels: [
+      {
+        poi_id: 'hotel-1',
+        name: '西湖国宾馆',
+        city: '杭州',
+        address: '杨公堤18号',
+        location: { lng: 120.13, lat: 30.24 },
+        category: 'hotel',
+        rating: 4.9,
+        open_window: { open_minute: 0, close_minute: 1440 },
+        closed_weekdays: [],
+        suggested_duration_min: 30,
+        estimated_cost_cny: 1200,
+        price_source: 'llm_estimated',
+        price_confidence: 'medium',
+        priority: 4,
+        indoor: true,
+        source: 'amap_mcp',
+        raw_metadata: {},
+      },
+    ],
+    default_hotel_id: 'hotel-1',
+    dietary_options: ['不吃辣', '素食'],
+    validation_errors: ['自定义景点「不存在景点」在杭州地图真值库中未找到匹配实体'],
+  }
+
+  it('test_hitl2_card_displays_validation_errors_and_emits_custom_pois', async () => {
+    const wrapper = mount(Hitl2Card, {
+      props: { payload: baseHitl2Payload },
+    })
+
+    const errorBanner = wrapper.find('[data-testid="hitl2-validation-errors"]')
+    expect(errorBanner.exists()).toBe(true)
+    expect(errorBanner.text()).toContain('不存在景点')
+
+    expect(wrapper.text()).toContain('必去')
+    expect(wrapper.text()).toContain('室内')
+    expect(wrapper.text()).toContain('室外')
+
+    const customPoiInput = wrapper.find<HTMLInputElement | HTMLTextAreaElement>(
+      '[data-testid="hitl2-custom-pois-input"]',
+    )
+    await customPoiInput.setValue('灵隐寺, 九溪烟树')
+
+    const customHotelInput = wrapper.find<HTMLInputElement>(
+      '[data-testid="hitl2-custom-hotel-input"]',
+    )
+    await customHotelInput.setValue('湖滨银泰酒店')
+
+    const dietaryButtons = wrapper.findAll('[data-testid="hitl2-dietary-chip"]')
+    await dietaryButtons[0].trigger('click')
+
+    await wrapper.find('[data-testid="hitl2-confirm-btn"]').trigger('click')
+
+    const emitted = wrapper.emitted('submit')
+    expect(emitted).toBeTruthy()
+    expect(emitted![0][0]).toEqual({
+      action: 'confirm',
+      selected_poi_ids: ['poi-1', 'poi-2'],
+      custom_pois: ['灵隐寺', '九溪烟树'],
+      selected_hotel_id: 'hotel-1',
+      custom_hotel: '湖滨银泰酒店',
+      dietary_restrictions: ['不吃辣'],
+    })
+  })
+
+  it('test_hitl2_revise_emits_revise_action_with_message', async () => {
+    const wrapper = mount(Hitl2Card, {
+      props: {
+        payload: {
+          ...baseHitl2Payload,
+          validation_errors: [],
+        },
+      },
+    })
+
+    expect(wrapper.find('[data-testid="hitl2-validation-errors"]').exists()).toBe(false)
+
+    const reviseInput = wrapper.find<HTMLInputElement>('[data-testid="hitl2-revise-input"]')
+    await reviseInput.setValue('把酒店换成西湖湖滨地铁站附近')
+    await wrapper.find('[data-testid="hitl2-revise-btn"]').trigger('click')
+
+    const emitted = wrapper.emitted('submit')
+    expect(emitted).toBeTruthy()
+    expect(emitted![0][0]).toEqual({
+      action: 'revise',
+      message: '把酒店换成西湖湖滨地铁站附近',
+    })
+  })
+})
+
+describe('TopBar', () => {
+  it('test_topbar_renders_degraded_mock_capsules_without_emoji', () => {
+    const health: HealthResponse = {
+      status: 'ok',
+      modes: {
+        llm: 'mock',
+        amap: 'live',
+        weather: 'mock',
+        search: 'live',
+      },
+      cache_stats: {},
+      recovered_stale_runs: 0,
+    }
+
+    const wrapper = mount(TopBar, {
+      props: {
+        tripTitle: '杭州三日人文游',
+        destination: '杭州',
+        health,
+        mobilePane: 'copilot',
+        isStreaming: false,
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('离线 Mock 模式')
+    expect(text).toContain('LLM')
+    expect(text).toContain('高德')
+    expect(text).toContain('天气')
+    expect(text).toContain('搜索')
+    expect(EMOJI_RE.test(wrapper.html())).toBe(false)
+    expect(wrapper.findAll('svg').length).toBeGreaterThan(0)
+  })
+})
+
+describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
+  it('renders parent_thread_id derived badge and emits select/delete in TripHistoryDrawer', async () => {
+    const trips: TripSummaryDTO[] = [
+      {
+        thread_id: 'thread-child-1',
+        parent_thread_id: 'thread-parent-0',
+        title: '改去成都四日游',
+        destination: '成都',
+        status: 'completed',
+        active_run_id: null,
+        has_itinerary: true,
+        created_at: 1700000000,
+        updated_at: 1700003600,
+      },
+    ]
+
+    const wrapper = mount(TripHistoryDrawer, {
+      props: {
+        open: true,
+        trips,
+        activeThreadId: 'thread-child-1',
+        loading: false,
+      },
+    })
+
+    expect(wrapper.text()).toContain('重开派生')
+    expect(wrapper.text()).toContain('改去成都四日游')
+
+    await wrapper.find('[data-testid="history-delete-btn"]').trigger('click')
+    expect(wrapper.emitted('delete-trip')?.[0]).toEqual(['thread-child-1'])
+    expect(wrapper.emitted('select-trip')).toBeUndefined()
+
+    await wrapper.find('[data-testid="history-trip-item"]').trigger('click')
+    expect(wrapper.emitted('select-trip')?.[0]).toEqual(['thread-child-1'])
+  })
+
+  it('renders parallel workers and tabular-nums elapsed time in WorkerProgressCard', () => {
+    const nodes: SseNodeUpdateEvent[] = [
+      {
+        type: 'node_update',
+        seq: 1,
+        run_id: 'run-1',
+        thread_id: 'thread-1',
+        node: 'worker_pois',
+        worker_id: 'worker_pois',
+        status: 'completed',
+        elapsed_ms: 245,
+        summary: '已对齐 12 个景点',
+      },
+      {
+        type: 'node_update',
+        seq: 2,
+        run_id: 'run-1',
+        thread_id: 'thread-1',
+        node: 'worker_hotels',
+        worker_id: 'worker_hotels',
+        status: 'running',
+        summary: '正在检索核心商圈酒店',
+      },
+    ]
+
+    const wrapper = mount(WorkerProgressCard, {
+      props: { nodes, isStreaming: true },
+    })
+
+    expect(wrapper.text()).toContain('景点')
+    expect(wrapper.text()).toContain('245 ms')
+    expect(wrapper.text()).toContain('已对齐 12 个景点')
+    expect(wrapper.find('.tabular-nums').exists()).toBe(true)
+  })
+
+  it('renders safe markdown without v-html, post-itinerary chips, and stop button in ChatPanel', async () => {
+    const wrapper = mount(ChatPanel, {
+      props: {
+        messages: [
+          {
+            role: 'assistant',
+            content: '点击[危险链接](javascript:alert(1))和[安全链接](https://example.com)',
+          },
+        ],
+        nodeUpdates: [],
+        pendingInterrupt: null,
+        streamingText: '',
+        streamError: null,
+        isStreaming: false,
+        isCancelling: false,
+        hasItinerary: true,
+      },
+    })
+
+    const links = wrapper.findAll('a')
+    expect(links).toHaveLength(1)
+    expect(links[0].attributes('href')).toBe('https://example.com')
+    expect(links[0].attributes('rel')).toBe('noopener noreferrer')
+    expect(wrapper.html()).not.toContain('javascript:alert')
+
+    expect(wrapper.text()).toContain('第 2 天改轻松些')
+    expect(wrapper.text()).toContain('晚餐换火锅')
+    expect(wrapper.text()).toContain('帮我换家更近的酒店')
+
+    await wrapper.findAll('[data-testid="chat-tweak-chip"]')[0].trigger('click')
+    expect(wrapper.emitted('send')?.[0]).toEqual(['第 2 天改轻松些'])
+
+    await wrapper.setProps({ isStreaming: true })
+    await wrapper.find('[data-testid="chat-stop-btn"]').trigger('click')
+    expect(wrapper.emitted('stop')).toBeTruthy()
+  })
+})
