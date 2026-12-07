@@ -32,6 +32,15 @@ class ChatStreamRequest(BaseModel):
     message: str = Field(..., min_length=1)
     thread_id: str | None = None
 
+    @field_validator("message")
+    @classmethod
+    def validate_non_blank_message(cls, value: str) -> str:
+        """去除首尾空白并校验对话消息非空。"""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("message must not be blank")
+        return cleaned
+
 
 class ResumeStreamRequest(BaseModel):
     """HITL #1 / #2 恢复请求体，兼容结构化确认与自然语言修订。"""

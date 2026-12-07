@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from trip_agent.agent import AGENT_STATE_MODELS, InvalidResumeStateError, TripSessionRunner
 from trip_agent.api.deps import AppContainer, MissingUserIdError
@@ -87,6 +88,42 @@ def _register_exception_handlers(app: FastAPI) -> None:
         app.add_exception_handler(exc_type, _make_handler())
 
 
+class _DynamicCORSMiddleware:
+    """惰性解析运行时 CORS 配置并在 origins 未变化时复用 CORSMiddleware。"""
+
+    def __init__(self, app: ASGIApp, *, static_origins: tuple[str, ...] | None = None) -> None:
+        self.app = app
+        self._static_origins = static_origins
+        self._cached_origins: tuple[str, ...] | None = None
+        self._cors_middleware: CORSMiddleware | None = None
+
+    def _resolve_origins(self, scope: Scope) -> tuple[str, ...]:
+        if self._static_origins is not None:
+            return self._static_origins
+        fastapi_app = scope.get("app")
+        state = getattr(fastapi_app, "state", None)
+        container = getattr(state, "container", None)
+        if container is not None and getattr(container, "settings", None) is not None:
+            return tuple(container.settings.cors_origins)
+        return _DEFAULT_CORS_ORIGINS
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        origins = self._resolve_origins(scope)
+        if self._cors_middleware is None or self._cached_origins != origins:
+            self._cached_origins = origins
+            self._cors_middleware = CORSMiddleware(
+                app=self.app,
+                allow_origins=list(origins),
+                allow_credentials=True,
+                allow_methods=["*"],
+                allow_headers=["*"],
+            )
+        await self._cors_middleware(scope, receive, send)
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -154,15 +191,10 @@ def create_app(
         lifespan=lifespan,
     )
 
-    cors_origins = (
-        list(settings.cors_origins) if settings is not None else list(_DEFAULT_CORS_ORIGINS)
-    )
+    static_origins = tuple(settings.cors_origins) if settings is not None else None
     fastapi_app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        _DynamicCORSMiddleware,
+        static_origins=static_origins,
     )
 
     _register_exception_handlers(fastapi_app)

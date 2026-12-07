@@ -740,3 +740,130 @@ async def test_cancel_after_terminal_status_finalized_does_not_emit_spurious_run
         assert not any(e.event_type == "run_cancelled" for e in db_events)
 
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_startup_tick_waits_for_lock_release(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _make_settings(tmp_path)
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
+        manager = RunManager(runner=runner, heartbeat_seconds=15.0)
+        start_d = (shanghai_today() + dt.timedelta(days=11)).isoformat()
+
+        orig_run_detached = manager._run_detached
+        startup_tick_reached = asyncio.Event()
+        never_entered = asyncio.Event()
+
+        async def _pre_try_startup_window(**kwargs: Any) -> None:
+            # 模拟 task 已创建并注册到 _active_by_*，但 _run_detached 尚未进入 try: 块的窗口
+            startup_tick_reached.set()
+            await never_entered.wait()
+            await orig_run_detached(**kwargs)
+
+        monkeypatch.setattr(manager, "_run_detached", _pre_try_startup_window)
+
+        # 场景 1：startup-window 内调用 cancel_run，必须等到锁释放且 status == "cancelled" 才返回
+        launch_task_1 = asyncio.create_task(
+            manager.start_chat_stream(
+                user_id="u1",
+                message=f"从上海出发，{start_d}去杭州玩2天",
+            )
+        )
+        await asyncio.wait_for(startup_tick_reached.wait(), timeout=5.0)
+        handles_1 = list(manager._active_by_key.values())
+        assert len(handles_1) == 1
+        handle_1 = handles_1[0]
+
+        cancel_res = await manager.cancel_run(
+            user_id="u1",
+            thread_id=handle_1.primary_thread_id,
+            run_id=handle_1.primary_run_id,
+        )
+        assert handle_1.done.is_set()
+        assert cancel_res["status"] == "cancelled"
+        assert cancel_res["cancelled"] is True
+        trip_1 = await app_db.get_trip_for_user(handle_1.primary_thread_id, user_id="u1")
+        assert trip_1.status == "cancelled"
+        assert trip_1.active_run_id is None
+
+        _, stream_1 = await launch_task_1
+        frames_1 = [_parse_sse_frame(raw) async for raw in stream_1]
+        assert sum(1 for f in frames_1 if f["event"] == "run_cancelled") == 1
+
+        # 场景 2：startup-window 内调用 cancel_active_for_thread，同样必须等到锁释放与 done 置位
+        startup_tick_reached.clear()
+        launch_task_2 = asyncio.create_task(
+            manager.start_chat_stream(
+                user_id="u1",
+                message=f"从北京出发，{start_d}去杭州玩2天",
+            )
+        )
+        await asyncio.wait_for(startup_tick_reached.wait(), timeout=5.0)
+        handles_2 = list(manager._active_by_key.values())
+        assert len(handles_2) == 1
+        handle_2 = handles_2[0]
+
+        await manager.cancel_active_for_thread(
+            user_id="u1",
+            thread_id=handle_2.primary_thread_id,
+        )
+        assert handle_2.done.is_set()
+        trip_2 = await app_db.get_trip_for_user(handle_2.primary_thread_id, user_id="u1")
+        assert trip_2.status == "cancelled"
+        assert trip_2.active_run_id is None
+
+        _, stream_2 = await launch_task_2
+        frames_2 = [_parse_sse_frame(raw) async for raw in stream_2]
+        assert sum(1 for f in frames_2 if f["event"] == "run_cancelled") == 1
+
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_timed_out_memory_tasks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _make_settings(tmp_path)
+    app_db = AppDatabase(tmp_path / "app.db")
+    await app_db.initialize()
+
+    async with open_sqlite_checkpointer(
+        tmp_path / "checkpoints.db", extra_models=AGENT_STATE_MODELS
+    ) as ckpt:
+        runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
+        manager = RunManager(runner=runner, heartbeat_seconds=15.0)
+
+        cancelled_flag = asyncio.Event()
+        started_flag = asyncio.Event()
+
+        async def _lingering_memory() -> None:
+            started_flag.set()
+            try:
+                await asyncio.sleep(60.0)
+            except asyncio.CancelledError:
+                cancelled_flag.set()
+                raise
+
+        task = asyncio.create_task(_lingering_memory())
+        manager._memory_tasks.add(task)
+        task.add_done_callback(manager._memory_tasks.discard)
+        await asyncio.wait_for(started_flag.wait(), timeout=2.0)
+
+        async def _immediate_timeout(timeout: float = 5.0) -> None:
+            return None
+
+        monkeypatch.setattr(manager, "wait_for_background_tasks", _immediate_timeout)
+        await manager.shutdown()
+
+        assert cancelled_flag.is_set()
+        assert task.done()
+        assert len(manager._memory_tasks) == 0

@@ -29,10 +29,12 @@ class _SlowLLMWrapper:
         *,
         gate: asyncio.Event,
         gate_keyword: str,
+        entered: asyncio.Event | None = None,
     ) -> None:
         self._inner = inner
         self._gate = gate
         self._gate_keyword = gate_keyword
+        self._entered = entered
 
     @property
     def is_configured(self) -> bool:
@@ -69,6 +71,8 @@ class _SlowLLMWrapper:
             self._gate_keyword in (system_prompt + user_prompt)
             and "入口意图路由器" not in system_prompt
         ):
+            if self._entered is not None:
+                self._entered.set()
             await self._gate.wait()
         return await self._inner.complete_structured(
             system_prompt,
@@ -426,10 +430,12 @@ async def test_e2e_delete_while_running_cancels_cleanly_without_ghost_records(
 ) -> None:
     settings = _make_settings(tmp_path)
     gate = asyncio.Event()
+    entered = asyncio.Event()
     gated_llm = _SlowLLMWrapper(
         create_llm_client(settings),
         gate=gate,
         gate_keyword="杭州",
+        entered=entered,
     )
     app = create_app(settings=settings, llm_client=gated_llm)
     headers = {"X-User-Id": "e2e-del-running"}
@@ -449,8 +455,9 @@ async def test_e2e_delete_while_running_cancels_cleanly_without_ghost_records(
                 frame_iter = iter_sse_frames(resp)
                 first_frame = await _next_frame(frame_iter)
                 assert first_frame["event"] == "run_started"
+                await asyncio.wait_for(entered.wait(), timeout=5.0)
 
-                # 在后台 run 处于运行中且被 gate 阻塞时立即发起 DELETE
+                # 在后台 run 处于运行中且已进入下游 LLM 节点并被 gate 阻塞时立即发起 DELETE
                 del_resp = await client.delete(f"/api/v1/trips/{thread_id}", headers=headers)
                 assert del_resp.status_code == 200
                 assert del_resp.json() == {"deleted": True, "thread_id": thread_id}

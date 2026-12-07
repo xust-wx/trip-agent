@@ -25,9 +25,11 @@ class _ActiveExecution:
     primary_run_id: str
     current_thread_id: str
     current_run_id: str
+    user_id: str
     subscribers: set[asyncio.Queue[RunEventRecord | None]] = field(default_factory=set)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     started: asyncio.Event = field(default_factory=asyncio.Event)
+    cleanup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     linked_keys: list[tuple[str, str]] = field(default_factory=list)
     linked_threads: set[str] = field(default_factory=set)
     task: asyncio.Task[Any] | None = None
@@ -180,7 +182,7 @@ class RunManager:
         trip = await self.runner.app_db.get_trip_for_user(thread_id, user_id)
         exec_handle = self._active_by_key.get((thread_id, run_id))
 
-        if exec_handle is not None and exec_handle.task is not None and not exec_handle.task.done():
+        if exec_handle is not None and not exec_handle.done.is_set():
             await self._cancel_execution_handle(exec_handle)
         elif trip.active_run_id == run_id:
             await self.runner.cancel_run_state(user_id, thread_id, run_id)
@@ -197,7 +199,7 @@ class RunManager:
         """在删除行程前安全中止并等待该线程关联的活跃后台任务完全退出。"""
         trip = await self.runner.app_db.get_trip_for_user(thread_id, user_id)
         exec_handle = self._active_by_thread.get(thread_id)
-        if exec_handle is not None and exec_handle.task is not None and not exec_handle.task.done():
+        if exec_handle is not None and not exec_handle.done.is_set():
             await self._cancel_execution_handle(exec_handle)
             return
         if trip.active_run_id is not None:
@@ -229,14 +231,52 @@ class RunManager:
                 return_exceptions=True,
             )
         await self.wait_for_background_tasks()
+        remaining = [t for t in self._memory_tasks if not t.done()]
+        if remaining:
+            for task in remaining:
+                task.cancel()
+            await asyncio.gather(*remaining, return_exceptions=True)
+
+    async def _ensure_cancelled_finalized(
+        self,
+        exec_handle: _ActiveExecution,
+        thread_id: str,
+        run_id: str,
+    ) -> None:
+        """幂等地将已取消运行置为终态、释放 DB 锁并唤醒订阅者。"""
+        async with exec_handle.cleanup_lock:
+            if exec_handle.done.is_set():
+                return
+            try:
+                await self._finalize_cancelled_execution(
+                    user_id=exec_handle.user_id,
+                    exec_handle=exec_handle,
+                    thread_id=thread_id,
+                    run_id=run_id,
+                )
+            finally:
+                self._cleanup_execution(exec_handle)
 
     async def _cancel_execution_handle(self, exec_handle: _ActiveExecution) -> None:
         if exec_handle.task is None:
+            if not exec_handle.done.is_set():
+                await self._ensure_cancelled_finalized(
+                    exec_handle,
+                    exec_handle.current_thread_id,
+                    exec_handle.current_run_id,
+                )
             return
         if not exec_handle.cancel_requested and not exec_handle.task.done():
             exec_handle.cancel_requested = True
             exec_handle.task.cancel()
         await asyncio.gather(exec_handle.task, return_exceptions=True)
+        if not exec_handle.done.is_set():
+            await self._ensure_cancelled_finalized(
+                exec_handle,
+                exec_handle.current_thread_id,
+                exec_handle.current_run_id,
+            )
+        await exec_handle.done.wait()
 
     async def _launch_execution(
         self,
@@ -251,6 +291,7 @@ class RunManager:
             primary_run_id=prepared.run_id,
             current_thread_id=prepared.thread_id,
             current_run_id=prepared.run_id,
+            user_id=user_id,
             subscribers={initial_queue},
             linked_keys=[(prepared.thread_id, prepared.run_id)],
             linked_threads={prepared.thread_id},
@@ -274,27 +315,19 @@ class RunManager:
             if not exec_handle.done.is_set():
                 await self._cancel_execution_handle(exec_handle)
                 if not exec_handle.done.is_set():
-                    try:
-                        await self._finalize_cancelled_execution(
-                            user_id=user_id,
-                            exec_handle=exec_handle,
-                            thread_id=prepared.thread_id,
-                            run_id=prepared.run_id,
-                        )
-                    finally:
-                        self._cleanup_execution(exec_handle)
+                    await self._ensure_cancelled_finalized(
+                        exec_handle,
+                        exec_handle.current_thread_id,
+                        exec_handle.current_run_id,
+                    )
             raise
 
         if task.done() and not exec_handle.done.is_set():
-            try:
-                await self._finalize_cancelled_execution(
-                    user_id=user_id,
-                    exec_handle=exec_handle,
-                    thread_id=prepared.thread_id,
-                    run_id=prepared.run_id,
-                )
-            finally:
-                self._cleanup_execution(exec_handle)
+            await self._ensure_cancelled_finalized(
+                exec_handle,
+                exec_handle.current_thread_id,
+                exec_handle.current_run_id,
+            )
 
         stream = self._stream_events(
             exec_handle=exec_handle,
@@ -337,11 +370,10 @@ class RunManager:
             target_thread_id = exec_handle.current_thread_id
             target_run_id = exec_handle.current_run_id
             cleanup_task = asyncio.create_task(
-                self._finalize_cancelled_execution(
-                    user_id=user_id,
-                    exec_handle=exec_handle,
-                    thread_id=target_thread_id,
-                    run_id=target_run_id,
+                self._ensure_cancelled_finalized(
+                    exec_handle,
+                    target_thread_id,
+                    target_run_id,
                 )
             )
             while not cleanup_task.done():
@@ -366,7 +398,8 @@ class RunManager:
                 exc_info=True,
             )
         finally:
-            self._cleanup_execution(exec_handle)
+            if not exec_handle.done.is_set():
+                self._cleanup_execution(exec_handle)
 
         if result is not None and result.status == "completed" and result.itinerary is not None:
             self._schedule_memory_task(user_id=user_id, result=result)

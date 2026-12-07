@@ -12,7 +12,7 @@ from trip_agent.api.app import app as default_app
 from trip_agent.api.app import create_app
 from trip_agent.api.deps import MissingUserIdError, require_user_id
 from trip_agent.api.schemas import ResumeStreamRequest
-from trip_agent.core import Settings
+from trip_agent.core import Settings, get_settings
 from trip_agent.storage import AppDatabase
 from trip_agent.tools import shanghai_today
 
@@ -457,3 +457,80 @@ async def test_preferences_crud_ignores_forged_user_id_and_traces_returns_baseli
             )
             assert resume_req.to_resume_payload()["destination"] == "杭州"
             assert resume_req.to_resume_payload()["selected_poi_ids"] == ["p1"]
+
+
+@pytest.mark.asyncio
+async def test_default_app_respects_runtime_cors_origins_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_mod = sys.modules["trip_agent.api.app"]
+    orig_get_settings = app_mod.get_settings
+
+    def _fail_get_settings():
+        raise AssertionError("create_app() must not call get_settings() eagerly")
+
+    monkeypatch.setattr(app_mod, "get_settings", _fail_get_settings)
+    app = create_app()
+    assert not (tmp_path / "app.db").exists()
+
+    monkeypatch.setattr(app_mod, "get_settings", orig_get_settings)
+    monkeypatch.setenv("CORS_ORIGINS", '["https://trip.example.com"]')
+    monkeypatch.setenv("APP_DB_PATH", str(tmp_path / "app.db"))
+    monkeypatch.setenv("CHECKPOINT_DB_PATH", str(tmp_path / "checkpoints.db"))
+    monkeypatch.setenv("CACHE_DB_PATH", str(tmp_path / "cache.db"))
+    monkeypatch.setenv("LLM_MODE", "mock")
+    monkeypatch.setenv("AMAP_MODE", "mock")
+    monkeypatch.setenv("WEATHER_MODE", "mock")
+    monkeypatch.setenv("SEARCH_MODE", "mock")
+    get_settings.cache_clear()
+
+    try:
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                preflight = await client.options(
+                    "/api/v1/health",
+                    headers={
+                        "Origin": "https://trip.example.com",
+                        "Access-Control-Request-Method": "GET",
+                    },
+                )
+                assert preflight.status_code == 200
+                assert (
+                    preflight.headers.get("access-control-allow-origin")
+                    == "https://trip.example.com"
+                )
+
+                cors_get = await client.get(
+                    "/api/v1/health",
+                    headers={"Origin": "https://trip.example.com"},
+                )
+                assert cors_get.status_code == 200
+                assert (
+                    cors_get.headers.get("access-control-allow-origin")
+                    == "https://trip.example.com"
+                )
+
+                disallowed = await client.get(
+                    "/api/v1/health",
+                    headers={"Origin": "https://evil.example.com"},
+                )
+                assert disallowed.status_code == 200
+                assert "access-control-allow-origin" not in disallowed.headers
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_rejects_blank_message_with_422(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for blank_msg in ("", "   \t\n  "):
+                resp = await client.post(
+                    "/api/v1/trips/chat/stream",
+                    headers={"X-User-Id": "user-blank"},
+                    json={"message": blank_msg},
+                )
+                assert resp.status_code == 422
