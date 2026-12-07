@@ -177,6 +177,7 @@ const hasMockMode = computed<boolean>(() => {
       <div class="flex items-center gap-1.5">
         <button
           type="button"
+          aria-label="历史行程"
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
           @click="emit('open-history')"
         >
@@ -186,6 +187,7 @@ const hasMockMode = computed<boolean>(() => {
 
         <button
           type="button"
+          aria-label="偏好设置"
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
           @click="emit('open-preferences')"
         >
@@ -195,6 +197,7 @@ const hasMockMode = computed<boolean>(() => {
 
         <button
           type="button"
+          aria-label="运行观测"
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
           @click="emit('open-traces')"
         >

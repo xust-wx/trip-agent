@@ -275,6 +275,9 @@ describe('TopBar', () => {
     expect(text).toContain('搜索')
     expect(EMOJI_RE.test(wrapper.html())).toBe(false)
     expect(wrapper.findAll('svg').length).toBeGreaterThan(0)
+    expect(wrapper.find('button[aria-label="历史行程"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="偏好设置"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="运行观测"]').exists()).toBe(true)
   })
 })
 
@@ -305,12 +308,19 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
 
     expect(wrapper.text()).toContain('重开派生')
     expect(wrapper.text()).toContain('改去成都四日游')
+    expect(wrapper.find('[role="button"] button').exists()).toBe(false)
+    expect(wrapper.find('button button').exists()).toBe(false)
 
-    await wrapper.find('[data-testid="history-delete-btn"]').trigger('click')
+    const selectBtn = wrapper.find('[data-testid="history-trip-select-btn"]')
+    const deleteBtn = wrapper.find('[data-testid="history-delete-btn"]')
+    expect(selectBtn.exists()).toBe(true)
+    expect(deleteBtn.exists()).toBe(true)
+
+    await deleteBtn.trigger('click')
     expect(wrapper.emitted('delete-trip')?.[0]).toEqual(['thread-child-1'])
     expect(wrapper.emitted('select-trip')).toBeUndefined()
 
-    await wrapper.find('[data-testid="history-trip-item"]').trigger('click')
+    await selectBtn.trigger('click')
     expect(wrapper.emitted('select-trip')?.[0]).toEqual(['thread-child-1'])
   })
 

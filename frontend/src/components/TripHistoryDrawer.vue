@@ -124,74 +124,72 @@ function formatUpdatedAt(ts: number): string {
           <li v-for="trip in trips" :key="trip.thread_id">
             <div
               data-testid="history-trip-item"
-              role="button"
-              tabindex="0"
-              class="group relative flex cursor-pointer flex-col gap-2 rounded-xl border p-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+              class="group relative flex items-start gap-2 rounded-xl border p-3 transition-colors"
               :class="
                 trip.thread_id === activeThreadId
                   ? 'border-[#0F766E] bg-[#F0FDFA]'
                   : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1] hover:bg-[#F8FAFC]'
               "
-              @click="emit('select-trip', trip.thread_id)"
-              @keydown.enter.prevent="emit('select-trip', trip.thread_id)"
-              @keydown.space.prevent="emit('select-trip', trip.thread_id)"
             >
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm font-semibold text-[#0F172A]">
-                    {{ trip.title || trip.destination || '未命名行程' }}
-                  </p>
+              <button
+                type="button"
+                data-testid="history-trip-select-btn"
+                class="flex min-w-0 flex-1 cursor-pointer flex-col gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                @click="emit('select-trip', trip.thread_id)"
+              >
+                <p class="w-full truncate text-sm font-semibold text-[#0F172A]">
+                  {{ trip.title || trip.destination || '未命名行程' }}
+                </p>
+
+                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span
+                    class="inline-flex items-center rounded-full border px-2 py-0.5 font-medium"
+                    :class="STATUS_META[trip.status]?.badgeClass ?? STATUS_META.cancelled.badgeClass"
+                  >
+                    {{ STATUS_META[trip.status]?.label ?? trip.status }}
+                  </span>
+
+                  <span
+                    v-if="trip.destination"
+                    class="inline-flex items-center gap-1 rounded-full bg-[#F1F5F9] px-2 py-0.5 font-medium text-[#334155]"
+                  >
+                    <MapPin class="h-3 w-3 text-[#0F766E]" aria-hidden="true" />
+                    <span>{{ trip.destination }}</span>
+                  </span>
+
+                  <span
+                    v-if="trip.has_itinerary"
+                    class="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] px-2 py-0.5 font-medium text-[#047857]"
+                  >
+                    <CheckCircle2 class="h-3 w-3" aria-hidden="true" />
+                    <span>已生成攻略</span>
+                  </span>
+
+                  <span
+                    v-if="trip.parent_thread_id"
+                    class="inline-flex items-center gap-1 rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2 py-0.5 font-medium text-[#1D4ED8]"
+                    :title="`派生自会话 ${trip.parent_thread_id}`"
+                  >
+                    <GitBranch class="h-3 w-3" aria-hidden="true" />
+                    <span>重开派生</span>
+                  </span>
                 </div>
 
-                <button
-                  type="button"
-                  data-testid="history-delete-btn"
-                  aria-label="删除行程"
-                  class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#FEF2F2] hover:text-[#DC2626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
-                  @click.stop="emit('delete-trip', trip.thread_id)"
-                >
-                  <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
+                <div class="flex w-full items-center justify-between text-[11px] text-[#64748B]">
+                  <span class="font-mono-id truncate">{{ trip.thread_id.slice(0, 12) }}</span>
+                  <span class="tabular-nums shrink-0">{{ formatUpdatedAt(trip.updated_at) }}</span>
+                </div>
+              </button>
 
-              <div class="flex flex-wrap items-center gap-1.5 text-xs">
-                <span
-                  class="inline-flex items-center rounded-full border px-2 py-0.5 font-medium"
-                  :class="STATUS_META[trip.status]?.badgeClass ?? STATUS_META.cancelled.badgeClass"
-                >
-                  {{ STATUS_META[trip.status]?.label ?? trip.status }}
-                </span>
-
-                <span
-                  v-if="trip.destination"
-                  class="inline-flex items-center gap-1 rounded-full bg-[#F1F5F9] px-2 py-0.5 font-medium text-[#334155]"
-                >
-                  <MapPin class="h-3 w-3 text-[#0F766E]" aria-hidden="true" />
-                  <span>{{ trip.destination }}</span>
-                </span>
-
-                <span
-                  v-if="trip.has_itinerary"
-                  class="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] px-2 py-0.5 font-medium text-[#047857]"
-                >
-                  <CheckCircle2 class="h-3 w-3" aria-hidden="true" />
-                  <span>已生成攻略</span>
-                </span>
-
-                <span
-                  v-if="trip.parent_thread_id"
-                  class="inline-flex items-center gap-1 rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2 py-0.5 font-medium text-[#1D4ED8]"
-                  :title="`派生自会话 ${trip.parent_thread_id}`"
-                >
-                  <GitBranch class="h-3 w-3" aria-hidden="true" />
-                  <span>重开派生</span>
-                </span>
-              </div>
-
-              <div class="flex items-center justify-between text-[11px] text-[#64748B]">
-                <span class="font-mono-id truncate">{{ trip.thread_id.slice(0, 12) }}</span>
-                <span class="tabular-nums shrink-0">{{ formatUpdatedAt(trip.updated_at) }}</span>
-              </div>
+              <button
+                type="button"
+                data-testid="history-delete-btn"
+                aria-label="删除行程"
+                class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#FEF2F2] hover:text-[#DC2626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
+                @click="emit('delete-trip', trip.thread_id)"
+              >
+                <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             </div>
           </li>
         </ul>
