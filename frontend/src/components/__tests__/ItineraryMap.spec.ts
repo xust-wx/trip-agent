@@ -1,0 +1,352 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import ItineraryMap from '../ItineraryMap.vue'
+import { loadAMapSdk, resetAMapLoaderForTest } from '../../utils/amapLoader'
+import type {
+  TripItinerary,
+  GroundedPOI,
+  DayPlan,
+  ScheduledStop,
+} from '../../types/api'
+
+const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
+
+function makePoi(overrides: Partial<GroundedPOI> = {}): GroundedPOI {
+  return {
+    poi_id: 'poi-1',
+    name: '西湖风景名胜区',
+    city: '杭州',
+    address: '浙江省杭州市西湖区龙井路1号',
+    location: { lng: 120.1487, lat: 30.2429 },
+    category: 'scenic',
+    rating: 4.9,
+    open_window: { open_minute: 0, close_minute: 1440 },
+    closed_weekdays: [],
+    suggested_duration_min: 120,
+    estimated_cost_cny: 0,
+    price_source: 'amap_verified',
+    price_confidence: 'high',
+    priority: 1,
+    indoor: false,
+    source: 'amap_mcp',
+    raw_metadata: {},
+    ...overrides,
+  }
+}
+
+function makeStop(
+  poi: GroundedPOI,
+  overrides: Partial<ScheduledStop> = {},
+): ScheduledStop {
+  return {
+    poi,
+    arrival_minute: 540,
+    departure_minute: 660,
+    wait_minute: 0,
+    transit_from_prev: null,
+    meal_slot: null,
+    notes: '',
+    ...overrides,
+  }
+}
+
+function makeSampleItinerary(): TripItinerary {
+  const hotel = makePoi({
+    poi_id: 'hotel-1',
+    name: '西湖国宾馆',
+    category: 'hotel',
+    location: { lng: 120.1325, lat: 30.2368 },
+    estimated_cost_cny: 880,
+  })
+
+  const stop1 = makeStop(
+    makePoi({
+      poi_id: 'poi-d1-1',
+      name: '断桥残雪',
+      category: 'scenic',
+      location: { lng: 120.1514, lat: 30.2584 },
+    }),
+  )
+
+  const stop2 = makeStop(
+    makePoi({
+      poi_id: 'poi-d1-2',
+      name: '楼外楼',
+      category: 'food',
+      location: { lng: 120.1422, lat: 30.2535 },
+    }),
+    {
+      arrival_minute: 720,
+      departure_minute: 800,
+      meal_slot: 'lunch',
+      transit_from_prev: {
+        from_poi_id: 'poi-d1-1',
+        to_poi_id: 'poi-d1-2',
+        mode: 'walking',
+        distance_m: 1200,
+        duration_min: 16,
+        polyline: [
+          { lng: 120.1514, lat: 30.2584 },
+          { lng: 120.1465, lat: 30.2562 },
+          { lng: 120.1422, lat: 30.2535 },
+        ],
+        source: 'amap_mcp',
+      },
+    },
+  )
+
+  const stop3 = makeStop(
+    makePoi({
+      poi_id: 'poi-d2-1',
+      name: '灵隐寺',
+      category: 'scenic',
+      location: { lng: 120.1014, lat: 30.2408 },
+    }),
+  )
+
+  const day1: DayPlan = {
+    day_index: 1,
+    date: '2026-05-01',
+    weekday: 5,
+    theme: '西湖湖滨与经典美食',
+    stops: [stop1, stop2],
+    total_transit_min: 16,
+    total_distance_m: 1200,
+    estimated_cost_cny: 320,
+  }
+
+  const day2: DayPlan = {
+    day_index: 2,
+    date: '2026-05-02',
+    weekday: 6,
+    theme: '灵隐禅意山水',
+    stops: [stop3],
+    total_transit_min: 25,
+    total_distance_m: 5400,
+    estimated_cost_cny: 180,
+  }
+
+  return {
+    request: {
+      destination: '杭州',
+      days: 2,
+      start_date: '2026-05-01',
+      origin_city: '上海',
+      budget_cny: 3000,
+      budget_scope: 'total',
+      traveler_count: 2,
+      travelers: '情侣',
+      pace: 'balanced',
+      transport_mode: 'transit',
+      day_start_minute: 540,
+      day_end_minute: 1260,
+      must_visit: [],
+      avoid: [],
+      preferences: [],
+      dietary_restrictions: [],
+      hotel_name: '西湖国宾馆',
+      return_departure_minute: null,
+      return_hub: null,
+    },
+    hotel_anchor: hotel,
+    logistics: null,
+    days: [day1, day2],
+    weather: [],
+    violations: [],
+    metrics: {
+      total_candidates: 10,
+      grounded_count: 10,
+      poi_grounded_rate: 1,
+      itinerary_grounded_rate: 1,
+      total_transit_min: 41,
+      avg_transit_per_stop_min: 13.7,
+      total_distance_km: 6.6,
+      violation_count: 0,
+      baseline_transit_min: 60,
+      transit_saved_percent: 31.7,
+      baselines: [],
+    },
+    sources: [],
+    summary_markdown: '',
+  }
+}
+
+describe('amapLoader & ItineraryMap', () => {
+  beforeEach(() => {
+    resetAMapLoaderForTest()
+    document.head.querySelectorAll('script[src*="webapi.amap.com"]').forEach((el) => {
+      el.remove()
+    })
+    delete (window as unknown as Record<string, unknown>)._AMapSecurityConfig
+    delete (window as unknown as Record<string, unknown>).AMap
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    resetAMapLoaderForTest()
+  })
+
+  it('test_amap_loader_injects_security_config_before_script_and_falls_back_when_no_key', async () => {
+    const emptyResult = await loadAMapSdk('', 'sec-code-unused')
+    expect(emptyResult).toBeNull()
+    expect(document.head.querySelectorAll('script[src*="webapi.amap.com"]')).toHaveLength(0)
+
+    const blankResult = await loadAMapSdk('   ', 'sec-code-unused')
+    expect(blankResult).toBeNull()
+
+    let securityConfigAtAppend: unknown = undefined
+    const origAppend = document.head.appendChild.bind(document.head)
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+      securityConfigAtAppend = (window as unknown as Record<string, unknown>)._AMapSecurityConfig
+      const ret = origAppend(node)
+      if (node instanceof HTMLScriptElement) {
+        ;(window as unknown as Record<string, unknown>).AMap = { Map: vi.fn() }
+        node.onload?.(new Event('load'))
+      }
+      return ret
+    })
+
+    const promise1 = loadAMapSdk('test-js-key-123', 'test-security-456')
+    const promise2 = loadAMapSdk('test-js-key-123', 'test-security-456')
+
+    const [sdk1, sdk2] = await Promise.all([promise1, promise2])
+
+    expect(securityConfigAtAppend).toEqual({ securityJsCode: 'test-security-456' })
+    expect(sdk1).toBeTruthy()
+    expect(sdk2).toBe(sdk1)
+    const injectedScripts = document.head.querySelectorAll('script[src*="webapi.amap.com"]')
+    expect(injectedScripts).toHaveLength(1)
+    expect((injectedScripts[0] as HTMLScriptElement).src).toContain(
+      'https://webapi.amap.com/maps?v=2.0&key=test-js-key-123',
+    )
+  })
+
+  it('test_amap_loader_returns_null_when_script_fails_to_load', async () => {
+    const origAppend = document.head.appendChild.bind(document.head)
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+      const ret = origAppend(node)
+      if (node instanceof HTMLScriptElement) {
+        node.onerror?.(new Event('error'))
+      }
+      return ret
+    })
+
+    const result = await loadAMapSdk('bad-key', 'bad-sec')
+    expect(result).toBeNull()
+  })
+
+  it('test_itinerary_map_renders_svg_fallback_with_all_day_stops_when_no_key', async () => {
+    const itinerary = makeSampleItinerary()
+    const wrapper = mount(ItineraryMap, {
+      props: {
+        itinerary,
+        selectedDayIndex: 0,
+        selectedPoiId: null,
+        amapJsKey: '',
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('未配置高德 JS Key')
+    expect(wrapper.text()).not.toMatch(EMOJI_RE)
+
+    const svg = wrapper.find('[data-testid="itinerary-svg-map"]')
+    expect(svg.exists()).toBe(true)
+
+    const polylines = svg.findAll('polyline[data-testid="map-day-polyline"]')
+    expect(polylines).toHaveLength(2)
+
+    const markers = svg.findAll('[data-testid="map-poi-marker"]')
+    expect(markers).toHaveLength(3)
+
+    const hotelMarker = svg.find('[data-testid="map-hotel-marker"]')
+    expect(hotelMarker.exists()).toBe(true)
+    expect(hotelMarker.attributes('aria-label')).toContain('西湖国宾馆')
+
+    const mealMarkers = svg.findAll('[data-testid="map-poi-marker"][data-is-meal="true"]')
+    expect(mealMarkers).toHaveLength(1)
+    expect(mealMarkers[0].attributes('aria-label')).toContain('楼外楼')
+  })
+
+  it('test_map_day_filter_and_poi_click_emit_selection', async () => {
+    const itinerary = makeSampleItinerary()
+    const wrapper = mount(ItineraryMap, {
+      props: {
+        itinerary,
+        selectedDayIndex: 0,
+        selectedPoiId: 'poi-d1-2',
+        amapJsKey: '',
+      },
+    })
+
+    await flushPromises()
+
+    const dayPills = wrapper.findAll('[data-testid="map-day-pill"]')
+    expect(dayPills).toHaveLength(3)
+    expect(dayPills[0].text()).toContain('全部')
+    expect(dayPills[1].text()).toContain('第 1 天')
+    expect(dayPills[2].text()).toContain('第 2 天')
+
+    await dayPills[2].trigger('click')
+    expect(wrapper.emitted('select-day')).toEqual([[2]])
+
+    await wrapper.setProps({ selectedDayIndex: 2 })
+    const filteredMarkers = wrapper.findAll('[data-testid="map-poi-marker"]')
+    expect(filteredMarkers).toHaveLength(1)
+    expect(filteredMarkers[0].attributes('data-poi-id')).toBe('poi-d2-1')
+
+    await filteredMarkers[0].trigger('click')
+    expect(wrapper.emitted('select-poi')).toEqual([['poi-d2-1', 2]])
+
+    await filteredMarkers[0].trigger('keydown.enter')
+    expect(wrapper.emitted('select-poi')).toEqual([
+      ['poi-d2-1', 2],
+      ['poi-d2-1', 2],
+    ])
+  })
+
+  it('test_itinerary_map_empty_state_renders_helpful_prompt', async () => {
+    const wrapper = mount(ItineraryMap, {
+      props: {
+        itinerary: null,
+        selectedDayIndex: 0,
+        selectedPoiId: null,
+        amapJsKey: '',
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="itinerary-map-empty"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('暂无行程坐标')
+    expect(wrapper.text()).not.toMatch(EMOJI_RE)
+  })
+
+  it('test_itinerary_map_falls_back_to_svg_with_failure_badge_when_amap_script_errors', async () => {
+    const origAppend = document.head.appendChild.bind(document.head)
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+      const ret = origAppend(node)
+      if (node instanceof HTMLScriptElement) {
+        node.onerror?.(new Event('error'))
+      }
+      return ret
+    })
+
+    const itinerary = makeSampleItinerary()
+    const wrapper = mount(ItineraryMap, {
+      props: {
+        itinerary,
+        selectedDayIndex: 0,
+        selectedPoiId: null,
+        amapJsKey: 'invalid-test-key',
+        amapSecurityJsCode: 'sec-code',
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('高德地图加载失败')
+    expect(wrapper.find('[data-testid="itinerary-svg-map"]').exists()).toBe(true)
+  })
+})
