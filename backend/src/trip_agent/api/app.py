@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from trip_agent.agent import AGENT_STATE_MODELS, InvalidResumeStateError, TripSessionRunner
 from trip_agent.api.deps import AppContainer, MissingUserIdError
 from trip_agent.api.routes_meta import router as meta_router
+from trip_agent.api.routes_stream import router as stream_router
 from trip_agent.api.routes_trips import router as trips_router
 from trip_agent.api.run_manager import RunManager, RunNotFoundError
 from trip_agent.api.schemas import ErrorResponse
@@ -167,6 +168,7 @@ def create_app(
     _register_exception_handlers(fastapi_app)
     fastapi_app.include_router(meta_router)
     fastapi_app.include_router(trips_router)
+    fastapi_app.include_router(stream_router)
     return fastapi_app
 
 
