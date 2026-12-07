@@ -677,4 +677,558 @@ describe('useTripWorkspace composable', () => {
     expect(ws.messages.value).toEqual([])
     expect(ws.pendingInterrupt.value).toBeNull()
   })
+
+  it('test_stop_current_run_concurrency_and_failed_cancel_does_not_clobber_newer_session', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+
+    let resolveFirstStream!: () => void
+    let releaseFirstStream!: () => void
+    const firstStarted = new Promise<void>((r) => {
+      resolveFirstStream = r
+    })
+    const firstStreamHold = new Promise<void>((r) => {
+      releaseFirstStream = r
+    })
+
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onHeaders?.({ threadId: 'T-old', runId: 'R-old' })
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'R-old',
+        thread_id: 'T-old',
+        parent_thread_id: null,
+      })
+      resolveFirstStream()
+      await firstStreamHold
+    })
+
+    let resolveCancel!: (val: CancelRunResponse) => void
+    let rejectCancel!: (err: unknown) => void
+    vi.mocked(apiClient.cancelRun).mockImplementationOnce(
+      () =>
+        new Promise<CancelRunResponse>((resolve, reject) => {
+          resolveCancel = resolve
+          rejectCancel = reject
+        }),
+    )
+
+    const p1 = ws.sendMessage('第一次请求')
+    await firstStarted
+
+    // 并发重入：第二次 stopCurrentRun 不应重复触发 cancelRun
+    const stop1 = ws.stopCurrentRun()
+    const stop2 = ws.stopCurrentRun()
+    expect(apiClient.cancelRun).toHaveBeenCalledTimes(1)
+
+    // 先验证 cancelRun 失败回滚：500 错误应恢复 stopRequested 并允许后续正常推进，且不撕裂状态
+    rejectCancel(new ApiError(500, 'INTERNAL_ERROR', 'cancel failed'))
+    await Promise.all([stop1, stop2])
+    expect(ws.isCancelling.value).toBe(false)
+    expect(ws.streamError.value).toContain('500')
+
+    // 再次发起取消，但在 cancelRun 返回前切换到全新会话并启动新流
+    let resolveNewStream!: () => void
+    const newStreamHold = new Promise<void>((r) => {
+      resolveNewStream = r
+    })
+    vi.mocked(apiClient.cancelRun).mockImplementationOnce(
+      () =>
+        new Promise<CancelRunResponse>((resolve) => {
+          resolveCancel = resolve
+        }),
+    )
+
+    const stop3 = ws.stopCurrentRun()
+    // 结束旧流并立即切换为新会话，模拟旧 cancelRun 慢返回
+    releaseFirstStream()
+    await p1
+
+    await ws.startNewTripSession()
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onHeaders?.({ threadId: 'T-new', runId: 'R-new' })
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'R-new',
+        thread_id: 'T-new',
+        parent_thread_id: null,
+      })
+      await newStreamHold
+    })
+    const p2 = ws.sendMessage('全新规划')
+
+    // 旧 cancelRun 此时返回，绝不能覆盖 T-new / R-new 的状态
+    resolveCancel({
+      thread_id: 'T-old',
+      run_id: 'R-old',
+      status: 'cancelled',
+      cancelled: true,
+    })
+    await stop3
+
+    expect(ws.activeThreadId.value).toBe('T-new')
+    expect(ws.activeRunId.value).toBe('R-new')
+    expect(ws.isStreaming.value).toBe(true)
+
+    resolveNewStream()
+    await p2
+  })
+
+  it('test_select_trip_race_and_bootstrap_does_not_hijack_active_send_message', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+
+    // 1. rapid selectTrip('A') -> selectTrip('B'): 慢响应 A 绝不能覆盖 B
+    let resolveDetailA!: (val: TripDetailResponse) => void
+    vi.mocked(apiClient.getTripDetail).mockImplementationOnce(
+      () =>
+        new Promise<TripDetailResponse>((resolve) => {
+          resolveDetailA = resolve
+        }),
+    )
+    vi.mocked(apiClient.getTripDetail).mockResolvedValueOnce({
+      thread_id: 'trip-B',
+      parent_thread_id: null,
+      title: '成都B',
+      destination: '成都',
+      status: 'completed',
+      active_run_id: null,
+      latest_run_id: 'run-B',
+      pending_interrupt: null,
+      messages: [{ role: 'user', content: '去成都' }],
+      itinerary: makeItinerary('成都', '北京'),
+      created_at: 1700000000,
+      updated_at: 1700000100,
+    })
+
+    const selectA = ws.selectTrip('trip-A')
+    const selectB = ws.selectTrip('trip-B')
+    await selectB
+
+    expect(ws.activeThreadId.value).toBe('trip-B')
+    expect(ws.itinerary.value?.request.destination).toBe('成都')
+
+    resolveDetailA({
+      thread_id: 'trip-A',
+      parent_thread_id: null,
+      title: '西安A',
+      destination: '西安',
+      status: 'completed',
+      active_run_id: null,
+      latest_run_id: 'run-A',
+      pending_interrupt: null,
+      messages: [{ role: 'user', content: '去西安' }],
+      itinerary: makeItinerary('西安', '北京'),
+      created_at: 1700000000,
+      updated_at: 1700000100,
+    })
+    await selectA
+
+    expect(ws.activeThreadId.value).toBe('trip-B')
+    expect(ws.itinerary.value?.request.destination).toBe('成都')
+
+    // 2. bootstrap 不得劫持正在进行的 sendMessage
+    const ws2 = useTripWorkspace({ retryBaseDelayMs: 0 })
+    let resolveTrips!: (val: TripListResponse) => void
+    vi.mocked(apiClient.listTrips).mockImplementationOnce(
+      () =>
+        new Promise<TripListResponse>((resolve) => {
+          resolveTrips = resolve
+        }),
+    )
+    let resolveSend!: () => void
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve
+        }),
+    )
+
+    const bootPromise = ws2.bootstrap()
+    const sendPromise = ws2.sendMessage('新发起的提问')
+
+    resolveTrips({
+      items: [makeSummary({ thread_id: 'old-trip', title: '旧行程' })],
+      total: 1,
+    })
+    await bootPromise
+
+    expect(ws2.messages.value).toEqual([{ role: 'user', content: '新发起的提问' }])
+    expect(ws2.activeThreadId.value).toBeNull()
+    expect(ws2.isStreaming.value).toBe(true)
+
+    resolveSend()
+    await sendPromise
+  })
+
+  it('test_clean_eof_without_terminal_event_triggers_replay_and_reconciles', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0, maxReconnectAttempts: 2 })
+
+    // streamChat 收到 run_started 后正常 resolve（无抛错），但未收到终结事件
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onHeaders?.({ threadId: 'thr-eof', runId: 'run-eof' })
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'run-eof',
+        thread_id: 'thr-eof',
+        parent_thread_id: null,
+      })
+      handlers.onEvent({
+        type: 'token_delta',
+        seq: 2,
+        run_id: 'run-eof',
+        thread_id: 'thr-eof',
+        delta: '第一段',
+      })
+    })
+
+    // 第一次 replay 也正常 resolve 但仍无终结事件；第二次 replay 返回 trace_completed
+    vi.mocked(sseClient.streamReplayEvents)
+      .mockImplementationOnce(async (_tid, _rid, _after, handlers) => {
+        handlers.onEvent({
+          type: 'token_delta',
+          seq: 3,
+          run_id: 'run-eof',
+          thread_id: 'thr-eof',
+          delta: '第二段',
+        })
+      })
+      .mockImplementationOnce(async (_tid, _rid, _after, handlers) => {
+        handlers.onEvent({
+          type: 'trace_completed',
+          seq: 4,
+          run_id: 'run-eof',
+          thread_id: 'thr-eof',
+          status: 'completed',
+          trace: {
+            run_id: 'run-eof',
+            thread_id: 'thr-eof',
+            total_elapsed_ms: 500,
+            llm_calls: 1,
+            prompt_tokens: 10,
+            completion_tokens: 10,
+            total_tokens: 20,
+            worker_wall_ms: 100,
+            worker_sum_ms: 100,
+            parallel_speedup: 1,
+            cache_hits_delta: 0,
+            cache_misses_delta: 0,
+            cache_hit_rate: 0,
+            map_api_calls: 0,
+            repair_rounds: 0,
+            data_sources: {},
+            spans: [],
+          },
+        })
+      })
+
+    await ws.sendMessage('测试无异常 EOF 自动续传')
+
+    expect(sseClient.streamReplayEvents).toHaveBeenCalledTimes(2)
+    expect(ws.lastSeq.value).toBe(4)
+    expect(ws.messages.value.find((m) => m.role === 'assistant')?.content).toBe('第一段第二段')
+    expect(ws.isStreaming.value).toBe(false)
+    expect(ws.activeRunId.value).toBeNull()
+  })
+
+  it('test_restart_trip_clears_previous_thread_itinerary_and_traces', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+
+    vi.mocked(apiClient.getTripDetail).mockResolvedValueOnce({
+      thread_id: 'T1',
+      parent_thread_id: null,
+      title: '杭州旧行程',
+      destination: '杭州',
+      status: 'completed',
+      active_run_id: null,
+      latest_run_id: 'R1',
+      pending_interrupt: null,
+      messages: [{ role: 'user', content: '杭州三日游' }],
+      itinerary: makeItinerary('杭州', '北京'),
+      created_at: 1700000000,
+      updated_at: 1700000100,
+    })
+    vi.mocked(apiClient.getTripTraces).mockResolvedValueOnce({
+      thread_id: 'T1',
+      traces: [
+        {
+          run_id: 'R1',
+          thread_id: 'T1',
+          user_id: 'u1',
+          status: 'completed',
+          total_elapsed_ms: 1000,
+          total_tokens: 100,
+          trace_payload: {},
+          created_at: 1700000100,
+        },
+      ],
+      baseline_comparison: [
+        {
+          baseline_name: 'greedy',
+          total_transit_min: 100,
+          avg_transit_per_stop_min: 20,
+          violation_count: 1,
+          grounded_rate: 0.9,
+        },
+      ],
+      itinerary_metrics: null,
+    })
+
+    await ws.selectTrip('T1')
+    ws.selectDay(2)
+    ws.focusPoi('poi-1', 2)
+    expect(ws.itinerary.value?.request.destination).toBe('杭州')
+    expect(ws.tracesHistory.value).toHaveLength(1)
+    expect(ws.baselineComparison.value).toHaveLength(1)
+
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onHeaders?.({ threadId: 'T1', runId: 'R-restart' })
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'R-restart',
+        thread_id: 'T1',
+        parent_thread_id: null,
+      })
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'R2',
+        thread_id: 'T2',
+        parent_thread_id: 'T1',
+      })
+      handlers.onEvent({
+        type: 'hitl_interrupt',
+        seq: 2,
+        run_id: 'R2',
+        thread_id: 'T2',
+        interrupt_type: 'hitl1',
+        payload: {
+          destinations: [],
+          date_windows: [],
+          suggested_origin_city: null,
+          prompt_message: '确认重启后目的地',
+        },
+        validation_errors: [],
+      })
+    })
+
+    await ws.sendMessage('换成去云南七日游')
+
+    expect(ws.activeThreadId.value).toBe('T2')
+    expect(ws.itinerary.value).toBeNull()
+    expect(ws.tracesHistory.value).toEqual([])
+    expect(ws.baselineComparison.value).toEqual([])
+    expect(ws.selectedDayIndex.value).toBe(1)
+    expect(ws.selectedPoiId.value).toBeNull()
+  })
+
+  it('test_422_and_409_preserve_pending_interrupt_and_active_run_id', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+
+    vi.mocked(apiClient.getTripDetail).mockResolvedValueOnce({
+      thread_id: 'thr-hitl',
+      parent_thread_id: null,
+      title: '等待确认',
+      destination: '杭州',
+      status: 'waiting_hitl',
+      active_run_id: null,
+      latest_run_id: 'run-prev',
+      pending_interrupt: {
+        interrupt_type: 'hitl1',
+        payload: {
+          destinations: [],
+          date_windows: [],
+          suggested_origin_city: '北京',
+          prompt_message: '请确认出行日期',
+        },
+        validation_errors: [],
+      },
+      messages: [{ role: 'user', content: '杭州旅游' }],
+      itinerary: null,
+      created_at: 1700000000,
+      updated_at: 1700000100,
+    })
+
+    await ws.selectTrip('thr-hitl')
+    expect(ws.pendingInterrupt.value?.interrupt_type).toBe('hitl1')
+
+    // 422 校验失败时必须保留 pendingInterrupt 供用户修改重试
+    vi.mocked(sseClient.streamResume).mockRejectedValueOnce(
+      new ApiError(422, 'VALIDATION_ERROR', 'days must be >= 1', 'body.days: must be >= 1'),
+    )
+    await ws.submitHitlResume({ action: 'confirm', days: 0 })
+
+    expect(ws.pendingInterrupt.value?.interrupt_type).toBe('hitl1')
+    expect(ws.streamError.value).toContain('参数有误')
+    expect(ws.isStreaming.value).toBe(false)
+
+    // 409 RUN_IN_PROGRESS 发生时，若当前已有 activeRunId，不得将其误清为 null
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onHeaders?.({ threadId: 'thr-live', runId: 'run-live' })
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'run-live',
+        thread_id: 'thr-live',
+        parent_thread_id: null,
+      })
+      // 模拟无终结事件流中断前先切回可发送或直接在已有 activeRunId 时报 409
+      throw new ApiError(409, 'RUN_IN_PROGRESS', 'Run already active')
+    })
+
+    await ws.startNewTripSession()
+    await ws.sendMessage('并发冲突测试')
+
+    expect(ws.activeRunId.value).toBe('run-live')
+    expect(ws.isStreaming.value).toBe(false)
+    expect(ws.streamError.value).toMatch(/正在执行|进行中|冲突/)
+  })
+
+  it('test_duplicate_seq_ignored_within_same_run_and_patch_origin_ignores_stale_trip', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onHeaders?.({ threadId: 'thr-dedup', runId: 'run-dedup' })
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'run-dedup',
+        thread_id: 'thr-dedup',
+        parent_thread_id: null,
+      })
+      handlers.onEvent({
+        type: 'token_delta',
+        seq: 2,
+        run_id: 'run-dedup',
+        thread_id: 'thr-dedup',
+        delta: '你好',
+      })
+      throw new TypeError('socket closed')
+    })
+
+    // 回放时故意重复推送 seq=1(run_started) 和 seq=2(token_delta)，随后才是 seq=3
+    vi.mocked(sseClient.streamReplayEvents).mockImplementationOnce(
+      async (_tid, _rid, _after, handlers) => {
+        handlers.onEvent({
+          type: 'run_started',
+          seq: 1,
+          run_id: 'run-dedup',
+          thread_id: 'thr-dedup',
+          parent_thread_id: null,
+        })
+        handlers.onEvent({
+          type: 'token_delta',
+          seq: 2,
+          run_id: 'run-dedup',
+          thread_id: 'thr-dedup',
+          delta: '你好',
+        })
+        handlers.onEvent({
+          type: 'heartbeat',
+          seq: null,
+          run_id: 'run-dedup',
+          thread_id: 'thr-dedup',
+          ts: 1700009999,
+        })
+        handlers.onEvent({
+          type: 'token_delta',
+          seq: 3,
+          run_id: 'run-dedup',
+          thread_id: 'thr-dedup',
+          delta: '世界',
+        })
+        handlers.onEvent({
+          type: 'trace_completed',
+          seq: 4,
+          run_id: 'run-dedup',
+          thread_id: 'thr-dedup',
+          status: 'completed',
+          trace: {
+            run_id: 'run-dedup',
+            thread_id: 'thr-dedup',
+            total_elapsed_ms: 200,
+            llm_calls: 1,
+            prompt_tokens: 10,
+            completion_tokens: 10,
+            total_tokens: 20,
+            worker_wall_ms: 50,
+            worker_sum_ms: 50,
+            parallel_speedup: 1,
+            cache_hits_delta: 0,
+            cache_misses_delta: 0,
+            cache_hit_rate: 0,
+            map_api_calls: 0,
+            repair_rounds: 0,
+            data_sources: {},
+            spans: [],
+          },
+        })
+      },
+    )
+
+    await ws.sendMessage('去重测试')
+
+    expect(ws.lastSeq.value).toBe(4)
+    expect(ws.lastHeartbeatAt.value).toBe(1700009999)
+    expect(ws.messages.value.find((m) => m.role === 'assistant')?.content).toBe('你好世界')
+
+    // patchOriginCity 竞态守卫：修改 A 的出发地期间切到 B，A 的迟到响应不能污染 B 的行程
+    vi.mocked(apiClient.getTripDetail)
+      .mockResolvedValueOnce({
+        thread_id: 'trip-1',
+        parent_thread_id: null,
+        title: 'Trip 1',
+        destination: '杭州',
+        status: 'completed',
+        active_run_id: null,
+        latest_run_id: null,
+        pending_interrupt: null,
+        messages: [],
+        itinerary: makeItinerary('杭州', '北京'),
+        created_at: 1700000000,
+        updated_at: 1700000100,
+      })
+      .mockResolvedValueOnce({
+        thread_id: 'trip-2',
+        parent_thread_id: null,
+        title: 'Trip 2',
+        destination: '成都',
+        status: 'completed',
+        active_run_id: null,
+        latest_run_id: null,
+        pending_interrupt: null,
+        messages: [],
+        itinerary: makeItinerary('成都', '深圳'),
+        created_at: 1700000000,
+        updated_at: 1700000100,
+      })
+
+    await ws.selectTrip('trip-1')
+
+    let resolveOriginPatch!: (val: UpdateOriginResponse) => void
+    vi.mocked(apiClient.updateTripOrigin).mockImplementationOnce(
+      () =>
+        new Promise<UpdateOriginResponse>((resolve) => {
+          resolveOriginPatch = resolve
+        }),
+    )
+
+    const patchPromise = ws.patchOriginCity('广州', false)
+    await ws.selectTrip('trip-2')
+
+    const staleTrip1Itinerary = makeItinerary('杭州', '广州')
+    resolveOriginPatch({
+      thread_id: 'trip-1',
+      origin_city: '广州',
+      logistics: staleTrip1Itinerary.logistics!,
+      itinerary: staleTrip1Itinerary,
+    })
+    await patchPromise
+
+    expect(ws.activeThreadId.value).toBe('trip-2')
+    expect(ws.itinerary.value?.request.destination).toBe('成都')
+    expect(ws.itinerary.value?.request.origin_city).toBe('深圳')
+  })
 })

@@ -43,8 +43,10 @@ export interface UseTripWorkspaceOptions {
 
 interface StreamSessionControl {
   token: number
+  epoch: number
   abortController: AbortController
-  stopRequested: boolean
+  invalidated: boolean
+  stopRequestedRunId: string | null
   terminalReceived: boolean
 }
 
@@ -118,16 +120,32 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       : (itinerary.value?.metrics?.baselines ?? []),
   )
 
+  let workspaceEpoch = 0
   let sessionCounter = 0
   let activeSession: StreamSessionControl | null = null
+  let lastSeqRunId: string | null = null
 
   function isSessionCurrent(session: StreamSessionControl): boolean {
-    return activeSession?.token === session.token
+    return (
+      activeSession?.token === session.token &&
+      !session.invalidated &&
+      session.epoch === workspaceEpoch
+    )
+  }
+
+  function isSessionStopRequested(session: StreamSessionControl): boolean {
+    if (session.invalidated) {
+      return true
+    }
+    if (session.stopRequestedRunId === null) {
+      return false
+    }
+    return activeRunId.value === null || activeRunId.value === session.stopRequestedRunId
   }
 
   function invalidateCurrentSession(): void {
     if (activeSession) {
-      activeSession.stopRequested = true
+      activeSession.invalidated = true
       activeSession.abortController.abort()
       activeSession = null
     }
@@ -171,61 +189,89 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     messages.value = [...messages.value, { role: 'system', content }]
   }
 
+  function handleStreamApiError(err: ApiError): void {
+    streamError.value = formatApiErrorMessage(err)
+    if (err.status !== 409 && err.code !== 'RUN_IN_PROGRESS') {
+      if (err.status === 401 || err.status === 403 || err.status === 404 || !activeRunId.value) {
+        activeRunId.value = null
+      }
+    }
+  }
+
   /**
    * SSE 流式事件归约器，统一处理 run_started（含 restart_trip 接力）、
    * heartbeat、node_update、hitl_interrupt、token_delta、itinerary_updated、
-   * trace_completed、error 与 run_cancelled。
+   * trace_completed、error 与 run_cancelled，并强制校验同 run_id 内 seq 单调去重。
    */
   function _handleSseEvent(ev: SseEvent, session?: StreamSessionControl): void {
     if (session && !isSessionCurrent(session)) {
       return
     }
 
+    if (ev.type === 'heartbeat') {
+      // 心跳仅刷新时间戳，绝不修改 lastSeq
+      lastHeartbeatAt.value = ev.ts
+      return
+    }
+
+    if (ev.type === 'run_started') {
+      if (
+        ev.run_id === lastSeqRunId &&
+        typeof ev.seq === 'number' &&
+        ev.seq <= lastSeq.value
+      ) {
+        return
+      }
+
+      const previousThreadId = activeThreadId.value
+      const previousRunId = activeRunId.value
+      const isThreadSwitch = Boolean(
+        previousThreadId && ev.thread_id && previousThreadId !== ev.thread_id,
+      )
+      const isNewRun = previousRunId !== ev.run_id || isThreadSwitch
+
+      activeThreadId.value = ev.thread_id
+      activeRunId.value = ev.run_id
+      lastSeqRunId = ev.run_id
+      lastSeq.value = typeof ev.seq === 'number' ? ev.seq : 0
+
+      if (isNewRun) {
+        pendingInterrupt.value = null
+        streamError.value = null
+        if (isThreadSwitch) {
+          nodeUpdates.value = []
+          streamingText.value = ''
+          latestTrace.value = null
+          itinerary.value = null
+          tracesHistory.value = []
+          traceBaselines.value = []
+          selectedDayIndex.value = 1
+          selectedPoiId.value = null
+        }
+      }
+      return
+    }
+
+    // 同 run_id 内强制要求 seq 严格单调递增，防止重放边界重复拼接 token_delta 或回滚进度
+    if (
+      ev.run_id === lastSeqRunId &&
+      typeof ev.seq === 'number' &&
+      ev.seq <= lastSeq.value
+    ) {
+      return
+    }
+    if (typeof ev.seq === 'number') {
+      lastSeqRunId = ev.run_id
+      lastSeq.value = ev.seq
+    }
+
     switch (ev.type) {
-      case 'run_started': {
-        const previousThreadId = activeThreadId.value
-        const previousRunId = activeRunId.value
-        const isThreadSwitch = Boolean(
-          previousThreadId && ev.thread_id && previousThreadId !== ev.thread_id,
-        )
-        const isNewRun = previousRunId !== ev.run_id || isThreadSwitch
-
-        activeThreadId.value = ev.thread_id
-        activeRunId.value = ev.run_id
-        if (typeof ev.seq === 'number') {
-          lastSeq.value = ev.seq
-        }
-
-        if (isNewRun) {
-          pendingInterrupt.value = null
-          streamError.value = null
-          if (isThreadSwitch) {
-            nodeUpdates.value = []
-            streamingText.value = ''
-            latestTrace.value = null
-          }
-        }
-        break
-      }
-
-      case 'heartbeat': {
-        // 心跳仅刷新时间戳，绝不修改 lastSeq
-        lastHeartbeatAt.value = ev.ts
-        break
-      }
-
       case 'node_update': {
-        if (typeof ev.seq === 'number') {
-          lastSeq.value = ev.seq
-        }
         upsertNodeUpdate(ev)
         break
       }
 
       case 'hitl_interrupt': {
-        if (typeof ev.seq === 'number') {
-          lastSeq.value = ev.seq
-        }
         pendingInterrupt.value = {
           interrupt_type: ev.interrupt_type,
           payload: ev.payload,
@@ -242,17 +288,11 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       }
 
       case 'token_delta': {
-        if (typeof ev.seq === 'number') {
-          lastSeq.value = ev.seq
-        }
         streamingText.value += ev.delta
         break
       }
 
       case 'itinerary_updated': {
-        if (typeof ev.seq === 'number') {
-          lastSeq.value = ev.seq
-        }
         itinerary.value = ev.itinerary
         const availableDays = ev.itinerary.days.map((d) => d.day_index)
         if (availableDays.length === 0) {
@@ -265,9 +305,6 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       }
 
       case 'trace_completed': {
-        if (typeof ev.seq === 'number') {
-          lastSeq.value = ev.seq
-        }
         latestTrace.value = ev.trace
         if (streamingText.value.length > 0) {
           messages.value = [...messages.value, { role: 'assistant', content: streamingText.value }]
@@ -283,9 +320,6 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       }
 
       case 'error': {
-        if (typeof ev.seq === 'number') {
-          lastSeq.value = ev.seq
-        }
         streamError.value = ev.message || ev.code || '规划执行过程中发生错误'
         activeRunId.value = null
         isStreaming.value = false
@@ -297,9 +331,6 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       }
 
       case 'run_cancelled': {
-        if (typeof ev.seq === 'number') {
-          lastSeq.value = ev.seq
-        }
         streamingText.value = ''
         activeRunId.value = null
         isStreaming.value = false
@@ -375,9 +406,10 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     if (!tid) {
       return
     }
+    const epoch = workspaceEpoch
     try {
       const res = await getTripTraces(tid)
-      if (!res || activeThreadId.value !== tid) {
+      if (!res || epoch !== workspaceEpoch || activeThreadId.value !== tid) {
         return
       }
       tracesHistory.value = Array.isArray(res.traces) ? res.traces : []
@@ -396,6 +428,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
         if (!isSessionCurrent(session)) {
           return
         }
+        pendingInterrupt.value = null
         if (headers.threadId) {
           activeThreadId.value = headers.threadId
         }
@@ -409,6 +442,36 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     }
   }
 
+  async function reconcileRunSnapshot(session: StreamSessionControl, tid: string): Promise<void> {
+    try {
+      const detail = await getTripDetail(tid)
+      if (!isSessionCurrent(session) || activeThreadId.value !== tid) {
+        return
+      }
+      if (detail && typeof detail === 'object') {
+        if (detail.active_run_id === null) {
+          messages.value = [...detail.messages]
+          itinerary.value = detail.itinerary
+          pendingInterrupt.value = detail.pending_interrupt
+          streamingText.value = ''
+          activeRunId.value = null
+          session.terminalReceived = true
+          if (detail.status === 'failed' && !streamError.value) {
+            streamError.value = '规划任务已结束但执行失败，请查看详情或重试。'
+          }
+          return
+        }
+        activeRunId.value = detail.active_run_id
+      }
+    } catch {
+      // 忽略快照对账失败，向用户暴露可操作错误提示
+    }
+
+    if (isSessionCurrent(session) && !session.terminalReceived) {
+      streamError.value = '流式连接多次中断且尚未收到完成信号，请刷新行程查看最新进度。'
+    }
+  }
+
   async function replayWithBackoff(
     session: StreamSessionControl,
     initialAttemptDelay: boolean,
@@ -416,7 +479,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     const handlers = createSessionHandlers(session)
 
     for (let attempt = 1; attempt <= maxReconnectAttempts; attempt++) {
-      if (!isSessionCurrent(session) || session.stopRequested || session.terminalReceived) {
+      if (!isSessionCurrent(session) || isSessionStopRequested(session) || session.terminalReceived) {
         return
       }
       const tid = activeThreadId.value
@@ -428,31 +491,34 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       if (initialAttemptDelay || attempt > 1) {
         await sleep(retryBaseDelayMs * attempt)
       }
-      if (!isSessionCurrent(session) || session.stopRequested || session.terminalReceived) {
+      if (!isSessionCurrent(session) || isSessionStopRequested(session) || session.terminalReceived) {
         return
       }
 
       try {
         await streamReplayEvents(tid, rid, lastSeq.value, handlers)
-        if (session.terminalReceived || session.stopRequested || !isSessionCurrent(session)) {
+        if (session.terminalReceived || isSessionStopRequested(session) || !isSessionCurrent(session)) {
           return
         }
-        // 流正常结束但未收到终结事件，视为服务端已关闭本次回放通道
-        return
+        // 无异常 EOF 但仍未收到终结事件，继续后续重试或最终对账
       } catch (err) {
-        if (!isSessionCurrent(session) || session.stopRequested) {
+        if (!isSessionCurrent(session) || isSessionStopRequested(session)) {
           return
         }
         if (err instanceof ApiError) {
-          streamError.value = formatApiErrorMessage(err)
-          activeRunId.value = null
-          return
-        }
-        if (attempt === maxReconnectAttempts) {
-          streamError.value = '流式连接多次中断，未能完整恢复实时进度，请稍后刷新行程。'
+          handleStreamApiError(err)
           return
         }
       }
+    }
+
+    if (
+      isSessionCurrent(session) &&
+      !isSessionStopRequested(session) &&
+      !session.terminalReceived &&
+      activeThreadId.value
+    ) {
+      await reconcileRunSnapshot(session, activeThreadId.value)
     }
   }
 
@@ -463,8 +529,10 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     invalidateCurrentSession()
     const session: StreamSessionControl = {
       token: ++sessionCounter,
+      epoch: workspaceEpoch,
       abortController: new AbortController(),
-      stopRequested: false,
+      invalidated: false,
+      stopRequestedRunId: null,
       terminalReceived: false,
     }
     activeSession = session
@@ -479,13 +547,23 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       } else {
         try {
           await executor(handlers)
+          if (
+            isSessionCurrent(session) &&
+            !isSessionStopRequested(session) &&
+            !session.terminalReceived
+          ) {
+            if (activeThreadId.value && activeRunId.value) {
+              await replayWithBackoff(session, true)
+            } else {
+              streamError.value = '流式响应提前结束，未收到完整结果。'
+            }
+          }
         } catch (err) {
-          if (!isSessionCurrent(session) || session.stopRequested) {
+          if (!isSessionCurrent(session) || isSessionStopRequested(session)) {
             return
           }
           if (err instanceof ApiError) {
-            streamError.value = formatApiErrorMessage(err)
-            activeRunId.value = null
+            handleStreamApiError(err)
             return
           }
           if (!session.terminalReceived && activeThreadId.value && activeRunId.value) {
@@ -506,7 +584,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       if (isSessionCurrent(session)) {
         isStreaming.value = false
         isCancelling.value = false
-        if (session.terminalReceived || session.stopRequested) {
+        if (session.terminalReceived || isSessionStopRequested(session)) {
           activeRunId.value = null
         }
         activeSession = null
@@ -518,6 +596,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     activeThreadId.value = null
     activeRunId.value = null
     lastSeq.value = 0
+    lastSeqRunId = null
     isStreaming.value = false
     isCancelling.value = false
     streamError.value = null
@@ -534,33 +613,52 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
   }
 
   async function startNewTripSession(): Promise<void> {
+    workspaceEpoch++
     invalidateCurrentSession()
     resetWorkspaceCanvas()
   }
 
   async function selectTrip(threadId: string): Promise<void> {
+    const epoch = ++workspaceEpoch
     invalidateCurrentSession()
     resetWorkspaceCanvas()
 
-    const detail = await getTripDetail(threadId)
-    activeThreadId.value = detail.thread_id
-    activeRunId.value = detail.active_run_id
-    messages.value = [...detail.messages]
-    itinerary.value = detail.itinerary
-    pendingInterrupt.value = detail.pending_interrupt
-    selectedDayIndex.value = detail.itinerary?.days[0]?.day_index ?? 1
+    try {
+      const detail = await getTripDetail(threadId)
+      if (epoch !== workspaceEpoch) {
+        return
+      }
+      activeThreadId.value = detail.thread_id
+      activeRunId.value = detail.active_run_id
+      messages.value = [...detail.messages]
+      itinerary.value = detail.itinerary
+      pendingInterrupt.value = detail.pending_interrupt
+      selectedDayIndex.value = detail.itinerary?.days[0]?.day_index ?? 1
 
-    await loadTripTraces(detail.thread_id)
+      await loadTripTraces(detail.thread_id)
+      if (epoch !== workspaceEpoch) {
+        return
+      }
 
-    if (detail.active_run_id) {
-      await runStreamLifecycle(async () => {}, 'replay')
-    } else {
+      if (detail.active_run_id) {
+        await runStreamLifecycle(async () => {}, 'replay')
+      } else {
+        isStreaming.value = false
+        isCancelling.value = false
+      }
+    } catch (err) {
+      if (epoch !== workspaceEpoch) {
+        return
+      }
+      streamError.value =
+        err instanceof ApiError ? formatApiErrorMessage(err) : '加载行程详情失败，请重试。'
       isStreaming.value = false
       isCancelling.value = false
     }
   }
 
   async function bootstrap(): Promise<void> {
+    const bootEpoch = workspaceEpoch
     const [healthResult, tripsResult] = await Promise.allSettled([
       fetchHealth(),
       loadTrips({ silent: true }),
@@ -572,7 +670,13 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     }
 
     const loadedTrips = tripsResult.status === 'fulfilled' ? tripsResult.value : trips.value
-    if (!activeThreadId.value && loadedTrips.length > 0) {
+    if (
+      bootEpoch === workspaceEpoch &&
+      !activeThreadId.value &&
+      !isStreaming.value &&
+      messages.value.length === 0 &&
+      loadedTrips.length > 0
+    ) {
       await selectTrip(loadedTrips[0].thread_id)
     }
   }
@@ -583,12 +687,13 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       return
     }
 
+    workspaceEpoch++
     streamError.value = null
     nodeUpdates.value = []
     streamingText.value = ''
     latestTrace.value = null
-    pendingInterrupt.value = null
     lastSeq.value = 0
+    lastSeqRunId = null
     messages.value = [...messages.value, { role: 'user', content: trimmed }]
 
     const targetThreadId = activeThreadId.value
@@ -615,30 +720,45 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     nodeUpdates.value = []
     streamingText.value = ''
     latestTrace.value = null
-    pendingInterrupt.value = null
     lastSeq.value = 0
+    lastSeqRunId = null
 
     await runStreamLifecycle((handlers) => streamResume(tid, payload, handlers), 'primary')
   }
 
   async function stopCurrentRun(): Promise<void> {
-    const tid = activeThreadId.value
-    const rid = activeRunId.value
-    if (!tid || !rid) {
+    if (isCancelling.value) {
+      return
+    }
+
+    const targetThreadId = activeThreadId.value
+    const targetRunId = activeRunId.value
+    const currentSession = activeSession
+
+    if (!targetThreadId || !targetRunId) {
       invalidateCurrentSession()
       isStreaming.value = false
       isCancelling.value = false
       return
     }
 
-    const currentSession = activeSession
     if (currentSession) {
-      currentSession.stopRequested = true
+      currentSession.stopRequestedRunId = targetRunId
     }
     isCancelling.value = true
 
     try {
-      await cancelRun(tid, rid)
+      await cancelRun(targetThreadId, targetRunId)
+
+      const stillSameRun =
+        (!currentSession || isSessionCurrent(currentSession)) &&
+        activeThreadId.value === targetThreadId &&
+        activeRunId.value === targetRunId
+
+      if (!stillSameRun) {
+        return
+      }
+
       if (currentSession) {
         currentSession.abortController.abort()
       }
@@ -648,8 +768,35 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       activeRunId.value = null
       isStreaming.value = false
     } catch (err) {
-      streamError.value =
-        err instanceof ApiError ? formatApiErrorMessage(err) : '取消规划任务失败，请重试。'
+      const stillSameRun =
+        (!currentSession || isSessionCurrent(currentSession)) &&
+        activeThreadId.value === targetThreadId &&
+        activeRunId.value === targetRunId
+
+      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+        if (stillSameRun) {
+          if (currentSession) {
+            currentSession.abortController.abort()
+          }
+          activeRunId.value = null
+          isStreaming.value = false
+        }
+        if (!currentSession || isSessionCurrent(currentSession)) {
+          streamError.value = formatApiErrorMessage(err)
+        }
+      } else {
+        if (
+          currentSession &&
+          isSessionCurrent(currentSession) &&
+          currentSession.stopRequestedRunId === targetRunId
+        ) {
+          currentSession.stopRequestedRunId = null
+        }
+        if (!currentSession || isSessionCurrent(currentSession)) {
+          streamError.value =
+            err instanceof ApiError ? formatApiErrorMessage(err) : '取消规划任务失败，请重试。'
+        }
+      }
     } finally {
       isCancelling.value = false
     }
@@ -676,6 +823,10 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
         origin_city: trimmedOrigin,
         save_to_preferences: saveToPreferences,
       })
+
+      if (activeThreadId.value !== tid) {
+        return
+      }
 
       if (res.itinerary) {
         itinerary.value = {
