@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+:root {
+  /* Cartographic Slate & Jade Design Tokens */
+  --bg-canvas: #F6F8FA;
+  --bg-surface: #FFFFFF;
+  --bg-rail: #F1F5F9;
+  --border-subtle: #E2E8F0;
+  --ink-primary: #0F172A;
+  --ink-secondary: #475569;
+  --brand-primary: #0F766E;
+  --brand-primary-hover: #115E59;
+  --accent-meal: #D97706;
+  --accent-hotel: #2563EB;
+  --accent-warn: #B45309;
+  --accent-danger: #DC2626;
+
+  /* 7-day Route Palette */
+  --route-day-1: #0F766E;
+  --route-day-2: #2563EB;
+  --route-day-3: #7C3AED;
+  --route-day-4: #D97706;
+  --route-day-5: #DB2777;
+  --route-day-6: #0891B2;
+  --route-day-7: #4F46E5;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family:
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "Noto Sans SC",
+    system-ui,
+    -apple-system,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-id {
+  font-family:
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    "Liberation Mono",
+    "Courier New",
+    monospace;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
