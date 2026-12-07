@@ -12,7 +12,8 @@ from trip_agent.core import Settings, SQLiteCache
 from trip_agent.mcp_client import AMapAPIError, AMapMCPProvider, MapService, TravelMatrixResult
 from trip_agent.mcp_client.amap_mcp import _parse_mcp_result
 from trip_agent.mcp_client.base import MapProvider
-from trip_agent.schemas import GeoPoint, GroundedPOI, WeatherDay
+from trip_agent.mcp_client.service import infer_category
+from trip_agent.schemas import GeoPoint, GroundedPOI, POICandidate, WeatherDay
 
 
 class _DummyText:
@@ -193,3 +194,95 @@ async def test_amap_mcp_provider_reuses_single_initialized_session() -> None:
     assert init_count == 1
     await provider.aclose()
     assert closed_count == 1
+
+
+@pytest.mark.asyncio
+async def test_amap_mcp_keeps_locationless_items_and_grounds_via_detail(tmp_path: Path) -> None:
+    class _FakeSession:
+        def __init__(self, read_s: Any, write_s: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def initialize(self) -> None:
+            return None
+
+        async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> Any:
+            if tool_name == "maps_text_search":
+                return _DummyResult(
+                    '{"pois": ['
+                    '{"id": "B000A8UIN8", "name": "故宫博物院", '
+                    '"address": "景山前街4号", "typecode": "110201|140100"},'
+                    '{"name": "残缺无ID且无坐标条目"}'
+                    "]}"
+                )
+            if tool_name == "maps_around_search":
+                return _DummyResult(
+                    '{"pois": ['
+                    '{"id": "B0FFI3J62S", "name": "北京京古四合院", '
+                    '"address": "北池子大街三条6号", "typecode": "100000"}'
+                    "]}"
+                )
+            if tool_name == "maps_search_detail":
+                return _DummyResult(
+                    '{"id": "B000A8UIN8", "name": "故宫博物院", '
+                    '"location": "116.397029,39.917839", '
+                    '"address": "景山前街4号", "city": "北京市", '
+                    '"type": "风景名胜;世界遗产|科教文化服务;博物馆", '
+                    '"opentime2": "08:30-17:00", "rating": "4.9"}'
+                )
+            return _DummyResult("{}")
+
+        async def list_tools(self) -> Any:
+            return SimpleNamespace(tools=[])
+
+    @asynccontextmanager
+    async def fake_transport(url: str):
+        yield (object(), object())
+
+    provider = AMapMCPProvider(
+        endpoint_url="https://mcp.amap.com/mcp?key=testkey",
+        transport_factory=fake_transport,
+        session_cls=_FakeSession,
+    )
+    text_hits = await provider.search_poi("故宫", "北京")
+    assert len(text_hits) == 1
+    assert text_hits[0]["poi_id"] == "B000A8UIN8"
+    assert text_hits[0]["location"] == ""
+
+    around_hits = await provider.search_around(GeoPoint(lng=116.397, lat=39.918), "酒店")
+    assert len(around_hits) == 1
+    assert around_hits[0]["poi_id"] == "B0FFI3J62S"
+    assert around_hits[0]["location"] == ""
+
+    svc = MapService(
+        settings=Settings(
+            amap_mode="mcp", amap_api_key="testkey", cache_db_path=str(tmp_path / "mcp_c.db")
+        ),
+        provider=provider,
+        cache=SQLiteCache(tmp_path / "mcp_c.db"),
+    )
+    grounded = await svc.ground_candidate(
+        POICandidate(name="故宫", category="museum", priority=5),
+        city="北京",
+    )
+    assert grounded is not None
+    assert grounded.poi_id == "B000A8UIN8"
+    assert grounded.location.lng == pytest.approx(116.397029)
+    assert grounded.location.lat == pytest.approx(39.917839)
+    assert grounded.category == "museum"
+    assert grounded.source == "amap_mcp"
+    await provider.aclose()
+
+
+def test_infer_category_supports_amap_numeric_typecodes() -> None:
+    assert infer_category("100100") == "hotel"
+    assert infer_category("050100") == "food"
+    assert infer_category("140100") == "museum"
+    assert infer_category("110201|140100") == "museum"
+    assert infer_category("060100") == "shopping"
+    assert infer_category("990000", fallback="scenic") == "scenic"

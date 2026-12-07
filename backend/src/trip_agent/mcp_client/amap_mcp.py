@@ -241,29 +241,41 @@ class AMapMCPProvider(MapProvider):
     async def list_tools(self) -> list[str]:
         return await self._execute_via_session("list_tools", "", {})
 
+    @staticmethod
+    def _normalize_search_items(
+        pois: list[dict[str, Any]],
+        fallback_city: str = "",
+    ) -> list[dict[str, Any]]:
+        normalized: list[dict[str, Any]] = []
+        for item in pois:
+            if not isinstance(item, dict):
+                continue
+            poi_id = str(item.get("id") or "").strip()
+            loc_raw = str(item.get("location") or "").strip()
+            loc = loc_raw if "," in loc_raw else ""
+            # 高德 MCP 列表搜索现已不返回 location，只要有 poi_id 就保留并在详情阶段补齐坐标
+            if not poi_id and not loc:
+                continue
+            normalized.append(
+                {
+                    "poi_id": poi_id,
+                    "name": str(item.get("name") or ""),
+                    "address": str(item.get("address") or ""),
+                    "city": str(item.get("cityname") or fallback_city),
+                    "location": loc,
+                    "type": str(item.get("type") or item.get("typecode") or ""),
+                    "raw": item,
+                }
+            )
+        return normalized
+
     async def search_poi(self, keywords: str, city: str) -> list[dict[str, Any]]:
         data = await self._call_tool(
             "maps_text_search",
             {"keywords": keywords, "city": city, "citylimit": True},
         )
         pois = (data.get("pois") or []) if isinstance(data, dict) else []
-        normalized: list[dict[str, Any]] = []
-        for item in pois:
-            loc = item.get("location")
-            if not loc or "," not in str(loc):
-                continue
-            normalized.append(
-                {
-                    "poi_id": str(item.get("id") or ""),
-                    "name": str(item.get("name") or ""),
-                    "address": str(item.get("address") or ""),
-                    "city": str(item.get("cityname") or city),
-                    "location": str(loc),
-                    "type": str(item.get("type") or item.get("typecode") or ""),
-                    "raw": item,
-                }
-            )
-        return normalized
+        return self._normalize_search_items(pois, fallback_city=city)
 
     async def search_around(
         self, location: GeoPoint, keywords: str, radius_m: int = 5000
@@ -277,23 +289,7 @@ class AMapMCPProvider(MapProvider):
             },
         )
         pois = (data.get("pois") or []) if isinstance(data, dict) else []
-        normalized: list[dict[str, Any]] = []
-        for item in pois:
-            loc = item.get("location")
-            if not loc or "," not in str(loc):
-                continue
-            normalized.append(
-                {
-                    "poi_id": str(item.get("id") or ""),
-                    "name": str(item.get("name") or ""),
-                    "address": str(item.get("address") or ""),
-                    "city": str(item.get("cityname") or ""),
-                    "location": str(loc),
-                    "type": str(item.get("type") or item.get("typecode") or ""),
-                    "raw": item,
-                }
-            )
-        return normalized
+        return self._normalize_search_items(pois)
 
     async def geocode_city(self, city: str) -> GeoPoint | None:
         data = await self._call_tool("maps_geo", {"address": city, "city": city})

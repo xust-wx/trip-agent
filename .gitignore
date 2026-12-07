@@ -8,6 +8,8 @@ __pycache__/
 
 # Env & local data
 .env
+.env.local
+.env.*.local
 *.db
 *.sqlite3
 backend/data/

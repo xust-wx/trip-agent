@@ -118,6 +118,21 @@ def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICatego
         return "nature"
     if "酒吧" in t or "夜市" in t:
         return "nightlife"
+
+    # 兼容高德 MCP 列表搜索仅返回数字 typecode（如 "110201|140100"）的情况
+    for code in re.split(r"[|;,]", t):
+        clean_code = code.strip()
+        if not clean_code or not clean_code.isdigit():
+            continue
+        if clean_code.startswith("10"):
+            return "hotel"
+        if clean_code.startswith("05"):
+            return "food"
+        if clean_code.startswith("1401"):
+            return "museum"
+        if clean_code.startswith("06"):
+            return "shopping"
+
     return fallback
 
 
