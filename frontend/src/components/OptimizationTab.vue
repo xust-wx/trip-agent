@@ -105,7 +105,7 @@ function barWidthPercent(transitMin: number): string {
           </div>
           <p class="tabular-nums mt-1.5 text-xl font-bold text-[#0F766E]">
             {{
-              itinerary.metrics.transit_saved_percent !== null
+              itinerary.metrics.transit_saved_percent != null
                 ? formatPercent(itinerary.metrics.transit_saved_percent)
                 : '--'
             }}
@@ -113,7 +113,7 @@ function barWidthPercent(transitMin: number): string {
           <p class="tabular-nums mt-0.5 text-[11px] text-[#115E59]">
             对比基线
             {{
-              itinerary.metrics.baseline_transit_min !== null
+              itinerary.metrics.baseline_transit_min != null
                 ? `${itinerary.metrics.baseline_transit_min} 分钟`
                 : '暂无'
             }}

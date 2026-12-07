@@ -1231,4 +1231,70 @@ describe('useTripWorkspace composable', () => {
     expect(ws.itinerary.value?.request.destination).toBe('成都')
     expect(ws.itinerary.value?.request.origin_city).toBe('深圳')
   })
+
+  it('test_error_event_after_token_delta_clears_streaming_text_and_resets_streaming_flag', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onHeaders?.({ threadId: 'thr-err', runId: 'run-err' })
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'run-err',
+        thread_id: 'thr-err',
+        parent_thread_id: null,
+      })
+      handlers.onEvent({
+        type: 'token_delta',
+        seq: 2,
+        run_id: 'run-err',
+        thread_id: 'thr-err',
+        delta: '部分生成的攻略内容...',
+      })
+      expect(ws.streamingText.value).toBe('部分生成的攻略内容...')
+      handlers.onEvent({
+        type: 'error',
+        seq: 3,
+        run_id: 'run-err',
+        thread_id: 'thr-err',
+        code: 'LLM_TIMEOUT',
+        message: '上游模型响应超时',
+        recoverable: false,
+      })
+    })
+
+    await ws.sendMessage('测试异常中断清空流式文本')
+
+    expect(ws.isStreaming.value).toBe(false)
+    expect(ws.streamingText.value).toBe('')
+    expect(ws.streamError.value).toBe('上游模型响应超时')
+
+    // 非正常 EOF（无 thread_id/run_id 无法续传）同样清空残留 streamingText
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onEvent({
+        type: 'token_delta',
+        seq: 1,
+        run_id: 'run-abrupt',
+        thread_id: 'thr-err',
+        delta: '半截文本',
+      })
+    })
+    await ws.startNewTripSession()
+    await ws.sendMessage('测试无终结提前断开')
+    expect(ws.isStreaming.value).toBe(false)
+    expect(ws.streamingText.value).toBe('')
+
+    // 同时验证 itinerary_updated 保留 selectedDayIndex === 0 并清理已不存在的 selectedPoiId
+    ws.selectDay(0)
+    ws.focusPoi('stale-poi-999')
+    ws._handleSseEvent({
+      type: 'itinerary_updated',
+      seq: 1,
+      run_id: 'run-it',
+      thread_id: 'thr-err',
+      itinerary: makeItinerary('杭州', '上海'),
+    })
+    expect(ws.selectedDayIndex.value).toBe(0)
+    expect(ws.selectedPoiId.value).toBeNull()
+  })
 })

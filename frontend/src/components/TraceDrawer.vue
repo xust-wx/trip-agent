@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Activity,
   Cpu,
@@ -37,6 +37,20 @@ const emit = defineEmits<{
 }>()
 
 const selectedRunId = ref<string | null>(null)
+
+function handleKeydown(event: KeyboardEvent): void {
+  if (props.open && event.key === 'Escape') {
+    emit('close')
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
+})
 
 watch(
   () => [props.latestTrace?.run_id ?? null, props.tracesHistory] as const,
@@ -186,7 +200,7 @@ function spanWidthPercent(elapsedMs: number): string {
               v-for="item in tracesHistory"
               :key="item.run_id"
               type="button"
-              class="font-mono-id cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors"
+              class="font-mono-id cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
               :class="
                 activeTrace.run_id === item.run_id
                   ? 'border-[#0F766E] bg-[#F0FDFA] font-semibold text-[#0F766E]'

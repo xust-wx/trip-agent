@@ -358,6 +358,56 @@ describe('TabsAndDrawers', () => {
     expect(wrapper.emitted('update-origin')?.[1]).toEqual(['苏州', false])
   })
 
+  it('test_logistics_tab_renders_backend_intercity_from_to_and_advice_and_keeps_edit_open_while_updating', async () => {
+    const itinerary = makeItinerary()
+    itinerary.logistics = {
+      origin_city: '上海',
+      intercity_options: [
+        {
+          mode: '高铁',
+          from: '上海',
+          to: '杭州东站',
+          advice: '建议提前 1-2 周在 12306 购票，车程约 1 小时',
+        },
+      ],
+      hub_transfer_tips: '杭州东站换乘地铁1号线直达西湖',
+      estimated_intercity_cost_cny: 900,
+    }
+
+    const wrapper = mount(LogisticsTab, {
+      props: {
+        itinerary,
+        updating: false,
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('高铁')
+    expect(text).toContain('上海 → 杭州东站')
+    expect(text).toContain('建议提前 1-2 周在 12306 购票，车程约 1 小时')
+
+    // 点击修改已有出发地，提交后在 updating=true 期间表单仍应保持开启，直到 origin_city 实际更新
+    await wrapper.find('[data-testid="edit-origin-btn"]').trigger('click')
+    expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(true)
+
+    await wrapper.find('input[data-testid="origin-city-input"]').setValue('北京')
+    await wrapper.find('form[data-testid="origin-form"]').trigger('submit.prevent')
+    expect(wrapper.emitted('update-origin')).toEqual([['北京', true]])
+    expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(true)
+
+    await wrapper.setProps({ updating: true })
+    expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(true)
+
+    const updatedItinerary = makeItinerary()
+    updatedItinerary.request.origin_city = '北京'
+    updatedItinerary.logistics = {
+      ...itinerary.logistics,
+      origin_city: '北京',
+    }
+    await wrapper.setProps({ itinerary: updatedItinerary, updating: false })
+    expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(false)
+  })
+
   it('test_optimization_tab_renders_metrics_and_baseline_comparison', () => {
     const itinerary = makeItinerary()
     const baselines: BaselineMetrics[] = itinerary.metrics.baselines
@@ -532,6 +582,44 @@ describe('TabsAndDrawers', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
+  it('test_preferences_drawer_validates_non_positive_budget_and_drawers_close_on_escape', async () => {
+    const prefWrapper = mount(PreferencesDrawer, {
+      props: {
+        open: true,
+        preferences: null,
+        saving: false,
+      },
+    })
+
+    const budgetInput = prefWrapper.find('input[data-testid="pref-budget-cny"]')
+    expect(budgetInput.attributes('min')).toBe('1')
+
+    await budgetInput.setValue('0')
+    await prefWrapper.find('form[data-testid="preferences-form"]').trigger('submit.prevent')
+    expect(prefWrapper.emitted('save')).toBeUndefined()
+    expect(prefWrapper.find('[role="alert"]').text()).toContain('大于 0')
+
+    await budgetInput.setValue('-100')
+    await prefWrapper.find('form[data-testid="preferences-form"]').trigger('submit.prevent')
+    expect(prefWrapper.emitted('save')).toBeUndefined()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(prefWrapper.emitted('close')).toHaveLength(1)
+    prefWrapper.unmount()
+
+    const traceWrapper = mount(TraceDrawer, {
+      props: {
+        open: true,
+        latestTrace: null,
+        tracesHistory: [],
+        baselines: [],
+      },
+    })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(traceWrapper.emitted('close')).toHaveLength(1)
+    traceWrapper.unmount()
+  })
+
   it('test_trace_drawer_preserves_selected_run_on_refresh_and_resets_on_trip_switch', async () => {
     const makeRun = (runId: string, elapsedMs: number): RunTraceSummary => ({
       run_id: runId,
@@ -665,11 +753,19 @@ describe('App workbench integration', () => {
     expect(wrapper.text()).toContain('离线 Mock 模式')
     expect(wrapper.text()).toContain('暂无行程时间轴')
 
-    // 切换 3 个详情 Tab
+    // 切换 3 个详情 Tab 并验证 ARIA 关联
     const tabs = wrapper.findAll('[role="tab"]')
     expect(tabs).toHaveLength(3)
+    const initialPanel = wrapper.find('[role="tabpanel"]')
+    expect(tabs[0].attributes('id')).toBeTruthy()
+    expect(tabs[0].attributes('aria-controls')).toBe(initialPanel.attributes('id'))
+    expect(initialPanel.attributes('aria-labelledby')).toBe(tabs[0].attributes('id'))
+
     await tabs[1].trigger('click')
     expect(wrapper.text()).toContain('暂无出行与住宿信息')
+    expect(wrapper.find('[role="tabpanel"]').attributes('aria-labelledby')).toBe(
+      tabs[1].attributes('id'),
+    )
     await tabs[2].trigger('click')
     expect(wrapper.text()).toContain('暂无优化指标与基线数据')
 

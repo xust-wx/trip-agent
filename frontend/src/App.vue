@@ -239,10 +239,12 @@ async function handleResetPreferences(): Promise<void> {
           >
             <button
               v-for="tab in DETAIL_TABS"
+              :id="`canvas-tab-${tab.key}`"
               :key="tab.key"
               type="button"
               role="tab"
               :aria-selected="activeTab === tab.key"
+              :aria-controls="`canvas-panel-${tab.key}`"
               class="inline-flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
               :class="
                 activeTab === tab.key
@@ -258,7 +260,12 @@ async function handleResetPreferences(): Promise<void> {
             </button>
           </div>
 
-          <div class="min-h-0 flex-1" role="tabpanel">
+          <div
+            :id="`canvas-panel-${activeTab}`"
+            :aria-labelledby="`canvas-tab-${activeTab}`"
+            class="min-h-0 flex-1"
+            role="tabpanel"
+          >
             <TimelineTab
               v-if="activeTab === 'timeline'"
               :itinerary="workspace.itinerary.value"

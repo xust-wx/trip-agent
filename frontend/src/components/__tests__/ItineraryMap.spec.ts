@@ -233,6 +233,22 @@ describe('amapLoader & ItineraryMap', () => {
 
     const result = await loadAMapSdk('bad-key', 'bad-sec')
     expect(result).toBeNull()
+    expect(document.head.querySelectorAll('script[src*="webapi.amap.com"]')).toHaveLength(0)
+
+    // Subsequent attempt after transient failure should retry rather than staying poisoned
+    vi.restoreAllMocks()
+    const origAppend2 = document.head.appendChild.bind(document.head)
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+      const ret = origAppend2(node)
+      if (node instanceof HTMLScriptElement) {
+        ;(window as unknown as Record<string, unknown>).AMap = { Map: vi.fn() }
+        node.onload?.(new Event('load'))
+      }
+      return ret
+    })
+
+    const retryResult = await loadAMapSdk('bad-key', 'bad-sec')
+    expect(retryResult).toBeTruthy()
   })
 
   it('test_itinerary_map_renders_svg_fallback_with_all_day_stops_when_no_key', async () => {
@@ -438,5 +454,108 @@ describe('amapLoader & ItineraryMap', () => {
     expect(wrapper.find('[data-testid="map-hotel-marker"]').exists()).toBe(true)
     const markers = wrapper.findAll('[data-testid="map-poi-marker"]')
     expect(markers).toHaveLength(2)
+  })
+
+  it('test_amap_mode_creates_typed_dom_markers_opens_infowindow_and_clears_overlays_on_null', async () => {
+    const mapInstance = {
+      add: vi.fn(),
+      remove: vi.fn(),
+      setFitView: vi.fn(),
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    }
+    const infoWindowInstance = {
+      setContent: vi.fn(),
+      open: vi.fn(),
+      close: vi.fn(),
+    }
+    const markerClickHandlers: Array<() => void> = []
+    const markerConfigs: Array<Record<string, unknown>> = []
+
+    const MapMock = vi.fn(function () {
+      return mapInstance
+    })
+    const PolylineMock = vi.fn(function () {
+      return {}
+    })
+    const MarkerMock = vi.fn(function (opts: Record<string, unknown>) {
+      markerConfigs.push(opts)
+      return {
+        on: vi.fn((event: string, cb: () => void) => {
+          if (event === 'click') {
+            markerClickHandlers.push(cb)
+          }
+        }),
+        setzIndex: vi.fn(),
+      }
+    })
+    const InfoWindowMock = vi.fn(function () {
+      return infoWindowInstance
+    })
+
+    const origAppend = document.head.appendChild.bind(document.head)
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+      const ret = origAppend(node)
+      if (node instanceof HTMLScriptElement) {
+        ;(window as unknown as Record<string, unknown>).AMap = {
+          Map: MapMock,
+          Polyline: PolylineMock,
+          Marker: MarkerMock,
+          InfoWindow: InfoWindowMock,
+        }
+        node.onload?.(new Event('load'))
+      }
+      return ret
+    })
+
+    const wrapper = mount(ItineraryMap, {
+      props: {
+        itinerary: makeSampleItinerary(),
+        selectedDayIndex: 0,
+        selectedPoiId: null,
+        amapJsKey: 'live-amap-key-2',
+        amapSecurityJsCode: 'live-sec-code-2',
+      },
+    })
+
+    await flushPromises()
+
+    // 3 stops + 1 hotel = 4 typed markers, each with a safe HTMLElement content node
+    expect(MarkerMock).toHaveBeenCalledTimes(4)
+    const markerTypes = markerConfigs.map((cfg) => {
+      expect(cfg.content).toBeInstanceOf(HTMLElement)
+      return (cfg.content as HTMLElement).dataset.amapMarkerType
+    })
+    expect(markerTypes).toContain('attraction')
+    expect(markerTypes).toContain('meal')
+    expect(markerTypes).toContain('hotel')
+
+    // Click meal marker (index 1: 楼外楼) -> emits select-poi and opens InfoWindow with DOM node
+    markerClickHandlers[1]()
+    expect(wrapper.emitted('select-poi')?.[0]).toEqual(['poi-d1-2', 1])
+    expect(InfoWindowMock).toHaveBeenCalledTimes(1)
+    expect(infoWindowInstance.open).toHaveBeenCalledTimes(1)
+    const setContentArg = infoWindowInstance.setContent.mock.calls.at(-1)?.[0]
+    expect(setContentArg).toBeInstanceOf(HTMLElement)
+    expect((setContentArg as HTMLElement).textContent).toContain('楼外楼')
+
+    // Updating selectedPoiId to hotel opens InfoWindow for hotel without redrawing overlays
+    await wrapper.setProps({ selectedPoiId: 'hotel-1' })
+    await flushPromises()
+    expect(mapInstance.remove).not.toHaveBeenCalled()
+    expect(infoWindowInstance.open).toHaveBeenCalledTimes(2)
+    const hotelContent = infoWindowInstance.setContent.mock.calls.at(-1)?.[0]
+    expect(hotelContent).toBeInstanceOf(HTMLElement)
+    expect((hotelContent as HTMLElement).textContent).toContain('西湖国宾馆')
+
+    // Clearing selectedPoiId closes InfoWindow
+    await wrapper.setProps({ selectedPoiId: null })
+    await flushPromises()
+    expect(infoWindowInstance.close).toHaveBeenCalled()
+
+    // Clearing itinerary clears AMap overlays and closes InfoWindow
+    await wrapper.setProps({ itinerary: null })
+    await flushPromises()
+    expect(mapInstance.remove).toHaveBeenCalledTimes(1)
   })
 })

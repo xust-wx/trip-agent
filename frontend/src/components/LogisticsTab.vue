@@ -71,31 +71,52 @@ const estimatedGrandTotal = computed<number>(() => totalDaysCost.value + interci
 
 interface NormalizedIntercityOption {
   title: string
+  route: string
   duration: string
   costText: string
-  summary: string
+  detail: string
 }
 
 const intercityOptions = computed<NormalizedIntercityOption[]>(() => {
   const rawList = props.itinerary?.logistics?.intercity_options ?? []
   return rawList.map((item, idx) => {
     const mode = String(item.mode ?? item.type ?? item.name ?? item.title ?? `方案 ${idx + 1}`)
+    const from =
+      typeof item.from === 'string'
+        ? item.from.trim()
+        : item.from != null
+          ? String(item.from).trim()
+          : ''
+    const to =
+      typeof item.to === 'string'
+        ? item.to.trim()
+        : item.to != null
+          ? String(item.to).trim()
+          : ''
+    const route = from && to ? `${from} → ${to}` : from || to || ''
     const durationRaw = item.duration ?? item.duration_min ?? item.estimated_time
     const duration =
       typeof durationRaw === 'number'
         ? `约 ${durationRaw} 分钟`
-        : durationRaw
+        : durationRaw != null && String(durationRaw).trim()
           ? String(durationRaw)
           : ''
     const costRaw = item.cost_cny ?? item.price_cny ?? item.price ?? item.estimated_cost
     const costText =
-      typeof costRaw === 'number' ? `¥${Math.round(costRaw)}` : costRaw ? String(costRaw) : ''
-    const summary = String(item.summary ?? item.description ?? item.tips ?? item.notes ?? '')
+      typeof costRaw === 'number'
+        ? `¥${Math.round(costRaw)}`
+        : costRaw != null && String(costRaw).trim()
+          ? String(costRaw)
+          : ''
+    const detail = String(
+      item.advice ?? item.summary ?? item.description ?? item.tips ?? item.notes ?? '',
+    )
     return {
       title: mode,
+      route,
       duration,
       costText,
-      summary,
+      detail,
     }
   })
 })
@@ -132,7 +153,6 @@ function handleOriginSubmit(): void {
   const city = originInput.value.trim()
   if (!city || props.updating) return
   emit('update-origin', city, saveToPreferences.value)
-  editingExistingOrigin.value = false
 }
 </script>
 
@@ -223,7 +243,8 @@ function handleOriginSubmit(): void {
               <button
                 v-if="currentOriginCity"
                 type="button"
-                class="cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs text-[#475569] hover:text-[#0F172A]"
+                :disabled="updating"
+                class="cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs text-[#475569] hover:text-[#0F172A] disabled:cursor-not-allowed disabled:opacity-50"
                 @click="editingExistingOrigin = false"
               >
                 取消
@@ -268,8 +289,17 @@ function handleOriginSubmit(): void {
             :key="`${opt.title}-${idx}`"
             class="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3"
           >
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-[#0F172A]">{{ opt.title }}</span>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-xs font-semibold text-[#0F172A]">{{ opt.title }}</span>
+                <span
+                  v-if="opt.route"
+                  data-testid="intercity-route"
+                  class="rounded-full border border-[#E2E8F0] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155]"
+                >
+                  {{ opt.route }}
+                </span>
+              </div>
               <span v-if="opt.costText" class="tabular-nums text-xs font-semibold text-[#0F766E]">
                 {{ opt.costText }}
               </span>
@@ -277,8 +307,12 @@ function handleOriginSubmit(): void {
             <p v-if="opt.duration" class="tabular-nums mt-1 text-[11px] text-[#475569]">
               参考耗时：{{ opt.duration }}
             </p>
-            <p v-if="opt.summary" class="mt-1 text-xs leading-relaxed text-[#475569]">
-              {{ opt.summary }}
+            <p
+              v-if="opt.detail"
+              data-testid="intercity-detail"
+              class="mt-1.5 text-xs leading-relaxed text-[#475569]"
+            >
+              {{ opt.detail }}
             </p>
           </div>
         </div>
@@ -311,7 +345,7 @@ function handleOriginSubmit(): void {
                   {{ itinerary.hotel_anchor.name }}
                 </h3>
                 <span
-                  v-if="itinerary.hotel_anchor.rating !== null"
+                  v-if="itinerary.hotel_anchor.rating != null"
                   class="tabular-nums inline-flex items-center gap-0.5 text-xs font-medium text-[#D97706]"
                 >
                   <Star class="h-3.5 w-3.5" aria-hidden="true" />

@@ -33,8 +33,8 @@ const MEAL_COLOR = '#D97706'
 
 const SVG_WIDTH = 800
 const SVG_HEIGHT = 500
-const SVG_PAD_X = 68
-const SVG_PAD_Y = 56
+const SVG_PAD_X = 76
+const SVG_PAD_Y = 66
 
 const props = defineProps<{
   itinerary: TripItinerary | null
@@ -59,6 +59,29 @@ const amapSdkRef = ref<any | null>(null)
 const amapInstanceRef = ref<any | null>(null)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const amapOverlaysRef = ref<any[]>([])
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const amapInfoWindowRef = ref<any | null>(null)
+
+interface AMapMarkerInfo {
+  poiId: string
+  name: string
+  categoryText: string
+  timeRange: string
+  costText: string
+  address: string
+  color: string
+  markerType: 'attraction' | 'meal' | 'hotel'
+}
+
+interface AMapMarkerRecord {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  marker: any
+  element: HTMLElement
+  position: [number, number]
+  info: AMapMarkerInfo
+}
+
+const amapMarkerRecords = new Map<string, AMapMarkerRecord>()
 
 const effectiveJsKey = computed(() => {
   const raw =
@@ -130,6 +153,7 @@ interface ProjectionBounds {
   maxLng: number
   minLat: number
   maxLat: number
+  cosLat: number
   scale: number
   offsetX: number
   offsetY: number
@@ -170,6 +194,7 @@ const projectionBounds = computed<ProjectionBounds>(() => {
       maxLng: 120.2,
       minLat: 30.2,
       maxLat: 30.3,
+      cosLat: Math.cos((30.25 * Math.PI) / 180),
       scale: 1,
       offsetX: SVG_PAD_X,
       offsetY: SVG_PAD_Y,
@@ -216,13 +241,17 @@ const projectionBounds = computed<ProjectionBounds>(() => {
     latSpan = maxLat - minLat
   }
 
+  const meanLat = (minLat + maxLat) / 2
+  const cosLat = Math.max(0.2, Math.cos((meanLat * Math.PI) / 180))
+  const projectedLngSpan = lngSpan * cosLat
+
   const innerW = SVG_WIDTH - SVG_PAD_X * 2
   const innerH = SVG_HEIGHT - SVG_PAD_Y * 2
-  const scaleX = innerW / lngSpan
+  const scaleX = innerW / projectedLngSpan
   const scaleY = innerH / latSpan
   const scale = Math.min(scaleX, scaleY)
 
-  const usedW = lngSpan * scale
+  const usedW = projectedLngSpan * scale
   const usedH = latSpan * scale
   const offsetX = SVG_PAD_X + (innerW - usedW) / 2
   const offsetY = SVG_PAD_Y + (innerH - usedH) / 2
@@ -232,6 +261,7 @@ const projectionBounds = computed<ProjectionBounds>(() => {
     maxLng,
     minLat,
     maxLat,
+    cosLat,
     scale,
     offsetX,
     offsetY,
@@ -240,7 +270,7 @@ const projectionBounds = computed<ProjectionBounds>(() => {
 
 function projectPoint(pt: GeoPoint): { x: number; y: number } {
   const b = projectionBounds.value
-  const x = b.offsetX + (pt.lng - b.minLng) * b.scale
+  const x = b.offsetX + (pt.lng - b.minLng) * b.cosLat * b.scale
   const y = b.offsetY + (b.maxLat - pt.lat) * b.scale
   return {
     x: Number(x.toFixed(2)),
@@ -421,7 +451,214 @@ function handleSelectPoi(poiId: string, dayIndex: number): void {
   emit('select-poi', poiId, dayIndex)
 }
 
+function applyMarkerSelectionStyle(el: HTMLElement, color: string, isSelected: boolean): void {
+  el.dataset.selected = isSelected ? 'true' : 'false'
+  el.style.transform = isSelected ? 'scale(1.16)' : 'scale(1)'
+  el.style.zIndex = isSelected ? '120' : '100'
+  el.style.boxShadow = isSelected
+    ? `0 0 0 4px ${color}33, 0 3px 10px rgba(15, 23, 42, 0.25)`
+    : '0 2px 6px rgba(15, 23, 42, 0.22)'
+}
+
+function createStopMarkerElement(
+  stop: ScheduledStop,
+  dayIndex: number,
+  order: number,
+  isSelected: boolean,
+): HTMLElement {
+  const meal = isMealStop(stop)
+  const color = meal ? MEAL_COLOR : getDayColor(dayIndex)
+
+  if (meal) {
+    const wrapper = document.createElement('div')
+    wrapper.dataset.amapMarkerType = 'meal'
+    wrapper.dataset.poiId = stop.poi.poi_id
+    wrapper.dataset.dayIndex = String(dayIndex)
+    wrapper.setAttribute('aria-label', `第 ${dayIndex} 天第 ${order} 站餐饮：${stop.poi.name}`)
+    wrapper.style.width = '24px'
+    wrapper.style.height = '24px'
+    wrapper.style.borderRadius = '5px'
+    wrapper.style.backgroundColor = MEAL_COLOR
+    wrapper.style.border = '2.5px solid #FFFFFF'
+    wrapper.style.display = 'flex'
+    wrapper.style.alignItems = 'center'
+    wrapper.style.justifyContent = 'center'
+    wrapper.style.cursor = 'pointer'
+    wrapper.style.transition = 'transform 150ms ease, box-shadow 150ms ease'
+
+    const badge = document.createElement('span')
+    badge.textContent = String(order)
+    badge.style.color = '#FFFFFF'
+    badge.style.fontSize = '11px'
+    badge.style.fontWeight = '700'
+    badge.style.lineHeight = '1'
+    badge.style.transform = 'rotate(-45deg)'
+    wrapper.appendChild(badge)
+
+    applyMarkerSelectionStyle(wrapper, MEAL_COLOR, isSelected)
+    wrapper.style.transform = isSelected ? 'rotate(45deg) scale(1.16)' : 'rotate(45deg)'
+    return wrapper
+  }
+
+  const el = document.createElement('div')
+  el.dataset.amapMarkerType = 'attraction'
+  el.dataset.poiId = stop.poi.poi_id
+  el.dataset.dayIndex = String(dayIndex)
+  el.setAttribute('aria-label', `第 ${dayIndex} 天第 ${order} 站景点：${stop.poi.name}`)
+  el.textContent = String(order)
+  el.style.width = '26px'
+  el.style.height = '26px'
+  el.style.borderRadius = '9999px'
+  el.style.backgroundColor = color
+  el.style.color = '#FFFFFF'
+  el.style.border = '2.5px solid #FFFFFF'
+  el.style.display = 'flex'
+  el.style.alignItems = 'center'
+  el.style.justifyContent = 'center'
+  el.style.fontSize = '11px'
+  el.style.fontWeight = '700'
+  el.style.lineHeight = '1'
+  el.style.cursor = 'pointer'
+  el.style.transition = 'transform 150ms ease, box-shadow 150ms ease'
+
+  applyMarkerSelectionStyle(el, color, isSelected)
+  return el
+}
+
+function createHotelMarkerElement(hotel: GroundedPOI, isSelected: boolean): HTMLElement {
+  const el = document.createElement('div')
+  el.dataset.amapMarkerType = 'hotel'
+  el.dataset.poiId = hotel.poi_id
+  el.setAttribute('aria-label', `酒店锚点：${hotel.name}`)
+  el.textContent = 'H'
+  el.style.width = '28px'
+  el.style.height = '28px'
+  el.style.borderRadius = '7px'
+  el.style.backgroundColor = HOTEL_COLOR
+  el.style.color = '#FFFFFF'
+  el.style.border = '2.5px solid #FFFFFF'
+  el.style.display = 'flex'
+  el.style.alignItems = 'center'
+  el.style.justifyContent = 'center'
+  el.style.fontSize = '12px'
+  el.style.fontWeight = '700'
+  el.style.lineHeight = '1'
+  el.style.cursor = 'pointer'
+  el.style.transition = 'transform 150ms ease, box-shadow 150ms ease'
+
+  applyMarkerSelectionStyle(el, HOTEL_COLOR, isSelected)
+  return el
+}
+
+function createInfoWindowElement(info: AMapMarkerInfo): HTMLElement {
+  const card = document.createElement('div')
+  card.dataset.testid = 'amap-infowindow-content'
+  card.style.minWidth = '180px'
+  card.style.maxWidth = '260px'
+  card.style.padding = '8px 10px'
+  card.style.fontFamily = 'system-ui, -apple-system, sans-serif'
+  card.style.color = '#0F172A'
+
+  const header = document.createElement('div')
+  header.style.display = 'flex'
+  header.style.alignItems = 'center'
+  header.style.justifyContent = 'space-between'
+  header.style.gap = '8px'
+  header.style.marginBottom = '4px'
+
+  const title = document.createElement('strong')
+  title.textContent = info.name
+  title.style.fontSize = '13px'
+  title.style.fontWeight = '600'
+  title.style.color = '#0F172A'
+
+  const badge = document.createElement('span')
+  badge.textContent = info.categoryText
+  badge.style.fontSize = '11px'
+  badge.style.fontWeight = '600'
+  badge.style.padding = '1px 6px'
+  badge.style.borderRadius = '9999px'
+  badge.style.color = '#FFFFFF'
+  badge.style.backgroundColor = info.color
+  badge.style.flexShrink = '0'
+
+  header.appendChild(title)
+  header.appendChild(badge)
+  card.appendChild(header)
+
+  const meta = document.createElement('div')
+  meta.style.fontSize = '11px'
+  meta.style.color = '#475569'
+  meta.style.marginBottom = '2px'
+  meta.textContent = info.costText ? `${info.timeRange} · ${info.costText}` : info.timeRange
+  card.appendChild(meta)
+
+  if (info.address) {
+    const addr = document.createElement('div')
+    addr.style.fontSize = '11px'
+    addr.style.color = '#64748B'
+    addr.style.lineHeight = '1.4'
+    addr.textContent = info.address
+    card.appendChild(addr)
+  }
+
+  return card
+}
+
+function closeAMapInfoWindow(): void {
+  try {
+    amapInfoWindowRef.value?.close?.()
+  } catch {
+    // Ignore close errors on torn-down instances
+  }
+}
+
+function openAMapInfoWindow(poiId: string | null): void {
+  const AMap = amapSdkRef.value
+  const map = amapInstanceRef.value
+  if (!AMap || !map || typeof AMap.InfoWindow !== 'function') {
+    return
+  }
+  if (!poiId) {
+    closeAMapInfoWindow()
+    return
+  }
+  const record = amapMarkerRecords.get(poiId)
+  if (!record) {
+    closeAMapInfoWindow()
+    return
+  }
+  try {
+    if (!amapInfoWindowRef.value) {
+      const infoOpts: Record<string, unknown> = {}
+      if (typeof AMap.Pixel === 'function') {
+        infoOpts.offset = new AMap.Pixel(0, -18)
+      }
+      amapInfoWindowRef.value = new AMap.InfoWindow(infoOpts)
+    }
+    const contentEl = createInfoWindowElement(record.info)
+    amapInfoWindowRef.value.setContent?.(contentEl)
+    amapInfoWindowRef.value.open?.(map, record.position)
+  } catch {
+    // Do not crash map interaction if InfoWindow throws in partial SDK environments
+  }
+}
+
+function syncAMapSelectionVisuals(selectedId: string | null): void {
+  for (const record of amapMarkerRecords.values()) {
+    const isSelected = selectedId !== null && record.info.poiId === selectedId
+    applyMarkerSelectionStyle(record.element, record.info.color, isSelected)
+    if (record.info.markerType === 'meal') {
+      record.element.style.transform = isSelected ? 'rotate(45deg) scale(1.16)' : 'rotate(45deg)'
+    }
+    record.marker.setzIndex?.(isSelected ? 120 : 100)
+  }
+  openAMapInfoWindow(selectedId)
+}
+
 function clearAMapOverlays(): void {
+  closeAMapInfoWindow()
+  amapMarkerRecords.clear()
   const map = amapInstanceRef.value
   if (map && amapOverlaysRef.value.length > 0) {
     try {
@@ -444,6 +681,8 @@ function renderAMapOverlays(): void {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const overlays: any[] = []
     const hotel = props.itinerary?.hotel_anchor ?? null
+    const markerOffset =
+      typeof AMap.Pixel === 'function' ? new AMap.Pixel(-13, -13) : undefined
 
     for (const day of visibleDays.value) {
       const routePts = extractDayRoutePoints(day, hotel)
@@ -459,14 +698,53 @@ function renderAMapOverlays(): void {
       }
 
       if (typeof AMap.Marker === 'function') {
-        day.stops.forEach((stop) => {
+        day.stops.forEach((stop, idx) => {
           if (!isValidGeoPoint(stop.poi.location)) return
-          const marker = new AMap.Marker({
-            position: [stop.poi.location.lng, stop.poi.location.lat],
+          const order = idx + 1
+          const meal = isMealStop(stop)
+          const color = meal ? MEAL_COLOR : getDayColor(day.day_index)
+          const isSelected = props.selectedPoiId === stop.poi.poi_id
+          const contentEl = createStopMarkerElement(stop, day.day_index, order, isSelected)
+          const position: [number, number] = [stop.poi.location.lng, stop.poi.location.lat]
+          const markerOpts: Record<string, unknown> = {
+            position,
             title: stop.poi.name,
+            content: contentEl,
+          }
+          if (markerOffset) {
+            markerOpts.offset = markerOffset
+          }
+          const marker = new AMap.Marker(markerOpts)
+          const categoryLabel =
+            stop.meal_slot === 'lunch'
+              ? '午餐'
+              : stop.meal_slot === 'dinner'
+                ? '晚餐'
+                : meal
+                  ? '餐饮'
+                  : '景点'
+          const costText =
+            stop.poi.estimated_cost_cny > 0 ? `约 ¥${Math.round(stop.poi.estimated_cost_cny)}` : '免费'
+
+          amapMarkerRecords.set(stop.poi.poi_id, {
+            marker,
+            element: contentEl,
+            position,
+            info: {
+              poiId: stop.poi.poi_id,
+              name: stop.poi.name,
+              categoryText: `D${day.day_index} · ${categoryLabel}`,
+              timeRange: `${formatMinute(stop.arrival_minute)} - ${formatMinute(stop.departure_minute)}`,
+              costText,
+              address: stop.poi.address || stop.poi.city,
+              color,
+              markerType: meal ? 'meal' : 'attraction',
+            },
           })
+
           marker.on?.('click', () => {
             handleSelectPoi(stop.poi.poi_id, day.day_index)
+            syncAMapSelectionVisuals(stop.poi.poi_id)
           })
           overlays.push(marker)
         })
@@ -474,12 +752,38 @@ function renderAMapOverlays(): void {
     }
 
     if (hotel && isValidGeoPoint(hotel.location) && typeof AMap.Marker === 'function') {
-      const hotelMarker = new AMap.Marker({
-        position: [hotel.location.lng, hotel.location.lat],
+      const isSelected = props.selectedPoiId === hotel.poi_id
+      const contentEl = createHotelMarkerElement(hotel, isSelected)
+      const position: [number, number] = [hotel.location.lng, hotel.location.lat]
+      const hotelMarkerOpts: Record<string, unknown> = {
+        position,
         title: hotel.name,
+        content: contentEl,
+      }
+      if (typeof AMap.Pixel === 'function') {
+        hotelMarkerOpts.offset = new AMap.Pixel(-14, -14)
+      }
+      const hotelMarker = new AMap.Marker(hotelMarkerOpts)
+      amapMarkerRecords.set(hotel.poi_id, {
+        marker: hotelMarker,
+        element: contentEl,
+        position,
+        info: {
+          poiId: hotel.poi_id,
+          name: hotel.name,
+          categoryText: '酒店锚点',
+          timeRange: '全程住宿基准点',
+          costText:
+            hotel.estimated_cost_cny > 0 ? `约 ¥${Math.round(hotel.estimated_cost_cny)}/晚` : '',
+          address: hotel.address || hotel.city,
+          color: HOTEL_COLOR,
+          markerType: 'hotel',
+        },
       })
+
       hotelMarker.on?.('click', () => {
         handleSelectPoi(hotel.poi_id, 0)
+        syncAMapSelectionVisuals(hotel.poi_id)
       })
       overlays.push(hotelMarker)
     }
@@ -488,6 +792,10 @@ function renderAMapOverlays(): void {
       map.add(overlays)
       amapOverlaysRef.value = overlays
       map.setFitView?.(overlays)
+    }
+
+    if (props.selectedPoiId) {
+      openAMapInfoWindow(props.selectedPoiId)
     }
   } catch {
     mapMode.value = 'fallback_error'
@@ -550,15 +858,29 @@ onMounted(() => {
 watch(
   [() => props.itinerary, () => props.selectedDayIndex],
   () => {
-    if (mapMode.value === 'amap' && hasMapData.value) {
+    if (!hasMapData.value) {
+      clearAMapOverlays()
+      return
+    }
+    if (mapMode.value === 'amap') {
       void ensureAMapInstanceAndRender()
     }
   },
   { deep: true },
 )
 
+watch(
+  () => props.selectedPoiId,
+  (nextPoiId) => {
+    if (mapMode.value === 'amap' && amapInstanceRef.value) {
+      syncAMapSelectionVisuals(nextPoiId)
+    }
+  },
+)
+
 onBeforeUnmount(() => {
   clearAMapOverlays()
+  amapInfoWindowRef.value = null
   try {
     amapInstanceRef.value?.destroy?.()
   } catch {
@@ -575,38 +897,39 @@ onBeforeUnmount(() => {
   >
     <!-- Header Bar: Mode Badge & Day Filter Pills -->
     <header
-      class="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5"
+      class="flex shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5"
     >
-      <div class="flex items-center gap-2">
+      <div class="flex min-w-0 items-center gap-2">
         <span
-          class="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#0F766E]/10 text-[#0F766E]"
+          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#0F766E]/10 text-[#0F766E]"
         >
-          <Compass class="h-4 w-4" aria-hidden="true" />
+          <Compass class="h-3.5 w-3.5" aria-hidden="true" />
         </span>
-        <div>
-          <h2 class="text-sm font-semibold text-[#0F172A]">全景路线地图</h2>
+        <div class="flex min-w-0 items-center gap-2">
+          <h2 class="shrink-0 text-xs font-semibold text-[#0F172A]">全景路线地图</h2>
           <p
             data-testid="map-fallback-badge"
-            class="flex items-center gap-1 text-xs text-[#475569]"
+            class="flex min-w-0 items-center gap-1 truncate text-[11px] text-[#475569]"
+            :title="fallbackBadgeText"
           >
             <AlertTriangle
               v-if="mapMode !== 'amap'"
-              class="h-3.5 w-3.5 shrink-0 text-[#D97706]"
+              class="h-3 w-3 shrink-0 text-[#D97706]"
               aria-hidden="true"
             />
             <Navigation
               v-else
-              class="h-3.5 w-3.5 shrink-0 text-[#0F766E]"
+              class="h-3 w-3 shrink-0 text-[#0F766E]"
               aria-hidden="true"
             />
-            <span>{{ fallbackBadgeText }}</span>
+            <span class="truncate">{{ fallbackBadgeText }}</span>
           </p>
         </div>
       </div>
 
       <div
         v-if="itinerary && itinerary.days.length > 0"
-        class="flex flex-wrap items-center gap-1.5"
+        class="flex shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap"
         role="group"
         aria-label="按天数筛选路线"
       >
@@ -614,7 +937,7 @@ onBeforeUnmount(() => {
           type="button"
           data-testid="map-day-pill"
           :aria-pressed="selectedDayIndex === 0"
-          class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
+          class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
           :class="
             selectedDayIndex === 0
               ? 'border-[#0F766E] bg-[#0F766E] text-white'
@@ -632,7 +955,7 @@ onBeforeUnmount(() => {
           type="button"
           data-testid="map-day-pill"
           :aria-pressed="selectedDayIndex === day.day_index"
-          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
+          class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
           :class="
             selectedDayIndex === day.day_index
               ? 'border-[#0F172A] bg-[#0F172A] text-white'
@@ -651,17 +974,17 @@ onBeforeUnmount(() => {
     </header>
 
     <!-- Main Map Canvas Area -->
-    <div class="relative flex-1 bg-[#F8FAFC]">
+    <div class="relative min-h-0 flex-1 overflow-hidden bg-[#F8FAFC]">
       <!-- Empty State -->
       <div
         v-if="!hasMapData"
         data-testid="itinerary-map-empty"
-        class="flex h-full min-h-[340px] flex-col items-center justify-center gap-3 px-6 py-10 text-center"
+        class="flex h-full min-h-[200px] w-full flex-col items-center justify-center gap-2.5 px-6 py-6 text-center lg:min-h-0"
       >
         <div
-          class="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-white text-[#0F766E] shadow-xs"
+          class="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-white text-[#0F766E] shadow-xs"
         >
-          <MapPin class="h-6 w-6" aria-hidden="true" />
+          <MapPin class="h-5 w-5" aria-hidden="true" />
         </div>
         <div class="space-y-1">
           <p class="text-sm font-semibold text-[#0F172A]">暂无行程坐标数据</p>
@@ -676,18 +999,19 @@ onBeforeUnmount(() => {
         v-show="hasMapData && mapMode === 'amap'"
         ref="amapContainerRef"
         data-testid="amap-live-container"
-        class="h-full min-h-[360px] w-full"
+        class="h-full min-h-[200px] w-full lg:min-h-0"
       />
 
       <!-- Interactive Coordinate SVG Topology Fallback -->
       <div
         v-if="hasMapData && mapMode !== 'amap'"
-        class="relative flex h-full min-h-[360px] w-full flex-col justify-between p-3"
+        class="relative flex h-full min-h-[200px] w-full flex-col p-2 lg:min-h-0"
       >
         <svg
           data-testid="itinerary-svg-map"
           :viewBox="`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`"
-          class="h-full w-full flex-1 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]"
+          preserveAspectRatio="xMidYMid meet"
+          class="h-full min-h-0 w-full flex-1 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]"
           role="img"
           aria-label="行程真实坐标 SVG 拓扑地图"
         >
@@ -761,7 +1085,7 @@ onBeforeUnmount(() => {
             :data-poi-id="hotelProjected.hotel.poi_id"
             :aria-label="`酒店锚点：${hotelProjected.hotel.name}`"
             :aria-pressed="hotelProjected.isSelected"
-            class="cursor-pointer outline-none"
+            class="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0F766E]"
             @click="handleSelectPoi(hotelProjected.hotel.poi_id, 0)"
             @keydown.enter.prevent="handleSelectPoi(hotelProjected.hotel.poi_id, 0)"
             @keydown.space.prevent="handleSelectPoi(hotelProjected.hotel.poi_id, 0)"
@@ -824,7 +1148,7 @@ onBeforeUnmount(() => {
             :data-is-meal="marker.isMeal ? 'true' : 'false'"
             :aria-label="marker.ariaLabel"
             :aria-pressed="marker.isSelected"
-            class="cursor-pointer outline-none"
+            class="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0F766E]"
             @click="handleSelectPoi(marker.poiId, marker.dayIndex)"
             @keydown.enter.prevent="handleSelectPoi(marker.poiId, marker.dayIndex)"
             @keydown.space.prevent="handleSelectPoi(marker.poiId, marker.dayIndex)"
@@ -899,50 +1223,50 @@ onBeforeUnmount(() => {
     <div
       v-if="hasMapData && selectedPoiDetails"
       data-testid="map-selected-detail"
-      class="mx-3 my-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs shadow-2xs"
+      class="mx-2.5 my-1.5 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs shadow-2xs"
     >
-      <div class="flex items-center gap-2">
+      <div class="flex min-w-0 items-center gap-2">
         <span
           class="h-2.5 w-2.5 shrink-0 rounded-full"
           :style="{ backgroundColor: selectedPoiDetails.color }"
           aria-hidden="true"
         />
-        <span class="font-semibold text-[#0F172A]">{{
+        <span class="truncate font-semibold text-[#0F172A]">{{
           selectedPoiDetails.name
         }}</span>
         <span
-          class="rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] text-[#475569]"
+          class="shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] text-[#475569]"
         >
           {{ selectedPoiDetails.subtitle }}
         </span>
       </div>
-      <div class="flex items-center gap-3 text-[#475569] tabular-nums">
+      <div class="flex shrink-0 items-center gap-2.5 text-[#475569] tabular-nums">
         <span>{{ selectedPoiDetails.timeRange }}</span>
-        <span class="max-w-[220px] truncate">{{ selectedPoiDetails.address }}</span>
+        <span class="max-w-[200px] truncate">{{ selectedPoiDetails.address }}</span>
       </div>
     </div>
 
     <!-- Bottom Legend -->
     <footer
       v-if="hasMapData"
-      class="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-white px-4 py-2 text-xs text-[#475569]"
+      class="flex shrink-0 items-center justify-between gap-3 overflow-x-auto whitespace-nowrap border-t border-[#E2E8F0] bg-white px-3 py-1.5 text-[11px] text-[#475569]"
     >
-      <div class="flex flex-wrap items-center gap-4">
-        <span class="inline-flex items-center gap-1.5">
-          <MapPin class="h-3.5 w-3.5 text-[#0F766E]" aria-hidden="true" />
+      <div class="flex shrink-0 items-center gap-3">
+        <span class="inline-flex items-center gap-1">
+          <MapPin class="h-3 w-3 text-[#0F766E]" aria-hidden="true" />
           <span>景点圆标（按天着色）</span>
         </span>
-        <span class="inline-flex items-center gap-1.5">
-          <Utensils class="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
+        <span class="inline-flex items-center gap-1">
+          <Utensils class="h-3 w-3 text-[#D97706]" aria-hidden="true" />
           <span>餐饮菱标</span>
         </span>
-        <span class="inline-flex items-center gap-1.5">
-          <Hotel class="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+        <span class="inline-flex items-center gap-1">
+          <Hotel class="h-3 w-3 text-[#2563EB]" aria-hidden="true" />
           <span>锚定酒店</span>
         </span>
       </div>
 
-      <div v-if="itinerary && itinerary.days.length > 0" class="flex items-center gap-2">
+      <div v-if="itinerary && itinerary.days.length > 0" class="flex shrink-0 items-center gap-2">
         <span
           v-for="day in itinerary.days"
           :key="`legend-day-${day.day_index}`"

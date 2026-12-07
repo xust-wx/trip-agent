@@ -184,7 +184,7 @@ export async function getRunEventsJson(
   runId: string,
   after = 0,
 ): Promise<RunEventsResponse> {
-  const safeAfter = Math.max(0, after)
+  const safeAfter = Number.isFinite(after) ? Math.max(0, Math.floor(after)) : 0
   return apiJson<RunEventsResponse>(
     `/api/v1/trips/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/events?after=${safeAfter}&format=json`,
   )

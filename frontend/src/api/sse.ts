@@ -163,7 +163,7 @@ export async function streamReplayEvents(
   afterSeq: number,
   handlers: SseStreamHandlers,
 ): Promise<void> {
-  const safeAfter = Math.max(0, afterSeq)
+  const safeAfter = Number.isFinite(afterSeq) ? Math.max(0, Math.floor(afterSeq)) : 0
   const response = await apiFetch(
     `/api/v1/trips/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/events?after=${safeAfter}&format=sse`,
     {

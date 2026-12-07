@@ -122,6 +122,8 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
 
   let workspaceEpoch = 0
   let sessionCounter = 0
+  let cancelTokenCounter = 0
+  let activeCancelToken = 0
   let activeSession: StreamSessionControl | null = null
   let lastSeqRunId: string | null = null
 
@@ -297,8 +299,20 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
         const availableDays = ev.itinerary.days.map((d) => d.day_index)
         if (availableDays.length === 0) {
           selectedDayIndex.value = 1
-        } else if (!availableDays.includes(selectedDayIndex.value)) {
+        } else if (
+          selectedDayIndex.value !== 0 &&
+          !availableDays.includes(selectedDayIndex.value)
+        ) {
           selectedDayIndex.value = availableDays[0]
+        }
+        if (selectedPoiId.value) {
+          const hotelMatches = ev.itinerary.hotel_anchor?.poi_id === selectedPoiId.value
+          const stopMatches = ev.itinerary.days.some((day) =>
+            day.stops.some((stop) => stop.poi.poi_id === selectedPoiId.value),
+          )
+          if (!hotelMatches && !stopMatches) {
+            selectedPoiId.value = null
+          }
         }
         syncTripSummaryFromItinerary(ev.thread_id, ev.itinerary)
         break
@@ -320,6 +334,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       }
 
       case 'error': {
+        streamingText.value = ''
         streamError.value = ev.message || ev.code || '规划执行过程中发生错误'
         activeRunId.value = null
         isStreaming.value = false
@@ -459,6 +474,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
           if (detail.status === 'failed' && !streamError.value) {
             streamError.value = '规划任务已结束但执行失败，请查看详情或重试。'
           }
+          void loadTripTraces(tid)
           return
         }
         activeRunId.value = detail.active_run_id
@@ -536,6 +552,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       terminalReceived: false,
     }
     activeSession = session
+    activeCancelToken = 0
     isStreaming.value = true
     isCancelling.value = false
 
@@ -584,6 +601,9 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       if (isSessionCurrent(session)) {
         isStreaming.value = false
         isCancelling.value = false
+        if (streamingText.value) {
+          streamingText.value = ''
+        }
         if (session.terminalReceived || isSessionStopRequested(session)) {
           activeRunId.value = null
         }
@@ -593,6 +613,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
   }
 
   function resetWorkspaceCanvas(): void {
+    activeCancelToken = 0
     activeThreadId.value = null
     activeRunId.value = null
     lastSeq.value = 0
@@ -745,6 +766,9 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     if (currentSession) {
       currentSession.stopRequestedRunId = targetRunId
     }
+    const cancelEpoch = workspaceEpoch
+    const myCancelToken = ++cancelTokenCounter
+    activeCancelToken = myCancelToken
     isCancelling.value = true
 
     try {
@@ -798,7 +822,10 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
         }
       }
     } finally {
-      isCancelling.value = false
+      if (activeCancelToken === myCancelToken && cancelEpoch === workspaceEpoch) {
+        isCancelling.value = false
+        activeCancelToken = 0
+      }
     }
   }
 

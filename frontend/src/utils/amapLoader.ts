@@ -56,7 +56,17 @@ export function loadAMapSdk(
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let failed = false
+  let scriptEl: HTMLScriptElement | null = null
+
   const loadPromise = new Promise<any | null>((resolve) => {
+    const handleFailure = () => {
+      failed = true
+      loaderCache.delete(cacheKey)
+      scriptEl?.remove()
+      resolve(null)
+    }
+
     try {
       // Must be written BEFORE appending the AMap 2.0 script tag
       window._AMapSecurityConfig = {
@@ -64,24 +74,31 @@ export function loadAMapSdk(
       }
 
       const script = document.createElement('script')
+      scriptEl = script
       script.type = 'text/javascript'
       script.async = true
       script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(trimmedKey)}`
 
       script.onload = () => {
-        resolve(window.AMap ?? null)
+        if (window.AMap) {
+          resolve(window.AMap)
+        } else {
+          handleFailure()
+        }
       }
 
       script.onerror = () => {
-        resolve(null)
+        handleFailure()
       }
 
       document.head.appendChild(script)
     } catch {
-      resolve(null)
+      handleFailure()
     }
   })
 
-  loaderCache.set(cacheKey, loadPromise)
+  if (!failed) {
+    loaderCache.set(cacheKey, loadPromise)
+  }
   return loadPromise
 }

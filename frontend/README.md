@@ -17,7 +17,7 @@ TripAgent Phase 4B 交互式多智能体行程规划工作台前端，基于 **V
 ## 1. 安装依赖
 
 ```powershell
-cd D:\Code\Projects\PyProjects\trip-agent\frontend
+cd frontend
 npm install
 ```
 
@@ -61,7 +61,7 @@ VITE_AMAP_SECURITY_JS_CODE=
 ### 终端 1：启动后端 API 服务
 
 ```powershell
-cd D:\Code\Projects\PyProjects\trip-agent\backend
+cd backend
 .\.venv\Scripts\python.exe -m trip_agent.main
 ```
 
@@ -71,7 +71,7 @@ cd D:\Code\Projects\PyProjects\trip-agent\backend
 ### 终端 2：启动前端开发服务器
 
 ```powershell
-cd D:\Code\Projects\PyProjects\trip-agent\frontend
+cd frontend
 npm run dev
 ```
 
@@ -82,7 +82,7 @@ npm run dev
 
 ## 4. 测试、类型检查与构建门禁
 
-`package.json` 提供以下脚本（在 `D:\Code\Projects\PyProjects\trip-agent\frontend` 下执行）：
+`package.json` 提供以下脚本（在仓库根目录下的 `frontend/` 中执行）：
 
 ```powershell
 # 运行 Vitest 单元测试（对应 package.json 中 "vitest run"）
@@ -95,7 +95,7 @@ npm run build
 npm run preview
 ```
 
-如需在提交前同步复核后端代码规范与回归测试，可在 `D:\Code\Projects\PyProjects\trip-agent\backend` 下依次执行（PowerShell 5.1 语法）：
+如需在提交前同步复核后端代码规范与回归测试，可在仓库根目录下的 `backend/` 中依次执行（PowerShell 5.1 语法）：
 
 ```powershell
 .\.venv\Scripts\python.exe -m ruff format --check src tests scripts ..\eval; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

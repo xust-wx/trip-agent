@@ -215,7 +215,7 @@ function handleRevise(): void {
               <span class="rounded bg-white px-1.5 py-0.5 ring-1 ring-[#E2E8F0]">
                 {{ poi.indoor ? '室内' : '室外' }}
               </span>
-              <span v-if="poi.rating !== null" class="inline-flex items-center gap-0.5 tabular-nums">
+              <span v-if="poi.rating != null" class="inline-flex items-center gap-0.5 tabular-nums">
                 <Star class="h-3 w-3 text-[#D97706]" aria-hidden="true" />
                 <span>{{ poi.rating.toFixed(1) }}</span>
               </span>
@@ -273,7 +273,7 @@ function handleRevise(): void {
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-xs font-semibold text-[#0F172A]">{{ hotel.name }}</span>
               <div class="flex items-center gap-2 text-[11px] text-[#475569]">
-                <span v-if="hotel.rating !== null" class="inline-flex items-center gap-0.5 tabular-nums">
+                <span v-if="hotel.rating != null" class="inline-flex items-center gap-0.5 tabular-nums">
                   <Star class="h-3 w-3 text-[#D97706]" aria-hidden="true" />
                   <span>{{ hotel.rating.toFixed(1) }}</span>
                 </span>
@@ -282,7 +282,7 @@ function handleRevise(): void {
                 </span>
               </div>
             </div>
-            <p v-if="hotel.address" class="truncate text-[11px] text-[#64748B]">
+            <p v-if="hotel.address" class="truncate text-[11px] text-[#475569]">
               {{ hotel.address }}
             </p>
           </div>

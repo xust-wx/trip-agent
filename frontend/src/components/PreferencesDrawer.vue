@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertCircle, Loader2, RotateCcw, Save, SlidersHorizontal, X } from 'lucide-vue-next'
 import type {
   BudgetScope,
@@ -37,6 +37,9 @@ const budgetScope = ref<BudgetScope>('total')
 const dietaryText = ref<string>('')
 const preferencesText = ref<string>('')
 const avoidText = ref<string>('')
+const validationError = ref<string | null>(null)
+
+const displayError = computed<string | null>(() => validationError.value || props.error)
 
 const PACE_OPTIONS: ReadonlyArray<{ value: PaceMode; label: string }> = [
   { value: 'relaxed', label: '轻松慢游' },
@@ -60,7 +63,28 @@ function syncFromPreferences(prefs: UserPreferences | null): void {
   dietaryText.value = (prefs?.dietary_restrictions ?? []).join(', ')
   preferencesText.value = (prefs?.preferences ?? []).join(', ')
   avoidText.value = (prefs?.avoid ?? []).join(', ')
+  validationError.value = null
 }
+
+function handleKeydown(event: KeyboardEvent): void {
+  if (props.open && event.key === 'Escape') {
+    emit('close')
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
+})
+
+watch(budgetCny, () => {
+  if (validationError.value) {
+    validationError.value = null
+  }
+})
 
 watch(
   () => [props.open, props.preferences] as const,
@@ -87,14 +111,23 @@ function parseTagList(raw: string): string[] {
 
 function handleSave(): void {
   if (props.saving) return
+  validationError.value = null
   const budgetStr = String(budgetCny.value ?? '').trim()
-  const parsedBudget = budgetStr ? Number(budgetStr) : null
+  let resolvedBudget: number | null = null
+  if (budgetStr) {
+    const parsedBudget = Number(budgetStr)
+    if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) {
+      validationError.value = '预算参考必须为大于 0 的数字，或留空表示不限预算。'
+      return
+    }
+    resolvedBudget = parsedBudget
+  }
   const payload: UserPreferencesUpdate = {
     origin_city: originCity.value.trim() || null,
     travelers: travelers.value.trim() || null,
     pace: pace.value,
     transport_mode: transportMode.value,
-    budget_cny: parsedBudget !== null && !Number.isNaN(parsedBudget) ? parsedBudget : null,
+    budget_cny: resolvedBudget,
     budget_scope: budgetScope.value,
     dietary_restrictions: parseTagList(dietaryText.value),
     preferences: parseTagList(preferencesText.value),
@@ -144,12 +177,12 @@ function handleSave(): void {
       >
         <div class="flex-1 space-y-4 p-4">
           <div
-            v-if="error"
+            v-if="displayError"
             role="alert"
             class="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#B91C1C]"
           >
             <AlertCircle class="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" aria-hidden="true" />
-            <span class="min-w-0 flex-1 leading-relaxed">{{ error }}</span>
+            <span class="min-w-0 flex-1 leading-relaxed">{{ displayError }}</span>
           </div>
 
           <p class="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
@@ -240,7 +273,7 @@ function handleSave(): void {
                 id="pref-budget-cny"
                 v-model="budgetCny"
                 type="number"
-                min="0"
+                min="1"
                 step="100"
                 data-testid="pref-budget-cny"
                 placeholder="例如：3000"
@@ -254,7 +287,7 @@ function handleSave(): void {
                 <button
                   type="button"
                   data-testid="pref-budget-scope-total"
-                  class="cursor-pointer rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors"
+                  class="cursor-pointer rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
                   :class="
                     budgetScope === 'total'
                       ? 'border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]'
@@ -267,7 +300,7 @@ function handleSave(): void {
                 <button
                   type="button"
                   data-testid="pref-budget-scope-per_person"
-                  class="cursor-pointer rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors"
+                  class="cursor-pointer rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
                   :class="
                     budgetScope === 'per_person'
                       ? 'border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]'
@@ -333,7 +366,7 @@ function handleSave(): void {
             data-testid="pref-reset-btn"
             :disabled="saving"
             class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#475569] transition-colors hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-            @click="emit('reset')"
+            @click="validationError = null; emit('reset')"
           >
             <RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
             <span>恢复默认</span>

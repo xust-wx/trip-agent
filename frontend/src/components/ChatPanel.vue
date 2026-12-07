@@ -222,7 +222,10 @@ watch(
           class="space-y-2 rounded-2xl rounded-tl-xs border border-[#99F6E4] bg-white px-4 py-3 text-xs leading-relaxed text-[#0F172A] shadow-2xs"
         >
           <SafeMarkdown :content="streamingText" />
-          <span class="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F766E]">
+          <span
+            v-if="isStreaming"
+            class="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F766E]"
+          >
             <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
             <span>正在生成攻略摘要...</span>
           </span>

@@ -394,5 +394,9 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     await wrapper.setProps({ isStreaming: true })
     await wrapper.find('[data-testid="chat-stop-btn"]').trigger('click')
     expect(wrapper.emitted('stop')).toBeTruthy()
+
+    // 当 isStreaming=false 时，即使有残留 streamingText，也不得显示“正在生成攻略摘要...”spinner
+    await wrapper.setProps({ isStreaming: false, streamingText: '残留文本' })
+    expect(wrapper.text()).not.toContain('正在生成攻略摘要...')
   })
 })
