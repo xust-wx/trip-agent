@@ -1,0 +1,588 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import App from '../../App.vue'
+import TimelineTab from '../TimelineTab.vue'
+import LogisticsTab from '../LogisticsTab.vue'
+import OptimizationTab from '../OptimizationTab.vue'
+import PreferencesDrawer from '../PreferencesDrawer.vue'
+import TraceDrawer from '../TraceDrawer.vue'
+import type {
+  BaselineMetrics,
+  GroundedPOI,
+  RunTraceRecord,
+  RunTraceSummary,
+  TripItinerary,
+  UserPreferences,
+} from '../../types/api'
+
+const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
+
+function makePoi(overrides: Partial<GroundedPOI> = {}): GroundedPOI {
+  return {
+    poi_id: 'poi-1',
+    name: '西湖风景名胜区',
+    city: '杭州',
+    address: '西湖区龙井路1号',
+    location: { lng: 120.148, lat: 30.242 },
+    category: 'scenic',
+    rating: 4.9,
+    open_window: { open_minute: 480, close_minute: 1080 },
+    closed_weekdays: [],
+    suggested_duration_min: 120,
+    estimated_cost_cny: 0,
+    price_source: 'amap_verified',
+    price_confidence: 'high',
+    priority: 1,
+    indoor: false,
+    source: 'amap_mcp',
+    raw_metadata: {},
+    ...overrides,
+  }
+}
+
+function makeItinerary(overrides: Partial<TripItinerary> = {}): TripItinerary {
+  const poi1 = makePoi({ poi_id: 'poi-1', name: '西湖风景名胜区', estimated_cost_cny: 0 })
+  const poi2 = makePoi({
+    poi_id: 'poi-2',
+    name: '楼外楼（孤山路店）',
+    category: 'food',
+    estimated_cost_cny: 160,
+    price_source: 'llm_estimated',
+    price_confidence: 'medium',
+  })
+  const hotel = makePoi({
+    poi_id: 'hotel-1',
+    name: '杭州西湖国宾馆',
+    category: 'hotel',
+    address: '西湖区杨公堤18号',
+    rating: 4.8,
+    estimated_cost_cny: 680,
+    price_source: 'default_heuristic',
+    price_confidence: 'low',
+    indoor: true,
+  })
+
+  return {
+    request: {
+      destination: '杭州',
+      days: 2,
+      start_date: '2026-05-01',
+      origin_city: '上海',
+      budget_cny: 3000,
+      budget_scope: 'total',
+      traveler_count: 2,
+      travelers: '情侣',
+      pace: 'balanced',
+      transport_mode: 'transit',
+      day_start_minute: 540,
+      day_end_minute: 1260,
+      must_visit: ['西湖'],
+      avoid: [],
+      preferences: ['人文历史'],
+      dietary_restrictions: [],
+      hotel_name: '杭州西湖国宾馆',
+      return_departure_minute: null,
+      return_hub: null,
+    },
+    hotel_anchor: hotel,
+    logistics: {
+      origin_city: '上海',
+      intercity_options: [
+        {
+          mode: '高铁',
+          duration: '约 1 小时',
+          cost_cny: 73,
+          summary: '上海虹桥站 -> 杭州东站，班次密集',
+        },
+      ],
+      hub_transfer_tips: '杭州东站乘坐地铁1号线直达西湖文化广场或龙翔桥站',
+      estimated_intercity_cost_cny: 146,
+    },
+    days: [
+      {
+        day_index: 1,
+        date: '2026-05-01',
+        weekday: 5,
+        theme: '西湖湖滨经典漫步',
+        stops: [
+          {
+            poi: poi1,
+            arrival_minute: 540,
+            departure_minute: 690,
+            wait_minute: 0,
+            transit_from_prev: null,
+            meal_slot: null,
+            notes: '清晨人少，适合沿着白堤散步',
+          },
+          {
+            poi: poi2,
+            arrival_minute: 710,
+            departure_minute: 800,
+            wait_minute: 10,
+            transit_from_prev: {
+              from_poi_id: 'poi-1',
+              to_poi_id: 'poi-2',
+              mode: 'walking',
+              distance_m: 950,
+              duration_min: 15,
+              polyline: [],
+              source: 'amap_mcp',
+            },
+            meal_slot: 'lunch',
+            notes: '体验经典杭帮菜西湖醋鱼',
+          },
+        ],
+        total_transit_min: 15,
+        total_distance_m: 950,
+        estimated_cost_cny: 160,
+      },
+      {
+        day_index: 2,
+        date: '2026-05-02',
+        weekday: 6,
+        theme: '灵隐禅意与龙井茶园',
+        stops: [
+          {
+            poi: makePoi({
+              poi_id: 'poi-3',
+              name: '灵隐寺',
+              estimated_cost_cny: 75,
+            }),
+            arrival_minute: 570,
+            departure_minute: 720,
+            wait_minute: 0,
+            transit_from_prev: null,
+            meal_slot: null,
+            notes: '建议提前预约飞来峰门票',
+          },
+        ],
+        total_transit_min: 35,
+        total_distance_m: 8200,
+        estimated_cost_cny: 75,
+      },
+    ],
+    weather: [
+      {
+        date: '2026-05-01',
+        day_weather: '多云',
+        night_weather: '晴',
+        day_temp: '24',
+        night_temp: '15',
+        temp_max_c: 24,
+        temp_min_c: 15,
+        precipitation_prob: 15,
+        precipitation_mm: 0,
+        suitability_score: 92,
+        confidence: 'medium',
+        is_rainy: false,
+      },
+      {
+        date: '2026-05-02',
+        day_weather: '小雨',
+        night_weather: '阴',
+        day_temp: '20',
+        night_temp: '14',
+        temp_max_c: 20,
+        temp_min_c: 14,
+        precipitation_prob: 65,
+        precipitation_mm: 4.5,
+        suitability_score: 72,
+        confidence: 'climate_only',
+        is_rainy: true,
+      },
+    ],
+    violations: [
+      {
+        code: 'TIGHT_TRANSFER',
+        severity: 'warning',
+        day_index: 1,
+        poi_name: '楼外楼（孤山路店）',
+        message: '午高峰可能存在 10 分钟等位缓冲',
+      },
+      {
+        code: 'CLOSED_DAY',
+        severity: 'error',
+        day_index: 2,
+        poi_name: '某闭馆景点',
+        message: '与周一闭馆时间冲突，需调整顺序',
+      },
+    ],
+    metrics: {
+      total_candidates: 12,
+      grounded_count: 11,
+      poi_grounded_rate: 0.917,
+      itinerary_grounded_rate: 1.0,
+      total_transit_min: 50,
+      avg_transit_per_stop_min: 16.7,
+      total_distance_km: 9.15,
+      violation_count: 0,
+      baseline_transit_min: 82,
+      transit_saved_percent: 39.0,
+      baselines: [
+        {
+          baseline_name: '无序贪心基线',
+          total_transit_min: 82,
+          avg_transit_per_stop_min: 27.3,
+          violation_count: 2,
+          grounded_rate: 0.78,
+        },
+        {
+          baseline_name: '纯LLM直出基线',
+          total_transit_min: 95,
+          avg_transit_per_stop_min: 31.6,
+          violation_count: 3,
+          grounded_rate: 0.62,
+        },
+      ],
+    },
+    sources: [
+      { title: '杭州文旅官方攻略', url: 'https://travel.hangzhou.example.com/guide' },
+      { title: '恶意脚本来源', url: 'javascript:alert(1)' },
+      { title: '危险DataURI', url: 'data:text/html,<script>alert(1)</script>' },
+    ],
+    summary_markdown:
+      '## 行程亮点\n- **Day 1**：西湖经典环线，参考 [官方导览](https://hangzhou.example.com) 与 [危险注入](javascript:alert(2))\n- <img src=x onerror=alert(1)> 安全纯文本展示',
+  }
+}
+
+describe('TabsAndDrawers', () => {
+  it('test_timeline_tab_shows_weather_confidence_stops_and_safe_source_links', async () => {
+    const itinerary = makeItinerary()
+    const wrapper = mount(TimelineTab, {
+      props: {
+        itinerary,
+        selectedDayIndex: 1,
+        selectedPoiId: 'poi-2',
+      },
+    })
+
+    const text = wrapper.text()
+    expect(EMOJI_RE.test(text)).toBe(false)
+
+    // 天气信心度徽章
+    expect(text).toContain('远期气象参考')
+    expect(text).toContain('气候特征参考')
+    expect(text).toContain('多云')
+
+    // 约束告警
+    expect(text).toContain('午高峰可能存在 10 分钟等位缓冲')
+    expect(text).toContain('与周一闭馆时间冲突，需调整顺序')
+
+    // 时间轴站点与时间格式化
+    expect(text).toContain('西湖风景名胜区')
+    expect(text).toContain('09:00')
+    expect(text).toContain('11:30')
+    expect(text).toContain('楼外楼（孤山路店）')
+    expect(text).toContain('11:50')
+
+    // 选中 POI 高亮
+    const selectedStopBtn = wrapper.find('[data-poi-id="poi-2"]')
+    expect(selectedStopBtn.exists()).toBe(true)
+    expect(selectedStopBtn.attributes('data-selected')).toBe('true')
+
+    // 点击站点触发 select-poi
+    await wrapper.find('[data-poi-id="poi-1"]').trigger('click')
+    expect(wrapper.emitted('select-poi')).toEqual([['poi-1', 1]])
+
+    // 切换天数触发 select-day
+    const day2Tab = wrapper.find('[data-day-tab="2"]')
+    expect(day2Tab.exists()).toBe(true)
+    await day2Tab.trigger('click')
+    expect(wrapper.emitted('select-day')).toEqual([[2]])
+
+    // 安全渲染 Markdown 与外部来源链接 XSS 防护
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.html()).not.toContain('<img')
+    expect(wrapper.html()).toContain('&lt;img')
+    const anchors = wrapper.findAll('a')
+    const hrefs = anchors.map((a) => a.attributes('href'))
+    expect(hrefs).toContain('https://travel.hangzhou.example.com/guide')
+    expect(hrefs).toContain('https://hangzhou.example.com')
+    for (const anchor of anchors) {
+      const href = anchor.attributes('href') ?? ''
+      expect(href.startsWith('https://') || href.startsWith('http://')).toBe(true)
+      expect(anchor.attributes('target')).toBe('_blank')
+      expect(anchor.attributes('rel')).toContain('noopener')
+      expect(anchor.attributes('rel')).toContain('noreferrer')
+    }
+    expect(text).toContain('恶意脚本来源')
+    expect(text).toContain('危险DataURI')
+  })
+
+  it('test_logistics_tab_quick_origin_fill_emits_patch_payload', async () => {
+    const itinerary = makeItinerary()
+    itinerary.request.origin_city = null
+    itinerary.logistics = {
+      origin_city: null,
+      intercity_options: [
+        {
+          mode: '动车/高铁',
+          duration: '2.5 小时',
+          cost_cny: 180,
+          summary: '直达杭州东站',
+        },
+      ],
+      hub_transfer_tips: '建议落地后乘坐机场快线',
+      estimated_intercity_cost_cny: 360,
+    }
+
+    const wrapper = mount(LogisticsTab, {
+      props: {
+        itinerary,
+        updating: false,
+      },
+    })
+
+    const text = wrapper.text()
+    expect(EMOJI_RE.test(text)).toBe(false)
+    expect(text).toContain('杭州西湖国宾馆')
+    expect(text).toContain('建议落地后乘坐机场快线')
+    expect(text).toContain('高德核验')
+    expect(text).toContain('智能估算')
+    expect(text).toContain('待核实')
+
+    const originInput = wrapper.find('input[data-testid="origin-city-input"]')
+    expect(originInput.exists()).toBe(true)
+    await originInput.setValue('  南京  ')
+
+    const savePrefCheckbox = wrapper.find('input[data-testid="save-origin-pref-checkbox"]')
+    expect(savePrefCheckbox.exists()).toBe(true)
+    expect((savePrefCheckbox.element as HTMLInputElement).checked).toBe(true)
+
+    await wrapper.find('form[data-testid="origin-form"]').trigger('submit.prevent')
+    expect(wrapper.emitted('update-origin')).toEqual([['南京', true]])
+
+    await savePrefCheckbox.setValue(false)
+    await originInput.setValue('苏州')
+    await wrapper.find('form[data-testid="origin-form"]').trigger('submit.prevent')
+    expect(wrapper.emitted('update-origin')?.[1]).toEqual(['苏州', false])
+  })
+
+  it('test_optimization_tab_renders_metrics_and_baseline_comparison', () => {
+    const itinerary = makeItinerary()
+    const baselines: BaselineMetrics[] = itinerary.metrics.baselines
+
+    const wrapper = mount(OptimizationTab, {
+      props: {
+        itinerary,
+        baselines,
+      },
+    })
+
+    const text = wrapper.text()
+    expect(EMOJI_RE.test(text)).toBe(false)
+    expect(text).toContain('100%')
+    expect(text).toContain('91.7%')
+    expect(text).toContain('50')
+    expect(text).toContain('39%')
+    expect(text).toContain('无序贪心基线')
+    expect(text).toContain('纯LLM直出基线')
+    expect(text).toContain('82')
+    expect(text).toContain('95')
+  })
+
+  it('test_preferences_drawer_saves_and_resets_preferences', async () => {
+    const prefs: UserPreferences = {
+      user_id: 'u-1',
+      origin_city: '上海',
+      travelers: '情侣',
+      pace: 'balanced',
+      budget_cny: 3000,
+      budget_scope: 'total',
+      dietary_restrictions: ['不吃辣'],
+      preferences: ['人文历史'],
+      avoid: ['网红排队'],
+      transport_mode: 'transit',
+    }
+
+    const wrapper = mount(PreferencesDrawer, {
+      props: {
+        open: true,
+        preferences: prefs,
+        saving: false,
+      },
+    })
+
+    expect(EMOJI_RE.test(wrapper.text())).toBe(false)
+
+    await wrapper.find('input[data-testid="pref-origin-city"]').setValue('北京')
+    await wrapper.find('input[data-testid="pref-budget-cny"]').setValue('4500')
+    await wrapper.find('button[data-testid="pref-pace-relaxed"]').trigger('click')
+    await wrapper.find('button[data-testid="pref-transport-driving"]').trigger('click')
+    await wrapper.find('input[data-testid="pref-dietary"]').setValue('不吃辣, 海鲜过敏')
+
+    await wrapper.find('form[data-testid="preferences-form"]').trigger('submit.prevent')
+
+    const saved = wrapper.emitted('save')
+    expect(saved).toBeTruthy()
+    expect(saved?.[0]?.[0]).toMatchObject({
+      origin_city: '北京',
+      budget_cny: 4500,
+      pace: 'relaxed',
+      transport_mode: 'driving',
+      dietary_restrictions: ['不吃辣', '海鲜过敏'],
+    })
+
+    await wrapper.find('button[data-testid="pref-reset-btn"]').trigger('click')
+    expect(wrapper.emitted('reset')).toHaveLength(1)
+
+    await wrapper.find('button[aria-label="关闭偏好设置抽屉"]').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('test_trace_drawer_renders_parallel_speedup_cache_hit_and_spans', async () => {
+    const latestTrace: RunTraceSummary = {
+      run_id: 'run-abc-123',
+      thread_id: 'thread-xyz',
+      total_elapsed_ms: 4200,
+      llm_calls: 5,
+      prompt_tokens: 1800,
+      completion_tokens: 900,
+      total_tokens: 2700,
+      worker_wall_ms: 1200,
+      worker_sum_ms: 2940,
+      parallel_speedup: 2.45,
+      cache_hits_delta: 6,
+      cache_misses_delta: 2,
+      cache_hit_rate: 0.75,
+      map_api_calls: 4,
+      repair_rounds: 1,
+      data_sources: { amap: 'live', weather: 'live' },
+      spans: [
+        {
+          node: 'intent_parser',
+          worker_id: null,
+          status: 'completed',
+          elapsed_ms: 450,
+          summary: '解析用户意图完成',
+        },
+        {
+          node: 'poi_worker',
+          worker_id: 'w-poi-1',
+          status: 'completed',
+          elapsed_ms: 1180,
+          summary: '检索并核验 12 个候选景点',
+        },
+      ],
+    }
+
+    const tracesHistory: RunTraceRecord[] = [
+      {
+        run_id: 'run-abc-123',
+        thread_id: 'thread-xyz',
+        user_id: 'u-1',
+        status: 'completed',
+        total_elapsed_ms: 4200,
+        total_tokens: 2700,
+        trace_payload: { ...latestTrace },
+        created_at: 1765000000,
+      },
+    ]
+
+    const baselines: BaselineMetrics[] = [
+      {
+        baseline_name: '无序贪心基线',
+        total_transit_min: 88,
+        avg_transit_per_stop_min: 22,
+        violation_count: 1,
+        grounded_rate: 0.8,
+      },
+    ]
+
+    const wrapper = mount(TraceDrawer, {
+      props: {
+        open: true,
+        latestTrace,
+        tracesHistory,
+        baselines,
+        loading: false,
+      },
+    })
+
+    const text = wrapper.text()
+    expect(EMOJI_RE.test(text)).toBe(false)
+    expect(text).toContain('run-abc-123')
+    expect(text).toContain('2.45x')
+    expect(text).toContain('75.0%')
+    expect(text).toContain('2700')
+    expect(text).toContain('intent_parser')
+    expect(text).toContain('poi_worker')
+    expect(text).toContain('检索并核验 12 个候选景点')
+    expect(text).toContain('无序贪心基线')
+
+    await wrapper.find('button[data-testid="trace-refresh-btn"]').trigger('click')
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
+  })
+})
+
+describe('App workbench integration', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('test_app_mounts_switches_detail_tabs_and_opens_drawers', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+      if (url.includes('/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            modes: { llm: 'mock', amap: 'mock', weather: 'mock', search: 'mock' },
+            cache_stats: {},
+            recovered_stale_runs: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/preferences')) {
+        return new Response(
+          JSON.stringify({
+            user_id: 'u-test',
+            origin_city: '上海',
+            travelers: '情侣',
+            pace: 'balanced',
+            budget_cny: 3000,
+            budget_scope: 'total',
+            dietary_restrictions: [],
+            preferences: [],
+            avoid: [],
+            transport_mode: 'transit',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ items: [], total: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+
+    const wrapper = mount(App)
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenCalled()
+    expect(EMOJI_RE.test(wrapper.text())).toBe(false)
+    expect(wrapper.text()).toContain('离线 Mock 模式')
+    expect(wrapper.text()).toContain('暂无行程时间轴')
+
+    // 切换 3 个详情 Tab
+    const tabs = wrapper.findAll('[role="tab"]')
+    expect(tabs).toHaveLength(3)
+    await tabs[1].trigger('click')
+    expect(wrapper.text()).toContain('暂无出行与住宿信息')
+    await tabs[2].trigger('click')
+    expect(wrapper.text()).toContain('暂无优化指标与基线数据')
+
+    // 打开偏好设置抽屉与运行观测抽屉
+    await wrapper.find('button[aria-label="偏好设置"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"][aria-label="偏好设置抽屉"]').exists()).toBe(true)
+    await wrapper.find('button[aria-label="关闭偏好设置抽屉"]').trigger('click')
+
+    await wrapper.find('button[aria-label="运行观测"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"][aria-label="运行观测抽屉"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+})
