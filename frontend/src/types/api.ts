@@ -69,6 +69,8 @@ export interface GroundedPOI {
   priority: number
   indoor: boolean
   source: 'amap_mcp' | 'mock' | 'search'
+  detail_url?: string
+  booking_url?: string
   raw_metadata: Record<string, unknown>
 }
 

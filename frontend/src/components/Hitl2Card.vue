@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import {
   Building2,
   Check,
+  ExternalLink,
   MapPin,
   Plus,
   RefreshCw,
@@ -11,7 +12,8 @@ import {
   Star,
   Utensils,
 } from 'lucide-vue-next'
-import type { HITL2Payload, POICategory, ResumeStreamRequest } from '../types/api'
+import type { GroundedPOI, HITL2Payload, POICategory, ResumeStreamRequest } from '../types/api'
+import { getPriceSourceShortLabel, resolveHotelLinks, type HotelLinks } from '../utils/safeRender'
 
 const props = withDefaults(
   defineProps<{
@@ -81,6 +83,10 @@ function toggleDietary(tag: string): void {
   } else {
     selectedDietary.value = [...selectedDietary.value, tag]
   }
+}
+
+function getHotelLinkPair(hotel: GroundedPOI): HotelLinks {
+  return resolveHotelLinks(hotel)
 }
 
 function addCustomDietary(): void {
@@ -250,43 +256,81 @@ function handleRevise(): void {
       </span>
 
       <div v-if="payload.hotels.length > 0" class="space-y-1.5">
-        <label
+        <div
           v-for="hotel in payload.hotels"
           :key="hotel.poi_id"
-          class="flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition-colors"
+          class="rounded-lg border p-2.5 transition-colors"
           :class="
             selectedHotelId === hotel.poi_id && !customHotel.trim()
               ? 'border-[#2563EB] bg-[#EFF6FF]/60'
               : 'border-[#E2E8F0] bg-[#F8FAFC] hover:bg-white'
           "
         >
-          <input
-            v-model="selectedHotelId"
-            type="radio"
-            name="hitl2-hotel"
-            :value="hotel.poi_id"
-            :disabled="disabled"
-            class="mt-0.5 h-4 w-4 cursor-pointer accent-[#2563EB] focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed"
-          />
+          <label class="flex cursor-pointer items-start gap-2.5">
+            <input
+              v-model="selectedHotelId"
+              type="radio"
+              name="hitl2-hotel"
+              :value="hotel.poi_id"
+              :disabled="disabled"
+              class="mt-0.5 h-4 w-4 cursor-pointer accent-[#2563EB] focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed"
+            />
 
-          <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-[#0F172A]">{{ hotel.name }}</span>
-              <div class="flex items-center gap-2 text-[11px] text-[#475569]">
-                <span v-if="hotel.rating != null" class="inline-flex items-center gap-0.5 tabular-nums">
-                  <Star class="h-3 w-3 text-[#D97706]" aria-hidden="true" />
-                  <span>{{ hotel.rating.toFixed(1) }}</span>
-                </span>
-                <span v-if="hotel.estimated_cost_cny > 0" class="tabular-nums font-medium">
-                  约 ¥{{ Math.round(hotel.estimated_cost_cny) }}/晚
-                </span>
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-[#0F172A]">{{ hotel.name }}</span>
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-[#475569]">
+                  <span v-if="hotel.rating != null" class="inline-flex items-center gap-0.5 tabular-nums">
+                    <Star class="h-3 w-3 text-[#D97706]" aria-hidden="true" />
+                    <span>{{ hotel.rating.toFixed(1) }}</span>
+                  </span>
+                  <span
+                    data-testid="hitl2-hotel-price"
+                    class="tabular-nums font-semibold text-[#0F172A]"
+                  >
+                    {{ hotel.estimated_cost_cny > 0 ? `约 ¥${Math.round(hotel.estimated_cost_cny)}/晚` : '待查实时价' }}
+                  </span>
+                  <span
+                    class="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[10px] text-[#475569]"
+                  >
+                    {{ getPriceSourceShortLabel(hotel.price_source) }}
+                  </span>
+                </div>
               </div>
+              <p v-if="hotel.address" class="truncate text-[11px] text-[#475569]">
+                {{ hotel.address }}
+              </p>
             </div>
-            <p v-if="hotel.address" class="truncate text-[11px] text-[#475569]">
-              {{ hotel.address }}
-            </p>
+          </label>
+
+          <div
+            v-if="getHotelLinkPair(hotel).amapUrl || getHotelLinkPair(hotel).bookingUrl"
+            class="mt-1.5 flex flex-wrap items-center gap-2 pl-6 text-[11px]"
+          >
+            <a
+              v-if="getHotelLinkPair(hotel).amapUrl"
+              :href="getHotelLinkPair(hotel).amapUrl!"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="hitl2-hotel-amap-link"
+              class="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 font-medium text-[#0F766E] transition-colors hover:bg-[#F0FDFA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            >
+              <ExternalLink class="h-3 w-3" aria-hidden="true" />
+              <span>高德详情</span>
+            </a>
+            <a
+              v-if="getHotelLinkPair(hotel).bookingUrl"
+              :href="getHotelLinkPair(hotel).bookingUrl!"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="hitl2-hotel-booking-link"
+              class="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-white px-2 py-0.5 font-medium text-[#1D4ED8] transition-colors hover:bg-[#EFF6FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+            >
+              <ExternalLink class="h-3 w-3" aria-hidden="true" />
+              <span>携程查价</span>
+            </a>
           </div>
-        </label>
+        </div>
       </div>
 
       <div>

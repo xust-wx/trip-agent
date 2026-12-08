@@ -389,3 +389,31 @@ async def test_delta_fetch_degrades_gracefully_on_amap_error(
     )
     assert [p.poi_id for p in out["poi_pool"]] == ["P1"]
     assert isinstance(out["hotel_pool"], list)
+
+
+def test_synthesizer_prompt_includes_hotel_confidence_and_dual_links() -> None:
+    from trip_agent.agent.nodes_plan_synth import _build_synthesizer_prompt
+    from trip_agent.schemas import TripItinerary
+
+    hotel = GroundedPOI(
+        poi_id="B0FFHPZQLT",
+        name="海岸假日酒店(杭州西湖河坊街店)",
+        city="杭州市",
+        category="hotel",
+        location=GeoPoint(lng=120.169, lat=30.243),
+        estimated_cost_cny=420.0,
+        price_source="default_heuristic",
+        price_confidence="low",
+        source="amap_mcp",
+        detail_url="https://ditu.amap.com/place/B0FFHPZQLT",
+        booking_url="https://hotels.ctrip.com/hotels/list?keyword=%E6%9D%AD%E5%B7%9E%20%E6%B5%B7%E5%B2%B8",
+    )
+    itinerary = TripItinerary(
+        request=TripRequest(destination="杭州", days=2, start_date="2026-12-14"),
+        hotel_anchor=hotel,
+        days=[],
+    )
+    prompt = _build_synthesizer_prompt(itinerary, None, [])
+    assert "约 ¥420/晚（档位参考估价，以实时预订页为准）" in prompt
+    assert "[高德地图详情](https://ditu.amap.com/place/B0FFHPZQLT)" in prompt
+    assert "[携程查实时房价](https://hotels.ctrip.com/hotels/list?keyword=" in prompt

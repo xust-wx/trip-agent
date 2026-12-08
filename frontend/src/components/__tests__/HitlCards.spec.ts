@@ -399,4 +399,49 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     await wrapper.setProps({ isStreaming: false, streamingText: '残留文本' })
     expect(wrapper.text()).not.toContain('正在生成攻略摘要...')
   })
+
+  it('renders hotel price badge and sanitized dual links in Hitl2Card', () => {
+    const payload: HITL2Payload = {
+      pois: [],
+      hotels: [
+        {
+          poi_id: 'B0FFFAKA5A',
+          name: '柠莱酒店(杭州店)',
+          city: '杭州',
+          address: '文渊路295号',
+          location: { lng: 120.33, lat: 30.31 },
+          category: 'hotel',
+          rating: 4.5,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 30,
+          estimated_cost_cny: 158,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 4,
+          indoor: true,
+          source: 'amap_mcp',
+          detail_url: 'javascript:alert(1)',
+          booking_url: 'https://hotels.ctrip.com/hotels/list?keyword=hangzhou',
+          raw_metadata: {},
+        },
+      ],
+      default_hotel_id: 'B0FFFAKA5A',
+      dietary_options: [],
+      validation_errors: [],
+    }
+
+    const wrapper = mount(Hitl2Card, { props: { payload } })
+    expect(wrapper.get('[data-testid="hitl2-hotel-price"]').text()).toContain('¥158/晚')
+    expect(wrapper.text()).toContain('高德核验')
+
+    const amapLink = wrapper.get('[data-testid="hitl2-hotel-amap-link"]')
+    expect(amapLink.attributes('href')).toBe('https://ditu.amap.com/place/B0FFFAKA5A')
+    expect(amapLink.attributes('rel')).toBe('noopener noreferrer')
+    expect(wrapper.html()).not.toContain('javascript:alert')
+
+    const bookingLink = wrapper.get('[data-testid="hitl2-hotel-booking-link"]')
+    expect(bookingLink.attributes('href')).toBe('https://hotels.ctrip.com/hotels/list?keyword=hangzhou')
+    expect(bookingLink.attributes('target')).toBe('_blank')
+  })
 })

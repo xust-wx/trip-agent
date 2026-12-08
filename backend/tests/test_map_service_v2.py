@@ -127,3 +127,79 @@ async def test_grounding_similarity_and_category_gate_rejects_hallucinations(
     assert (
         await service.ground_candidate(POICandidate(name="四季民福烤鸭", category="food"), "北京")
     ) is not None
+
+
+@pytest.mark.asyncio
+async def test_hotel_lowest_price_fallback_tier_and_dual_links(tmp_path: Path) -> None:
+    service = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m6.db")))
+
+    # 1. Mock 酒店生成搜索式高德链接 + 携程查价链接
+    mock_hotels = await service.search_category_pois("杭州", category="hotel", limit=2)
+    assert len(mock_hotels) >= 1
+    assert mock_hotels[0].detail_url.startswith("https://ditu.amap.com/search?query=")
+    assert mock_hotels[0].booking_url.startswith("https://hotels.ctrip.com/hotels/list?keyword=")
+
+    # 2. 真实 amap_mcp 酒店：提取 lowest_price="158.00" -> 高可信核验价 + place/{poi_id}
+    amap_service = MapService(
+        settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m7.db"))
+    )
+    object.__setattr__(amap_service.provider, "provider_name", "amap_mcp")
+
+    hotel_with_lowest = await amap_service._raw_to_grounded(
+        {
+            "poi_id": "B0FFFAKA5A",
+            "name": "柠莱酒店(杭州店)",
+            "city": "杭州市",
+            "location": "120.337429,30.319321",
+            "type": "住宿服务;宾馆酒店;三星级宾馆",
+            "rating": "4.0",
+            "lowest_price": "158.00",
+            "cost": "",
+        },
+        city="杭州",
+        fallback_category="hotel",
+    )
+    assert hotel_with_lowest is not None
+    assert hotel_with_lowest.estimated_cost_cny == 158.0
+    assert hotel_with_lowest.price_source == "amap_verified"
+    assert hotel_with_lowest.price_confidence == "high"
+    assert hotel_with_lowest.detail_url == "https://ditu.amap.com/place/B0FFFAKA5A"
+    assert hotel_with_lowest.booking_url.startswith("https://hotels.ctrip.com/hotels/list?keyword=")
+
+    # 3. 高德无价格酒店：按评分/星级给出低置信档位估价（绝不显示 ¥0）
+    hotel_no_price = await amap_service._raw_to_grounded(
+        {
+            "poi_id": "B0FFHPZQLT",
+            "name": "海岸假日酒店(杭州西湖河坊街店)",
+            "city": "杭州市",
+            "location": "120.169023,30.243047",
+            "type": "住宿服务;宾馆酒店;宾馆酒店",
+            "rating": "4.6",
+            "lowest_price": "",
+            "cost": "",
+        },
+        city="杭州",
+        fallback_category="hotel",
+    )
+    assert hotel_no_price is not None
+    assert hotel_no_price.estimated_cost_cny > 0
+    assert hotel_no_price.price_source == "default_heuristic"
+    assert hotel_no_price.price_confidence == "low"
+
+    # 4. 免费景点仍保持 0.0 且不生成携程酒店查价链接
+    free_scenic = await amap_service._raw_to_grounded(
+        {
+            "poi_id": "B023B0427A",
+            "name": "断桥残雪",
+            "city": "杭州市",
+            "location": "120.151111,30.258888",
+            "type": "风景名胜;风景名胜;风景名胜",
+            "cost": "0.00",
+        },
+        city="杭州",
+        fallback_category="scenic",
+    )
+    assert free_scenic is not None
+    assert free_scenic.estimated_cost_cny == 0.0
+    assert free_scenic.detail_url == "https://ditu.amap.com/place/B023B0427A"
+    assert free_scenic.booking_url == ""

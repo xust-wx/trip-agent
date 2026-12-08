@@ -408,6 +408,44 @@ describe('TabsAndDrawers', () => {
     expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(false)
   })
 
+  it('test_logistics_tab_renders_hotel_dual_links_and_closes_same_city_edit_after_update', async () => {
+    const itinerary = makeItinerary()
+    itinerary.logistics = {
+      origin_city: '上海',
+      intercity_options: [],
+      hub_transfer_tips: '地铁直达',
+      estimated_intercity_cost_cny: 450,
+    }
+    if (itinerary.hotel_anchor) {
+      itinerary.hotel_anchor.detail_url = 'https://ditu.amap.com/place/hotel-1'
+      itinerary.hotel_anchor.booking_url = 'https://hotels.ctrip.com/hotels/list?keyword=test'
+      itinerary.hotel_anchor.price_confidence = 'low'
+      itinerary.hotel_anchor.price_source = 'default_heuristic'
+    }
+
+    const wrapper = mount(LogisticsTab, {
+      props: {
+        itinerary,
+        updating: false,
+      },
+    })
+
+    const amapLink = wrapper.get('[data-testid="hotel-amap-link"]')
+    const bookingLink = wrapper.get('[data-testid="hotel-booking-link"]')
+    expect(amapLink.attributes('href')).toBe('https://ditu.amap.com/place/hotel-1')
+    expect(amapLink.attributes('rel')).toBe('noopener noreferrer')
+    expect(bookingLink.attributes('href')).toBe('https://hotels.ctrip.com/hotels/list?keyword=test')
+    expect(wrapper.text()).toContain('具体房态与实时挂牌价以预订页为准')
+
+    // 即便未改城市名（同城重新提交），updating: true -> false 后也应自动收起表单
+    await wrapper.find('[data-testid="edit-origin-btn"]').trigger('click')
+    expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(true)
+    await wrapper.find('form[data-testid="origin-form"]').trigger('submit.prevent')
+    await wrapper.setProps({ updating: true })
+    await wrapper.setProps({ updating: false })
+    expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(false)
+  })
+
   it('test_optimization_tab_renders_metrics_and_baseline_comparison', () => {
     const itinerary = makeItinerary()
     const baselines: BaselineMetrics[] = itinerary.metrics.baselines

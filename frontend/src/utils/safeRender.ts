@@ -1,3 +1,5 @@
+import type { GroundedPOI, PriceSource } from '../types/api'
+
 export type SafeMdSegment =
   | { type: 'text'; text: string }
   | { type: 'bold'; text: string }
@@ -127,4 +129,48 @@ export function parseSafeMarkdownLines(markdown: string): SafeMdLine[] {
     }
     return { kind: 'paragraph', segments: parseInlineSegments(trimmed) }
   })
+}
+
+export interface HotelLinks {
+  amapUrl: string | null
+  bookingUrl: string | null
+}
+
+/**
+ * 统一解析酒店的高德地图详情/检索外链与携程实时查价搜索外链，全部通过 sanitizeExternalUrl 协议校验。
+ */
+export function resolveHotelLinks(
+  hotel: Pick<GroundedPOI, 'poi_id' | 'name' | 'city' | 'source' | 'detail_url' | 'booking_url'>,
+): HotelLinks {
+  const cleanName = (hotel.name || '').trim()
+  const cleanCity = (hotel.city || '').trim().replace(/市$/, '')
+  const query = `${cleanCity} ${cleanName}`.trim()
+
+  const providedDetail = hotel.detail_url ? sanitizeExternalUrl(hotel.detail_url) : null
+  const providedBooking = hotel.booking_url ? sanitizeExternalUrl(hotel.booking_url) : null
+
+  let fallbackDetail: string | null = null
+  const cleanId = (hotel.poi_id || '').trim()
+  if (hotel.source === 'amap_mcp' && cleanId && !cleanId.startsWith('mock_')) {
+    fallbackDetail = sanitizeExternalUrl(`https://ditu.amap.com/place/${encodeURIComponent(cleanId)}`)
+  } else if (query) {
+    fallbackDetail = sanitizeExternalUrl(
+      `https://ditu.amap.com/search?query=${encodeURIComponent(query)}`,
+    )
+  }
+
+  const fallbackBooking = query
+    ? sanitizeExternalUrl(`https://hotels.ctrip.com/hotels/list?keyword=${encodeURIComponent(query)}`)
+    : null
+
+  return {
+    amapUrl: providedDetail ?? fallbackDetail,
+    bookingUrl: providedBooking ?? fallbackBooking,
+  }
+}
+
+export function getPriceSourceShortLabel(source: PriceSource): string {
+  if (source === 'amap_verified') return '高德核验'
+  if (source === 'llm_estimated') return '智能估算'
+  return '参考估价'
 }

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AlertTriangle,
   Compass,
+  ExternalLink,
   Hotel,
   Layers,
   MapPin,
@@ -17,6 +18,7 @@ import type {
   TripItinerary,
 } from '../types/api'
 import { loadAMapSdk } from '../utils/amapLoader'
+import { resolveHotelLinks } from '../utils/safeRender'
 
 const ROUTE_PALETTE = [
   '#0F766E',
@@ -417,13 +419,20 @@ const selectedPoiDetails = computed(() => {
   if (!props.selectedPoiId || !props.itinerary) return null
   const hotel = props.itinerary.hotel_anchor
   if (hotel && hotel.poi_id === props.selectedPoiId) {
+    const links = resolveHotelLinks(hotel)
+    const priceLabel =
+      hotel.estimated_cost_cny > 0
+        ? `约 ¥${Math.round(hotel.estimated_cost_cny)}/晚`
+        : '全程住宿基准点'
     return {
       name: hotel.name,
       subtitle: '酒店锚点',
       address: hotel.address,
-      timeRange: '全程住宿基准点',
+      timeRange: priceLabel,
       dayIndex: 0,
       color: HOTEL_COLOR,
+      amapUrl: links.amapUrl,
+      bookingUrl: links.bookingUrl,
     }
   }
   for (const day of props.itinerary.days) {
@@ -436,6 +445,8 @@ const selectedPoiDetails = computed(() => {
           timeRange: `${formatMinute(stop.arrival_minute)} - ${formatMinute(stop.departure_minute)}`,
           dayIndex: day.day_index,
           color: isMealStop(stop) ? MEAL_COLOR : getDayColor(day.day_index),
+          amapUrl: null as string | null,
+          bookingUrl: null as string | null,
         }
       }
     }
@@ -1242,7 +1253,27 @@ onBeforeUnmount(() => {
       </div>
       <div class="flex shrink-0 items-center gap-2.5 text-[#475569] tabular-nums">
         <span>{{ selectedPoiDetails.timeRange }}</span>
-        <span class="max-w-[200px] truncate">{{ selectedPoiDetails.address }}</span>
+        <span class="max-w-[160px] truncate">{{ selectedPoiDetails.address }}</span>
+        <a
+          v-if="selectedPoiDetails.amapUrl"
+          :href="selectedPoiDetails.amapUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-0.5 rounded border border-[#CBD5E1] bg-[#F8FAFC] px-1.5 py-0.5 text-[11px] font-medium text-[#0F766E] hover:bg-[#F0FDFA]"
+        >
+          <ExternalLink class="h-3 w-3" aria-hidden="true" />
+          <span>高德详情</span>
+        </a>
+        <a
+          v-if="selectedPoiDetails.bookingUrl"
+          :href="selectedPoiDetails.bookingUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-0.5 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[11px] font-medium text-[#1D4ED8] hover:bg-[#DBEAFE]"
+        >
+          <ExternalLink class="h-3 w-3" aria-hidden="true" />
+          <span>携程查价</span>
+        </a>
       </div>
     </div>
 

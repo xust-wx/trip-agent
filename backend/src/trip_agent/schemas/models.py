@@ -224,6 +224,8 @@ class GroundedPOI(BaseModel):
     priority: int = Field(default=3, ge=1, le=5)
     indoor: bool = Field(default=False, description="是否室内场所，用于雨天重规划")
     source: Literal["amap_mcp", "mock", "search"] = "amap_mcp"
+    detail_url: str = Field(default="", description="高德官方详情/检索外链")
+    booking_url: str = Field(default="", description="酒店实时查价/预订参考外链（如携程搜索）")
     raw_metadata: dict[str, Any] = Field(default_factory=dict)
 
 

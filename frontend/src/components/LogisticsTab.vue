@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import {
   CheckCircle2,
   Compass,
+  ExternalLink,
   Hotel,
   Loader2,
   MapPin,
@@ -17,6 +18,7 @@ import type {
   PriceSource,
   TripItinerary,
 } from '../types/api'
+import { resolveHotelLinks, type HotelLinks } from '../utils/safeRender'
 
 const props = withDefaults(
   defineProps<{
@@ -53,6 +55,22 @@ watch(
   },
   { immediate: true },
 )
+
+watch(
+  () => props.updating,
+  (next, prev) => {
+    if (prev && !next && currentOriginCity.value) {
+      editingExistingOrigin.value = false
+    }
+  },
+)
+
+const hotelLinks = computed<HotelLinks>(() => {
+  if (!props.itinerary?.hotel_anchor) {
+    return { amapUrl: null, bookingUrl: null }
+  }
+  return resolveHotelLinks(props.itinerary.hotel_anchor)
+})
 
 const showOriginForm = computed<boolean>(
   () => !currentOriginCity.value || editingExistingOrigin.value,
@@ -361,8 +379,13 @@ function handleOriginSubmit(): void {
 
           <div class="text-right">
             <p class="tabular-nums text-sm font-semibold text-[#0F172A]">
-              ¥{{ Math.round(itinerary.hotel_anchor.estimated_cost_cny) }}
-              <span class="text-xs font-normal text-[#475569]">/ 晚参考</span>
+              <template v-if="itinerary.hotel_anchor.estimated_cost_cny > 0">
+                {{ itinerary.hotel_anchor.price_confidence === 'low' ? '约 ' : '' }}¥{{ Math.round(itinerary.hotel_anchor.estimated_cost_cny) }}
+                <span class="text-xs font-normal text-[#475569]">/ 晚参考</span>
+              </template>
+              <template v-else>
+                待查实时价
+              </template>
             </p>
             <div class="mt-1 flex items-center justify-end gap-1.5">
               <span class="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 text-[11px] text-[#475569]">
@@ -375,6 +398,37 @@ function handleOriginSubmit(): void {
                 {{ getPriceConfidenceMeta(itinerary.hotel_anchor.price_confidence).label }}
               </span>
             </div>
+          </div>
+        </div>
+
+        <div
+          v-if="hotelLinks.amapUrl || hotelLinks.bookingUrl"
+          class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-2.5 text-xs"
+        >
+          <span class="text-[11px] text-[#64748B]">具体房态与实时挂牌价以预订页为准</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <a
+              v-if="hotelLinks.amapUrl"
+              :href="hotelLinks.amapUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="hotel-amap-link"
+              class="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F766E] transition-colors hover:bg-[#F0FDFA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            >
+              <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+              <span>高德地图详情</span>
+            </a>
+            <a
+              v-if="hotelLinks.bookingUrl"
+              :href="hotelLinks.bookingUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="hotel-booking-link"
+              class="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-xs font-medium text-[#1D4ED8] transition-colors hover:bg-[#DBEAFE] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+            >
+              <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+              <span>携程查实时房价</span>
+            </a>
           </div>
         </div>
       </section>

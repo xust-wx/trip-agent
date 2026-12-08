@@ -5,6 +5,7 @@ import difflib
 import logging
 import re
 from typing import Any, Literal
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel
@@ -188,18 +189,142 @@ def _poi_name_similarity(query: str, target_name: str, city: str = "") -> float:
     return best
 
 
-def _extract_verified_cost(merged: dict[str, Any]) -> float | None:
+def _extract_verified_cost(
+    merged: dict[str, Any], *, category: POICategory = "scenic"
+) -> float | None:
     biz_ext = _as_dict(merged.get("biz_ext"))
-    raw_cost = (
-        merged.get("cost") if merged.get("cost") not in (None, "", []) else biz_ext.get("cost")
+    business = _as_dict(merged.get("business"))
+    candidates = (
+        merged.get("cost"),
+        merged.get("lowest_price"),
+        biz_ext.get("cost"),
+        biz_ext.get("lowest_price"),
+        business.get("cost"),
+        business.get("lowest_price"),
     )
-    if raw_cost in (None, "", []):
-        return None
-    try:
-        val = float(raw_cost)
-        return val if val >= 0 else None
-    except (TypeError, ValueError):
-        return None
+    for raw_cost in candidates:
+        if raw_cost in (None, "", []):
+            continue
+        try:
+            val = float(raw_cost)
+        except (TypeError, ValueError):
+            continue
+        if category == "hotel":
+            if val > 0:
+                return val
+        elif val >= 0:
+            return val
+    return None
+
+
+_LUXURY_HOTEL_CUES: tuple[str, ...] = (
+    "五星",
+    "奢华",
+    "豪华",
+    "柏悦",
+    "四季",
+    "丽思",
+    "宝格丽",
+    "君悦",
+    "香格里拉",
+    "万豪",
+    "希尔顿",
+    "洲际",
+    "凯宾斯基",
+    "威斯汀",
+    "瑞吉",
+    "艾迪逊",
+    "悦榕庄",
+    "安缦",
+    "华尔道夫",
+)
+_MIDSCALE_HOTEL_CUES: tuple[str, ...] = (
+    "四星",
+    "高档",
+    "亚朵",
+    "全季",
+    "桔子水晶",
+    "美居",
+    "假日",
+    "皇冠",
+    "开元",
+    "维也纳国际",
+    "漫心",
+    "逸扉",
+    "智选假日",
+    "万枫",
+    "希尔顿欢朋",
+)
+_ECONOMY_HOTEL_CUES: tuple[str, ...] = (
+    "三星",
+    "经济",
+    "快捷",
+    "如家",
+    "汉庭",
+    "7天",
+    "七天",
+    "锦江之星",
+    "格林豪泰",
+    "布丁",
+    "青旅",
+    "招待所",
+    "旅馆",
+    "公寓",
+)
+
+
+def _estimate_hotel_fallback_cost(
+    name: str, type_str: str, star: str, rating: float | None
+) -> float:
+    """当高德未返回酒店最低价时，按星级/品牌/高德分类/评分给出保守参考每晚估价。"""
+    text = f"{name} {type_str} {star}".lower()
+    if any(cue in text for cue in _LUXURY_HOTEL_CUES):
+        return 850.0
+    if any(cue in text for cue in _MIDSCALE_HOTEL_CUES):
+        return 420.0
+    if any(cue in text for cue in _ECONOMY_HOTEL_CUES):
+        return 220.0
+    if rating is not None and rating >= 4.7:
+        return 450.0
+    if rating is not None and rating >= 4.4:
+        return 350.0
+    return 280.0
+
+
+def _sanitize_http_url(raw_url: Any) -> str:
+    text = str(raw_url or "").strip()
+    if text.startswith(("https://", "http://")):
+        return text
+    return ""
+
+
+def build_poi_links(
+    *,
+    poi_id: str,
+    name: str,
+    city: str,
+    source: str,
+    category: POICategory,
+) -> tuple[str, str]:
+    """生成高德详情/搜索直达链接，以及酒店专属的携程实时查价搜索链接。"""
+    clean_id = poi_id.strip()
+    clean_name = name.strip()
+    clean_city = city.strip().removesuffix("市")
+    query_text = f"{clean_city} {clean_name}".strip()
+
+    if source == "amap_mcp" and clean_id and not clean_id.startswith("mock_"):
+        detail_url = f"https://ditu.amap.com/place/{quote(clean_id, safe='')}"
+    elif clean_name:
+        detail_url = f"https://ditu.amap.com/search?query={quote(query_text)}"
+    else:
+        detail_url = ""
+
+    booking_url = (
+        f"https://hotels.ctrip.com/hotels/list?keyword={quote(query_text)}"
+        if category == "hotel" and clean_name
+        else ""
+    )
+    return detail_url, booking_url
 
 
 class TravelMatrixResult(BaseModel):
@@ -408,7 +533,9 @@ class MapService:
         except (TypeError, ValueError):
             rating = None
 
-        verified_cost = _extract_verified_cost(merged)
+        verified_cost = _extract_verified_cost(merged, category=category)
+        poi_name = str(merged.get("name") or "")
+        poi_city = str(merged.get("city") or city)
         if verified_cost is not None:
             cost_cny = verified_cost
             p_source: PriceSource = "amap_verified"
@@ -417,16 +544,40 @@ class MapService:
             cost_cny = fallback_cost
             p_source = "llm_estimated"
             p_conf = "medium"
+        elif category == "hotel":
+            cost_cny = _estimate_hotel_fallback_cost(
+                poi_name, type_str, str(merged.get("star") or ""), rating
+            )
+            p_source = "default_heuristic"
+            p_conf = "low"
         else:
             cost_cny = 0.0
             p_source = "default_heuristic"
             p_conf = "low"
 
+        poi_source: Literal["amap_mcp", "mock", "search"] = (
+            "amap_mcp" if self.mode == "amap_mcp" else "mock"
+        )
+        final_poi_id = poi_id or f"{self.mode}_{poi_name or 'poi'}"
+        default_detail_url, default_booking_url = build_poi_links(
+            poi_id=final_poi_id,
+            name=poi_name,
+            city=poi_city,
+            source=poi_source,
+            category=category,
+        )
+        detail_url = _sanitize_http_url(merged.get("detail_url")) or default_detail_url
+        booking_url = (
+            _sanitize_http_url(merged.get("booking_url")) or default_booking_url
+            if category == "hotel"
+            else ""
+        )
+
         indoor = bool(merged.get("indoor", category in ("museum", "food", "shopping", "hotel")))
         return GroundedPOI(
-            poi_id=poi_id or f"{self.mode}_{merged.get('name', 'poi')}",
-            name=str(merged.get("name") or ""),
-            city=str(merged.get("city") or city),
+            poi_id=final_poi_id,
+            name=poi_name,
+            city=poi_city,
             address=str(merged.get("address") or ""),
             location=location,
             category=category,
@@ -439,7 +590,9 @@ class MapService:
             price_confidence=p_conf,
             priority=priority,
             indoor=indoor,
-            source="amap_mcp" if self.mode == "amap_mcp" else "mock",
+            source=poi_source,
+            detail_url=detail_url,
+            booking_url=booking_url,
             raw_metadata=merged,
         )
 
