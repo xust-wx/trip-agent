@@ -1,0 +1,506 @@
+{
+  "version": "1.0",
+  "description": "L2 22-case end-to-end LangGraph + Auto-HITL benchmark suite covering 6 Chinese mock cities, Entry A/B, custom POI zero-dup-LLM recovery, partial replans, restart_trip lineage, foreign interception, return-hub cutoff, and single-worker HITL2 revise.",
+  "cases": [
+    {
+      "id": "L2-01",
+      "title": "北京4日Entry A经典文化游",
+      "city": "北京",
+      "category": "entry_a_standard",
+      "live_eligible": true,
+      "initial_message": "从上海出发，{{today+3}}去北京玩4天，想看经典历史古迹和皇家园林",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "北京",
+        "min_days": 4,
+        "max_days": 4,
+        "must_contain_names": ["故宫博物院"],
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-02",
+      "title": "杭州2日Entry A自定义景点无效拦截与零LLM恢复",
+      "city": "杭州",
+      "category": "entry_a_custom_poi",
+      "live_eligible": true,
+      "initial_message": "从南京出发，{{today+3}}去杭州玩2天，不吃辣",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [
+        {"action": "confirm", "custom_pois": ["西湖海底水晶宫"]},
+        {"action": "confirm", "max_pois": 3, "custom_pois": ["灵隐寺"]}
+      ],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "杭州",
+        "min_days": 2,
+        "max_days": 2,
+        "must_contain_names": ["灵隐寺"],
+        "verify_zero_dup_llm": true,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-03",
+      "title": "成都3日Entry A熊猫文化与不吃辣饮食过滤",
+      "city": "成都",
+      "category": "entry_a_standard",
+      "live_eligible": true,
+      "initial_message": "从重庆出发，{{today+4}}去成都玩3天，不吃辣",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "成都",
+        "min_days": 3,
+        "max_days": 3,
+        "must_contain_names": ["成都大熊猫繁育研究基地"],
+        "excluded_meal_substrings": ["火锅", "麻婆", "川菜"],
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-04",
+      "title": "西安3日Entry A秦唐历史古迹游",
+      "city": "西安",
+      "category": "entry_a_standard",
+      "live_eligible": true,
+      "initial_message": "从郑州出发，{{today+5}}去西安玩3天，重点参观历史博物馆与古迹",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "西安",
+        "min_days": 3,
+        "max_days": 3,
+        "must_contain_names": ["秦始皇帝陵博物院(兵马俑)"],
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-05",
+      "title": "厦门3日Entry A亲子慢节奏海滨游",
+      "city": "厦门",
+      "category": "entry_a_standard",
+      "live_eligible": true,
+      "initial_message": "从深圳出发，{{today+4}}去厦门玩3天，带老人亲子游节奏轻松一点",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "厦门",
+        "min_days": 3,
+        "max_days": 3,
+        "max_day_scenic_min": 330,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-06",
+      "title": "上海3日Entry A周二上博闭馆自动错峰",
+      "city": "上海",
+      "category": "entry_a_closure",
+      "live_eligible": false,
+      "initial_message": "从苏州出发，{{next_tuesday}}去上海玩3天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "上海",
+        "min_days": 3,
+        "max_days": 3,
+        "day_exclude_names": {"1": ["上海博物馆(东馆)"]},
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-07",
+      "title": "入口B模糊暖和美食推荐转HITL1自然语言修订后确认杭州",
+      "city": "杭州",
+      "category": "entry_b_recommend",
+      "live_eligible": false,
+      "initial_message": "近期想找个暖和吃美食的地方玩2天，不吃辣",
+      "hitl1_scripts": [
+        {"action": "revise", "via": "chat", "message": "还是去杭州吧"},
+        {"action": "confirm", "destination": "杭州", "start_date": "{{today+4}}", "days": 2}
+      ],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "杭州",
+        "min_days": 2,
+        "max_days": 2,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-08",
+      "title": "北京周一出发博物馆闭馆自动错峰排入第2或第3天",
+      "city": "北京",
+      "category": "museum_closure",
+      "live_eligible": false,
+      "initial_message": "{{next_monday}}去北京玩3天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "北京",
+        "min_days": 3,
+        "max_days": 3,
+        "day_exclude_names": {"1": ["故宫博物院", "中国国家博物馆"]},
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-09",
+      "title": "杭州远期第20天出发超出16天预报标注低置信气候参考",
+      "city": "杭州",
+      "category": "far_future_weather",
+      "live_eligible": false,
+      "initial_message": "{{today+20}}去杭州玩2天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "杭州",
+        "min_days": 2,
+        "max_days": 2,
+        "expect_low_weather_confidence": true,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-10",
+      "title": "杭州2日有限预算约束下自动匹配高性价比住宿与零误差完成",
+      "city": "杭州",
+      "category": "budget_constraint",
+      "live_eligible": false,
+      "initial_message": "{{today+3}}去杭州玩2天，预算2500元",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "杭州",
+        "min_days": 2,
+        "max_days": 2,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-11",
+      "title": "北京周一1日强行必去故宫不可解冲突诚实放行",
+      "city": "北京",
+      "category": "infeasible_conflict",
+      "live_eligible": false,
+      "initial_message": "{{next_monday}}去北京玩1天，必去故宫博物院",
+      "mock_seed_intent": {
+        "destination": "北京",
+        "days": 1,
+        "start_date": "{{next_monday}}",
+        "must_visit": ["故宫博物院"]
+      },
+      "hitl1_scripts": [],
+      "hitl2_scripts": [
+        {"action": "confirm", "selected_poi_names": ["故宫博物院"]}
+      ],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "北京",
+        "min_days": 1,
+        "max_days": 1,
+        "must_contain_names": ["故宫博物院"],
+        "expect_infeasible_honest": true,
+        "expected_error_codes": ["CLOSED_ON_WEEKDAY"]
+      }
+    },
+    {
+      "id": "L2-12",
+      "title": "入口B确认杭州后第2天局部调轻松加火锅并冻结第1天",
+      "city": "杭州",
+      "category": "entry_b_partial_replan",
+      "live_eligible": false,
+      "initial_message": "近期想找个暖和吃美食的地方玩2天，不吃辣",
+      "hitl1_scripts": [
+        {"action": "confirm", "destination": "杭州", "start_date": "{{today+4}}", "days": 2}
+      ],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [
+        {
+          "turn_type": "partial_edit",
+          "message": "第2天改轻松一点，我想吃火锅",
+          "verify_frozen_untouched_days": [1],
+          "verify_edit_intent": "lighter_day"
+        }
+      ],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "杭州",
+        "min_days": 2,
+        "max_days": 2,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-13",
+      "title": "杭州3日局部调轻第2天严格冻结第1天与第3天",
+      "city": "杭州",
+      "category": "partial_edit_freeze",
+      "live_eligible": false,
+      "initial_message": "{{today+3}}去杭州玩3天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [
+        {
+          "turn_type": "partial_edit",
+          "message": "第2天改轻松一点",
+          "verify_frozen_untouched_days": [1, 3],
+          "verify_edit_intent": "lighter_day"
+        }
+      ],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "杭州",
+        "min_days": 3,
+        "max_days": 3,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-14",
+      "title": "北京2日局部微调第2天新增798艺术区并冻结第1天",
+      "city": "北京",
+      "category": "partial_edit_add",
+      "live_eligible": false,
+      "initial_message": "{{today+3}}去北京玩2天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm", "max_pois": 4}],
+      "follow_up_turns": [
+        {
+          "turn_type": "partial_edit",
+          "message": "第2天加上798艺术区",
+          "verify_frozen_untouched_days": [1],
+          "verify_edit_intent": "add_poi",
+          "expected_added_name": "798艺术区"
+        }
+      ],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "北京",
+        "min_days": 2,
+        "max_days": 2,
+        "must_contain_names": ["798艺术区"],
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-15",
+      "title": "杭州2日局部微调移除指定景点并冻结未改天",
+      "city": "杭州",
+      "category": "partial_edit_remove",
+      "live_eligible": false,
+      "initial_message": "{{today+3}}去杭州玩2天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [
+        {
+          "action": "confirm",
+          "selected_poi_names": [
+            "西湖风景名胜区(断桥残雪)",
+            "灵隐寺",
+            "雷峰塔景区",
+            "河坊街历史文化街区"
+          ]
+        }
+      ],
+      "follow_up_turns": [
+        {
+          "turn_type": "partial_edit",
+          "message": "第{{day_of:雷峰塔景区}}天去掉雷峰塔景区",
+          "verify_frozen_untouched_days": ["other_than:{{day_of:雷峰塔景区}}"],
+          "verify_edit_intent": "remove_poi",
+          "expected_removed_name": "雷峰塔景区"
+        }
+      ],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "杭州",
+        "min_days": 2,
+        "max_days": 2,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-16",
+      "title": "杭州2日局部换住全季酒店并零回归保留景点编排",
+      "city": "杭州",
+      "category": "partial_edit_hotel",
+      "live_eligible": false,
+      "initial_message": "{{today+3}}去杭州玩2天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [
+        {"action": "confirm", "selected_hotel_keyword": "亚朵"}
+      ],
+      "follow_up_turns": [
+        {
+          "turn_type": "partial_edit",
+          "message": "酒店换成全季酒店(杭州武林广场店)",
+          "verify_edit_intent": "replace_hotel",
+          "expected_hotel_keyword": "全季"
+        }
+      ],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "杭州",
+        "min_days": 2,
+        "max_days": 2,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-17",
+      "title": "杭州2日完成后restart_trip子线程接力改去成都3日",
+      "city": "杭州",
+      "category": "restart_trip",
+      "live_eligible": false,
+      "initial_message": "从南京出发，{{today+3}}去杭州玩2天，不吃辣",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [
+        {
+          "turn_type": "restart_trip",
+          "message": "不去杭州了，换成去成都玩3天",
+          "expected_new_destination": "成都",
+          "expected_new_days": 3,
+          "expected_inherited_dietary": ["不吃辣"],
+          "verify_restart_lineage": true
+        }
+      ],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "成都",
+        "min_days": 3,
+        "max_days": 3,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-18",
+      "title": "北京2日完成后restart_trip子线程接力改去西安2日",
+      "city": "北京",
+      "category": "restart_trip",
+      "live_eligible": false,
+      "initial_message": "{{today+3}}去北京玩2天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [
+        {
+          "turn_type": "restart_trip",
+          "message": "不去北京了，改去西安玩2天",
+          "expected_new_destination": "西安",
+          "expected_new_days": 2,
+          "verify_restart_lineage": true
+        }
+      ],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "西安",
+        "min_days": 2,
+        "max_days": 2,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-19",
+      "title": "境外东京3日请求友好拦截并推荐国内替代城市",
+      "city": "东京",
+      "category": "unsupported_region",
+      "live_eligible": false,
+      "initial_message": "我想去东京玩3天",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expect_out_of_scope_blocked": true
+      }
+    },
+    {
+      "id": "L2-20",
+      "title": "境外曼谷4日请求友好拦截并推荐国内替代城市",
+      "city": "曼谷",
+      "category": "unsupported_region",
+      "live_eligible": false,
+      "initial_message": "计划去曼谷玩4天看看海",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expect_out_of_scope_blocked": true
+      }
+    },
+    {
+      "id": "L2-21",
+      "title": "北京2日含北京南站16点返程90分钟缓冲截断",
+      "city": "北京",
+      "category": "return_hub",
+      "live_eligible": false,
+      "initial_message": "从南京出发，{{today+3}}去北京玩2天，第2天下午16:00从北京南站返程，必去天坛公园",
+      "mock_seed_intent": {
+        "destination": "北京",
+        "days": 2,
+        "start_date": "{{today+3}}",
+        "origin_city": "南京",
+        "must_visit": ["天坛公园"],
+        "return_hub": "北京南站",
+        "return_departure_minute": 960
+      },
+      "hitl1_scripts": [],
+      "hitl2_scripts": [{"action": "confirm"}],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "北京",
+        "min_days": 2,
+        "max_days": 2,
+        "must_contain_names": ["天坛公园"],
+        "verify_return_hub_cutoff": true,
+        "max_error_violations": 0
+      }
+    },
+    {
+      "id": "L2-22",
+      "title": "上海2日HITL2自然语言单域仅刷新餐厅池不重置景点与酒店池",
+      "city": "上海",
+      "category": "hitl2_single_worker_revise",
+      "live_eligible": false,
+      "initial_message": "从南京出发，{{today+3}}去上海玩2天，不吃辣",
+      "hitl1_scripts": [],
+      "hitl2_scripts": [
+        {"action": "revise", "via": "chat", "message": "餐厅多点本地特色菜，微辣就行"},
+        {"action": "confirm"}
+      ],
+      "follow_up_turns": [],
+      "assertions": {
+        "expected_status": "completed",
+        "expected_destination": "上海",
+        "min_days": 2,
+        "max_days": 2,
+        "verify_hitl2_single_worker_revise": true,
+        "max_error_violations": 0
+      }
+    }
+  ]
+}
