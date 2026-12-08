@@ -28,6 +28,7 @@ from trip_agent.agent import (
     TripSessionRunner,
 )
 from trip_agent.core import Settings
+from trip_agent.llm import create_llm_client
 from trip_agent.observability import RunTraceSummary
 from trip_agent.schemas import (
     POICandidate,
@@ -236,8 +237,11 @@ class AutoHITLDriver:
                     if p.get("poi_id")
                     and any(w == p.get("name") or w in str(p.get("name") or "") for w in wanted)
                 ]
-                if matched_ids:
-                    script["selected_poi_ids"] = matched_ids
+                if not matched_ids:
+                    raise HITLDriverStopError(
+                        f"selected_poi_names {wanted} matched no candidates in interrupt_payload"
+                    )
+                script["selected_poi_ids"] = matched_ids
             elif max_pois is not None and "selected_poi_ids" not in script:
                 script["selected_poi_ids"] = [
                     str(p["poi_id"]) for p in pois[: int(max_pois)] if p.get("poi_id")
@@ -308,10 +312,10 @@ def _build_case_settings(
             cache_db_path=str(cache_db_path),
         )
     probe = Settings()
-    if probe.effective_llm_mode != "live":
+    if probe.effective_llm_mode != "live" or not create_llm_client(probe).is_configured:
         raise RuntimeError(
-            "mode='live' requires effective_llm_mode == 'live' (valid LLM_API_KEY and "
-            f"llm_mode != 'mock'), got llm_mode={probe.llm_mode!r}"
+            "mode='live' requires effective_llm_mode == 'live' and a configured LLM API key "
+            f"(got llm_mode={probe.llm_mode!r})"
         )
     return Settings(
         llm_mode="live",
@@ -344,6 +348,15 @@ def _find_poi_day(itinerary: TripItinerary, poi_name: str) -> int | None:
     return None
 
 
+def _require_poi_day(itinerary: TripItinerary, poi_name: str) -> int:
+    day = _find_poi_day(itinerary, poi_name)
+    if day is None:
+        raise ValueError(
+            f"Dynamic turn placeholder failed: POI '{poi_name}' not found in itinerary"
+        )
+    return day
+
+
 def _resolve_dynamic_turn(
     turn: dict[str, Any],
     itinerary: TripItinerary | None,
@@ -353,7 +366,7 @@ def _resolve_dynamic_turn(
     resolved = copy.deepcopy(turn)
     msg = str(resolved.get("message") or "")
     resolved["message"] = _DAY_OF_RE.sub(
-        lambda m: str(_find_poi_day(itinerary, m.group(1)) or 1),
+        lambda m: str(_require_poi_day(itinerary, m.group(1))),
         msg,
     )
 
@@ -367,7 +380,7 @@ def _resolve_dynamic_turn(
                 target_expr = item[len("other_than:") :]
                 if target_expr.startswith("{{day_of:") and target_expr.endswith("}}"):
                     poi_name = target_expr[9:-2]
-                    target_day = _find_poi_day(itinerary, poi_name) or 1
+                    target_day = _require_poi_day(itinerary, poi_name)
                 else:
                     target_day = int(target_expr)
                 expanded.extend(d.day_index for d in itinerary.days if d.day_index != target_day)
@@ -441,11 +454,9 @@ def _evaluate_partial_edit(
     if frozen_ok is False:
         intent_ok = False
 
-    pre_errors = sum(1 for v in pre_itinerary.violations if v.severity == "error")
     post_errors = sum(1 for v in post_itinerary.violations if v.severity == "error")
     zero_regression = (
         post_errors == 0
-        and post_errors <= pre_errors
         and post_itinerary.metrics.itinerary_grounded_rate == 1.0
         and (frozen_ok is not False)
         and hotel_order_ok
@@ -848,7 +859,12 @@ async def _execute_case_with_runner(
 
     if aborted_reason is None:
         for raw_turn in resolved.get("follow_up_turns") or []:
-            turn = _resolve_dynamic_turn(raw_turn, res.itinerary)
+            try:
+                turn = _resolve_dynamic_turn(raw_turn, res.itinerary)
+            except ValueError as exc:
+                aborted_reason = str(exc)
+                notes.append(aborted_reason)
+                break
             turn_type = turn.get("turn_type")
             pre_itinerary = res.itinerary
             parent_tid = res.thread_id
@@ -875,10 +891,11 @@ async def _execute_case_with_runner(
                 notes.extend(r_notes)
 
             if res.status == "waiting_hitl":
+                remaining_steps = max(0, max_hitl_steps - driver.hitl_steps)
                 child_driver = AutoHITLDriver(
                     hitl1_scripts=turn.get("hitl1_scripts"),
                     hitl2_scripts=turn.get("hitl2_scripts"),
-                    max_hitl_steps=max_hitl_steps,
+                    max_hitl_steps=remaining_steps,
                 )
                 try:
                     res, _, _, _ = await _run_hitl_loop(
@@ -889,11 +906,12 @@ async def _execute_case_with_runner(
                         tracer_agg=tracer_agg,
                         interrupt_sequence=interrupt_sequence,
                     )
-                    driver.hitl_steps += child_driver.hitl_steps
                 except HITLDriverStopError as exc:
                     aborted_reason = str(exc)
                     notes.append(aborted_reason)
                     break
+                finally:
+                    driver.hitl_steps += child_driver.hitl_steps
 
             if turn_type == "partial_edit" and pre_itinerary is not None:
                 i_ok, z_ok, f_ok, e_notes = _evaluate_partial_edit(

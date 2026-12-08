@@ -21,6 +21,7 @@ from l2_driver import (
     HITLDriverStopError,
     L2CaseExecution,
     L2CaseOutcome,
+    _resolve_dynamic_turn,
     resolve_case_placeholders,
     run_l2_case,
 )
@@ -68,6 +69,17 @@ def test_resolve_case_placeholders_supports_relative_dates_without_mutation() ->
     assert dt.date.fromisoformat("2026-12-14").weekday() == 0
     assert dt.date.fromisoformat("2026-12-15").weekday() == 1
     assert dt.date.fromisoformat("2026-12-11").weekday() == 4
+
+
+def test_resolve_dynamic_turn_raises_when_poi_missing() -> None:
+    from trip_agent.schemas import DayPlan, TripItinerary, TripRequest
+
+    itinerary = TripItinerary(
+        request=TripRequest(destination="杭州", days=2, start_date="2026-12-10"),
+        days=[DayPlan(day_index=1, stops=[]), DayPlan(day_index=2, stops=[])],
+    )
+    with pytest.raises(ValueError, match="not found in itinerary"):
+        _resolve_dynamic_turn({"message": "第{{day_of:不存在景点}}天去掉"}, itinerary)
 
 
 def test_l2_cases_catalog_covers_22_cases_six_cities_and_key_categories() -> None:
@@ -153,6 +165,12 @@ def test_auto_hitl_driver_consumes_scripts_and_stops_on_exhaustion() -> None:
     with pytest.raises(HITLDriverStopError, match="exhausted"):
         driver.next_resume("hitl2", {"pois": []})
 
+    bad_names_driver = AutoHITLDriver(
+        hitl2_scripts=[{"action": "confirm", "selected_poi_names": ["不存在景点"]}]
+    )
+    with pytest.raises(HITLDriverStopError, match="matched no candidates"):
+        bad_names_driver.next_resume("hitl2", {"pois": [{"poi_id": "P1", "name": "西湖"}]})
+
     capped_driver = AutoHITLDriver(max_hitl_steps=1)
     capped_driver.next_resume("hitl2", {"pois": [{"poi_id": "P1"}]})
     with pytest.raises(HITLDriverStopError, match="max_hitl_steps"):
@@ -203,6 +221,21 @@ async def test_run_l2_case_aborts_cleanly_on_max_hitl_steps_exhaustion(
 
 
 @pytest.mark.asyncio
+async def test_run_l2_case_enforces_shared_max_hitl_steps_across_follow_up_turns() -> None:
+    restart_case = next(
+        c
+        for c in _load_cases()
+        if any(t.get("turn_type") == "restart_trip" for t in c.get("follow_up_turns", []))
+    )
+    # Parent takes 1 HITL step ('hitl2'); restart child needs 2 more ('hitl1' -> 'hitl2').
+    # With shared max_hitl_steps=2, child aborts cleanly at step 2 with exact accounting.
+    execution = await run_l2_case(restart_case, mode="mock", max_hitl_steps=2)
+    assert execution.outcome.passed is False
+    assert execution.outcome.hitl_steps == 2
+    assert any("max_hitl_steps" in note for note in execution.outcome.notes)
+
+
+@pytest.mark.asyncio
 async def test_run_l2_case_refuses_live_mode_without_api_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -211,6 +244,11 @@ async def test_run_l2_case_refuses_live_mode_without_api_key(
 
     case_spec = _load_cases()[0]
     with pytest.raises(RuntimeError, match="live"):
+        await run_l2_case(case_spec, mode="live")
+
+    monkeypatch.setenv("LLM_MODE", "live")
+    monkeypatch.setenv("LLM_API_KEY", "your_deepseek_api_key_here")
+    with pytest.raises(RuntimeError, match="configured"):
         await run_l2_case(case_spec, mode="live")
 
 
