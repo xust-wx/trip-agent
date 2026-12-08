@@ -125,7 +125,7 @@ trip-agent/
 │   │   ├── observability/                   # TraceCollector 节点与并行耗时采集
 │   │   ├── agent/                           # LangGraph 状态机、并行 Workers、HITL 与记忆提取
 │   │   └── api/                             # FastAPI 应用工厂、RunManager、REST 与 SSE 路由
-│   └── tests/                               # 196 项离线单元测试与端到端回归测试
+│   └── tests/                               # 217 项离线单元测试与端到端回归测试
 ├── frontend/
 │   ├── package.json                         # Vue 3.5 + Vite 6 + Tailwind CSS v4 + Vitest
 │   ├── .env.example                         # 前端可选高德 JS API Key 模板
@@ -139,10 +139,15 @@ trip-agent/
 │       └── styles/                          # Tailwind v4 与 Cartographic Slate & Jade 令牌
 ├── eval/
 │   ├── l1_cases.json                        # 22 条 L1 多城/边界/局部修改黄金评测集
-│   └── run_l1_eval.py                       # 零 LLM 多基线 (Recall / Greedy) 离线评测脚本
+│   ├── run_l1_eval.py                       # 零 LLM 多基线 (Recall / Greedy) 离线评测脚本
+│   ├── l2_cases.json                        # 22 条 L2 端到端 HITL/局部修改/重开/超纲评测集
+│   ├── l2_driver.py                         # L2 自动 HITL 驱动器与双模式运行引擎
+│   ├── l2_baselines.py                      # Pure LLM 端到端基线、同集合再优化与 LLM-as-a-Judge
+│   ├── run_l2_eval.py                       # L2 自动化端到端评测入口与 --strict 门禁校验
+│   └── reports/                             # L2 Mock (22 用例) 与 Live DeepSeek 实测报告
 └── docs/superpowers/
     ├── specs/2026-12-03-trip-agent-redesign-design.md
-    └── plans/                               # Phase 1 ~ Phase 4B 实施计划书
+    └── plans/                               # Phase 1 ~ Phase 5 实施计划书
 ```
 
 ---
@@ -205,7 +210,7 @@ npm run dev
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-> 说明：`backend/pyproject.toml` 默认设置 `addopts = "-m 'not live'"`，确保回归测试在无外网/无 Key 环境下稳定通过（当前 **196 passed**）。
+> 说明：`backend/pyproject.toml` 默认设置 `addopts = "-m 'not live'"`，确保回归测试在无外网/无 Key 环境下稳定通过（当前 **217 passed**）。
 
 **前端（在 `frontend/` 目录下执行）：**
 
@@ -325,7 +330,55 @@ L1 评测套件（[eval/l1_cases.json](eval/l1_cases.json) 与 [eval/run_l1_eval
 | 局部修改零回归率（`Edit Zero-Regression Rate`） | `100.00%` | `>= 95.00%` |
 | 求解器耗时（Avg / P95 / Max） | `126.90` / `190.88` / `229.71 ms` | `P95 < 500.00 ms` |
 
-> **关于 L2 端到端评测**：带自动 HITL 驱动器及真实 `Pure LLM End-to-End` 双口径对比的 L2 评测套件属于下一阶段 **Phase 5** 的计划交付物，当前仓库尚未包含 L2 脚本。
+---
+
+## L2 端到端自动 HITL 与多基线对比评测
+
+L2 评测套件（[eval/l2_cases.json](eval/l2_cases.json) 与 [eval/run_l2_eval.py](eval/run_l2_eval.py)）通过自动 HITL 驱动器跑通完整的 `LangGraph` 状态机（含 Entry A / B 入口、自定义 POI 拦截与零额外 LLM 恢复、局部修改冻结天保护、`restart_trip` 血缘追溯与超纲地区拦截），并支持真实 `DeepSeek` 下的 `Pure LLM End-to-End` 双口径对比与 `LLM-as-a-Judge` 盲审。
+
+### 复现命令（在 `backend/` 目录下运行）
+
+```powershell
+# 1) 全量 22 场景离线门禁模式（零外部 API 费用，--strict 校验全部核心门禁）
+.\.venv\Scripts\python.exe ..\eval\run_l2_eval.py --mode mock --json-out ..\eval\reports\l2_mock_report.json --md-out ..\eval\reports\l2_mock_report.md --strict
+
+# 2) 真实 DeepSeek + 高德 MCP 代表性子集对比评测（含 Pure LLM 双口径对比与 LLM-as-a-Judge）
+.\.venv\Scripts\python.exe ..\eval\run_l2_eval.py --mode live --live-subset --compare-pure-llm --judge --json-out ..\eval\reports\l2_live_report.json --md-out ..\eval\reports\l2_live_report.md
+```
+
+- 完整 Mock 报告：[eval/reports/l2_mock_report.md](eval/reports/l2_mock_report.md)
+- 完整 Live 报告：[eval/reports/l2_live_report.md](eval/reports/l2_live_report.md)
+
+### 1. L2 Mock 全量实测汇总（22 Cases，`--strict` 通过）
+
+| 评测指标 | 实测结果 | 目标门禁 |
+| :--- | :--- | :--- |
+| 用例总量 / 通过 / 失败 | `22 / 22 / 0`（`100.00%`） | `100.00%` |
+| 覆盖城市 | 上海、东京、北京、厦门、成都、曼谷、杭州、西安（8 城） | `>= 6 城` |
+| 行程站点真实锚定率（`Itinerary Grounded Rate`） | `100.00%`（召回锚定率 `84.13%`） | `== 100.00%` |
+| 可行场景硬约束零违约率（19 可行用例） | `100.00%` | `>= 95.00%` |
+| 局部修改（5 用例）意图达成 / 零回归 / 冻结天保留 | `100.00%` / `100.00%` / `100.00%` | `>= 95%` / `>= 95%` / `== 100%` |
+| 自定义无效 POI 零重复 LLM 恢复 / 重开血缘 / 越界拦截 | `True` / `True` / `True` | `True` / `True` / `True` |
+| 端到端耗时（Avg / P95 / Max） | `750.68 / 1370.88 / 1422.06 ms` | 同步披露 |
+| 总 Token / 缓存命中率 / 并行加速比 | `40749` / `14.12%` / `2.22x` | 同步披露 |
+
+### 2. L2 Live 代表性子集实测与多基线对比（`deepseek-chat` + 高德 MCP）
+
+> 实测配置：`mode=live`、`llm_model=deepseek-chat`、观测数据源 `llm=live` / `map=amap_mcp` / `weather=open_meteo` / `search=duckduckgo`；覆盖 `--live-subset` 全部 **5 个 `entry_a_*` 代表性用例**（北京、杭州、成都、西安、厦门；不含 `edit_cases`、`restart_trip` 与 `unsupported_region`）。
+
+| 评测维度 | 指标 | 实测结果 |
+| :--- | :--- | :--- |
+| **TripAgent Live** | 用例通过率（Passed / Total） | `20.00%`（`1 / 5` 通过；`L2-05` 通过，`L2-01`~`L2-04` 因高德限流丢失必游 POI） |
+| **TripAgent Live** | 行程真实锚定率 / 召回锚定率 | `100.00%` / `35.28%` |
+| **TripAgent Live** | 可行零违约率 / Zero-Dup-LLM 验证 | `20.00%`（4/5 无 Error 违约但受缺失必游断言影响；`L2-04` 2 项 `MUST_VISIT_MISSING`）/ `True` |
+| **TripAgent Live** | 耗时（Avg / P95 / Max）与并行加速 | `29587.85 / 34439.12 / 35181.17 ms` · `2.11x`（Tokens `23332`，缓存命中 `9.20%`） |
+| **Pure LLM 基线** | 对比状态（OK / Error） | `4 / 1`（`L2-05` 在实体对齐阶段因高德 QPS 限流报错） |
+| **Pure LLM 基线** | 平均幻觉率 / 真实对齐率 / 零违约率 | `23.44%` / `76.55%` / `25.00%` |
+| **同集合再优化** | 有效对比用例平均核心通勤节省（4 cases） | **`15.26%`**（Pure LLM 单站均值 `49.2 min` vs TripAgent `72.31 min`） |
+| **同集合再优化** | 累计消除硬约束 Error 违约数 | **`24` 项** |
+| **LLM-as-a-Judge** | 盲审胜负与均分（5/5 已评） | **TripAgent `4` 胜 / Pure LLM `1` 胜 / `0` 平**（平均分 **`3.35` vs `2.35`**） |
+
+> **Live 实测说明与已知外部限流瓶颈**：实测过程中高德开放平台个人 Key 触发了高频 `CUQPS_HAS_EXCEEDED_THE_LIMIT` 限流（且 DuckDuckGo 出现超时熔断），导致 `worker` 召回池大批原始 POI 在高德锚定阶段被丢弃（`Recall Grounded Rate` 仅 `35.28%`），进而引起 `L2-01`~`L2-04` 缺少用户必游景点；同时由于 `--live-subset` 仅包含 `entry_a_*` 用例，`Restart Lineage Verified` 与 `Out-of-Scope Blocked` 在该子集报表中显示为 `False`。即便在此限流条件下，Neuro-Symbolic 架构仍保证了 **100.00% 行程站点真实锚定**，并在同集合再优化中累计消除 **24** 项硬约束错误违约、节省 **15.26%** 核心通勤耗时。
 
 ---
 
@@ -340,4 +393,4 @@ L1 评测套件（[eval/l1_cases.json](eval/l1_cases.json) 与 [eval/run_l1_eval
 | **Phase 3 — LangGraph 状态机与记忆** | 已完成 | `TripAgentGraph`、双断点幂等 HITL、并行 Fan-out、`restart_trip` 子线程、异步记忆提取与 `TraceCollector`（[Phase 3 Plan](docs/superpowers/plans/2026-12-06-phase3-langgraph-hitl-and-memory.md)） |
 | **Phase 4A — FastAPI 可恢复 SSE 服务** | 已完成 | `/api/v1` REST/SSE、匿名用户隔离、`409` 并发锁、心跳、`events?after=seq` 补拉与取消（[Phase 4A Plan](docs/superpowers/plans/2026-12-07-phase4a-fastapi-sse-service.md)） |
 | **Phase 4B — Vue 3 双栏工作台** | 已完成 | Vite + Vue 3 + Tailwind v4 工作台、高德 2.0 + 真实坐标 SVG 拓扑降级图（原 P2 提前落地）、3 Tab 与偏好/Trace 双抽屉（[Phase 4B Plan](docs/superpowers/plans/2026-12-07-phase4b-vue3-workbench.md)） |
-| **Phase 5 — L2 评测与可选增强** | 计划中 | 自动 HITL 驱动器、真实 DeepSeek vs `Pure LLM` 双口径对比评测报表及可选 `LLM-as-a-Judge` / 安全同步码 |
+| **Phase 5 — L2 评测与可选增强** | 已完成 | 自动 HITL 驱动器、22 用例 L2 Mock (`--strict` 22/22)、真实 DeepSeek vs `Pure LLM` 双口径对比与 `LLM-as-a-Judge` 评测及实测报告同步（[Phase 5 Plan](docs/superpowers/plans/2026-12-08-phase5-l2-eval-and-polish.md)） |

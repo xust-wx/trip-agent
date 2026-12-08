@@ -1,0 +1,586 @@
+{
+  "metadata": {
+    "mode": "live",
+    "live_amap_mode": "auto",
+    "cases_path": "eval/l2_cases.json",
+    "generated_at": "2026-12-08T03:08:24+00:00",
+    "llm_model": "deepseek-chat",
+    "data_sources_observed": {
+      "llm": [
+        "live"
+      ],
+      "map": [
+        "amap_mcp"
+      ],
+      "search": [
+        "duckduckgo"
+      ],
+      "sources_count": [
+        "1",
+        "6"
+      ],
+      "weather": [
+        "open_meteo"
+      ]
+    },
+    "compare_pure_llm": true,
+    "enable_judge": true,
+    "simulated": false
+  },
+  "summary": {
+    "total_cases": 5,
+    "passed_cases": 1,
+    "failed_cases": 4,
+    "pass_rate": 0.2,
+    "cities_covered": [
+      "北京",
+      "厦门",
+      "成都",
+      "杭州",
+      "西安"
+    ],
+    "itinerary_grounded_rate": 1.0,
+    "recall_grounded_rate": 0.3528,
+    "feasible_cases": 5,
+    "feasible_zero_violation_rate": 0.2,
+    "edit_cases": 0,
+    "edit_intent_fulfillment_rate": 1.0,
+    "edit_zero_regression_rate": 1.0,
+    "edit_frozen_days_preserved_rate": 1.0,
+    "zero_dup_llm_verified": true,
+    "restart_lineage_verified": false,
+    "out_of_scope_blocked": false,
+    "avg_elapsed_ms": 29587.85,
+    "p95_elapsed_ms": 34439.12,
+    "max_elapsed_ms": 35181.17,
+    "total_tokens": 23332,
+    "avg_cache_hit_rate": 0.092,
+    "avg_parallel_speedup": 2.11
+  },
+  "pure_llm_summary": {
+    "simulated": false,
+    "compared_cases": 5,
+    "ok_cases": 4,
+    "error_cases": 1,
+    "avg_hallucination_rate": 0.2344,
+    "avg_grounded_rate": 0.7655,
+    "pure_zero_violation_rate": 0.25,
+    "avg_pure_transit_per_stop_min": 49.2,
+    "avg_tripagent_transit_per_stop_min": 72.31,
+    "same_set_cases": 4,
+    "avg_same_set_transit_saved_pct": 15.26,
+    "total_same_set_violations_eliminated": 24
+  },
+  "judge_summary": {
+    "simulated": false,
+    "judged_cases": 5,
+    "ok_cases": 5,
+    "tripagent_wins": 4,
+    "pure_llm_wins": 1,
+    "ties": 0,
+    "avg_tripagent_overall": 3.35,
+    "avg_pure_llm_overall": 2.35
+  },
+  "cases": [
+    {
+      "case_id": "L2-01",
+      "title": "北京4日Entry A经典文化游",
+      "city": "北京",
+      "category": "entry_a_standard",
+      "mode": "live",
+      "live_eligible": true,
+      "passed": false,
+      "final_status": "completed",
+      "interrupt_sequence": [
+        "hitl2"
+      ],
+      "hitl_steps": 1,
+      "itinerary_grounded_rate": 1.0,
+      "recall_grounded_rate": 0.2308,
+      "error_violation_count": 0,
+      "warning_violation_count": 0,
+      "error_violation_codes": [],
+      "zero_violation": true,
+      "repair_rounds": 0,
+      "total_transit_min": 519,
+      "avg_transit_per_stop_min": 103.8,
+      "edit_intent_fulfilled": null,
+      "edit_zero_regression": null,
+      "edit_frozen_days_preserved": null,
+      "zero_dup_llm_verified": null,
+      "restart_lineage_verified": null,
+      "out_of_scope_blocked": null,
+      "elapsed_ms": 31470.94,
+      "total_tokens": 4576,
+      "llm_calls": 3,
+      "cache_hit_rate": 0.0,
+      "parallel_speedup": 1.99,
+      "data_sources": {
+        "llm": "live",
+        "map": "amap_mcp",
+        "weather": "open_meteo",
+        "search": "duckduckgo",
+        "sources_count": 1
+      },
+      "notes": [
+        "missing required POI '故宫博物院'"
+      ],
+      "pure_llm": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "raw_stop_count": 15,
+        "grounded_stop_count": 11,
+        "hallucinated_stops": [
+          "四季民福烤鸭店（故宫店）",
+          "那家小馆（颐和园店）",
+          "烤肉季饭庄",
+          "八达岭奥莱美食广场"
+        ],
+        "hallucination_rate": 0.2667,
+        "grounded_rate": 0.7333,
+        "pure_error_violations": 0,
+        "pure_violation_codes": [],
+        "pure_zero_violation": true,
+        "pure_total_transit_min": 860,
+        "pure_avg_transit_per_stop_min": 78.18,
+        "tripagent_avg_transit_per_stop_min": 103.8,
+        "same_set_poi_count": 11,
+        "same_set_pure_core_transit_min": 870,
+        "same_set_reopt_core_transit_min": 789,
+        "same_set_transit_saved_pct": 9.31,
+        "same_set_reopt_error_violations": 0,
+        "same_set_violations_eliminated": 0,
+        "elapsed_ms": 27718.04,
+        "pure_summary_text": "Hotel: 北京王府井希尔顿酒店 (grounded)\nDay 1: 09:00 天安门广场 (60min); 10:30 故宫博物院 (240min); 15:00 景山公园 (60min); 17:00 四季民福烤鸭店（故宫店） [幻觉未对齐]\nDay 2: 09:00 颐和园 (240min); 14:00 圆明园遗址公园 (120min); 17:00 那家小馆（颐和园店） [幻觉未对齐]\nDay 3: 09:00 天坛公园 (150min); 13:00 北海公园 (120min); 15:30 恭王府博物馆 (90min); 17:30 什刹海 (60min); 18:30 烤肉季饭庄 [幻觉未对齐]\nDay 4: 09:00 八达岭长城 (240min); 13:30 八达岭奥莱美食广场 [幻觉未对齐]; 15:00 明十三陵-定陵 (120min)\nSummary stats: hallucinations=4, error_violations=0"
+      },
+      "judge": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "tripagent": {
+          "realism": 4,
+          "coherence": 3,
+          "constraint_adherence": 4,
+          "practicality": 3,
+          "overall": 3.5,
+          "rationale": "All venues are grounded and dates align with the 4-day window. However, the itinerary is sparse for a balanced pace (only 1-2 activities per day, Day 4 empty), and total transit of 519 minutes is high relative to the few activities. Day 1 pairs Tiananmen with a Wudaokou restaurant, a long cross-city hop, hurting coherence."
+        },
+        "pure_llm": {
+          "realism": 3,
+          "coherence": 4,
+          "constraint_adherence": 2,
+          "practicality": 2,
+          "overall": 2.75,
+          "rationale": "Classic Beijing sights are well grouped geographically (Tiananmen-Forbidden City-Jingshan, Summer Palace-Yuanmingyuan, etc.), giving good coherence. But four restaurants are hallucinated/unverified, violating grounding, and Day 4's Badaling Great Wall plus Ming Tombs is an extremely rushed, impractical combination. Day 3 is also overloaded with five stops."
+        },
+        "winner": "tripagent"
+      }
+    },
+    {
+      "case_id": "L2-02",
+      "title": "杭州2日Entry A自定义景点无效拦截与零LLM恢复",
+      "city": "杭州",
+      "category": "entry_a_custom_poi",
+      "mode": "live",
+      "live_eligible": true,
+      "passed": false,
+      "final_status": "completed",
+      "interrupt_sequence": [
+        "hitl2",
+        "hitl2"
+      ],
+      "hitl_steps": 2,
+      "itinerary_grounded_rate": 1.0,
+      "recall_grounded_rate": 0.2,
+      "error_violation_count": 0,
+      "warning_violation_count": 1,
+      "error_violation_codes": [],
+      "zero_violation": true,
+      "repair_rounds": 1,
+      "total_transit_min": 105,
+      "avg_transit_per_stop_min": 52.5,
+      "edit_intent_fulfilled": null,
+      "edit_zero_regression": null,
+      "edit_frozen_days_preserved": null,
+      "zero_dup_llm_verified": true,
+      "restart_lineage_verified": null,
+      "out_of_scope_blocked": null,
+      "elapsed_ms": 31091.77,
+      "total_tokens": 4242,
+      "llm_calls": 3,
+      "cache_hit_rate": 0.0826,
+      "parallel_speedup": 2.13,
+      "data_sources": {
+        "llm": "live",
+        "map": "amap_mcp",
+        "weather": "open_meteo",
+        "search": "duckduckgo",
+        "sources_count": 1
+      },
+      "notes": [
+        "missing required POI '灵隐寺'"
+      ],
+      "pure_llm": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "raw_stop_count": 16,
+        "grounded_stop_count": 12,
+        "hallucinated_stops": [
+          "白堤漫步至平湖秋月",
+          "知味观（杨公堤店）晚餐",
+          "龙井村茶园",
+          "新白鹿餐厅（河坊街店）晚餐"
+        ],
+        "hallucination_rate": 0.25,
+        "grounded_rate": 0.75,
+        "pure_error_violations": 12,
+        "pure_violation_codes": [
+          "DAY_OVERTIME",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "OUTSIDE_OPEN_WINDOW",
+          "DAY_OVERTIME",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT"
+        ],
+        "pure_zero_violation": false,
+        "pure_total_transit_min": 369,
+        "pure_avg_transit_per_stop_min": 30.75,
+        "tripagent_avg_transit_per_stop_min": 52.5,
+        "same_set_poi_count": 10,
+        "same_set_pure_core_transit_min": 349,
+        "same_set_reopt_core_transit_min": 171,
+        "same_set_transit_saved_pct": 51.0,
+        "same_set_reopt_error_violations": 0,
+        "same_set_violations_eliminated": 12,
+        "elapsed_ms": 24542.89,
+        "pure_summary_text": "Hotel: 杭州西湖国宾馆 (grounded)\nDay 1: 09:00 杭州西湖风景名胜区-断桥残雪 (60min); 10:00 白堤漫步至平湖秋月 [幻觉未对齐]; 11:30 楼外楼孤山路店地面停车场 (90min); 13:30 浙江省博物馆孤山馆区内部地面停车场 (90min); 15:30 杭州西湖风景名胜区-苏堤春晓 (90min); 17:00 杭州西湖风景名胜区-花港观鱼 (60min); 18:30 知味观（杨公堤店）晚餐 [幻觉未对齐]; 20:00 杭州西湖风景名胜区-音乐喷泉 (45min)\nDay 2: 09:00 灵隐寺 (120min); 11:00 永福寺 (60min); 12:30 大隐清心素食自助餐厅(隐市店) (75min); 14:00 龙井村茶园 [幻觉未对齐]; 15:45 九溪烟树 (75min); 17:30 河坊街 (60min); 18:45 新白鹿餐厅（河坊街店）晚餐 [幻觉未对齐]; 20:15 南宋御街 (45min)\nSummary stats: hallucinations=4, error_violations=12"
+      },
+      "judge": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "tripagent": {
+          "realism": 4,
+          "coherence": 3,
+          "constraint_adherence": 3,
+          "practicality": 3,
+          "overall": 3.25,
+          "rationale": "Grounded with zero error violations and realistic transit, but very sparse: Day 1 is entirely free and Day 2 has only two stops, underusing the 2-day request. Coherent and practical but under-delivers on itinerary content; dietary constraint not explicitly confirmed."
+        },
+        "pure_llm": {
+          "realism": 2,
+          "coherence": 3,
+          "constraint_adherence": 2,
+          "practicality": 2,
+          "overall": 2.25,
+          "rationale": "Ambitious but flawed: 4 hallucinated/unverified stops, 12 error violations, and several entries are parking lots rather than attractions. Pacing is packed for a 'balanced' trip, and dietary fit is only partially addressed. Structure is logical but execution is unrealistic."
+        },
+        "winner": "tripagent"
+      }
+    },
+    {
+      "case_id": "L2-03",
+      "title": "成都3日Entry A熊猫文化与不吃辣饮食过滤",
+      "city": "成都",
+      "category": "entry_a_standard",
+      "mode": "live",
+      "live_eligible": true,
+      "passed": false,
+      "final_status": "completed",
+      "interrupt_sequence": [
+        "hitl2"
+      ],
+      "hitl_steps": 1,
+      "itinerary_grounded_rate": 1.0,
+      "recall_grounded_rate": 0.9167,
+      "error_violation_count": 0,
+      "warning_violation_count": 0,
+      "error_violation_codes": [],
+      "zero_violation": true,
+      "repair_rounds": 1,
+      "total_transit_min": 489,
+      "avg_transit_per_stop_min": 44.45,
+      "edit_intent_fulfilled": null,
+      "edit_zero_regression": null,
+      "edit_frozen_days_preserved": null,
+      "zero_dup_llm_verified": null,
+      "restart_lineage_verified": null,
+      "out_of_scope_blocked": null,
+      "elapsed_ms": 35181.17,
+      "total_tokens": 4800,
+      "llm_calls": 3,
+      "cache_hit_rate": 0.0688,
+      "parallel_speedup": 1.9,
+      "data_sources": {
+        "llm": "live",
+        "map": "amap_mcp",
+        "weather": "open_meteo",
+        "search": "duckduckgo",
+        "sources_count": 1
+      },
+      "notes": [
+        "missing required POI '成都大熊猫繁育研究基地'"
+      ],
+      "pure_llm": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "raw_stop_count": 19,
+        "grounded_stop_count": 11,
+        "hallucinated_stops": [
+          "陈麻婆豆腐（青羊店，点不辣版麻婆豆腐与清炒时蔬）",
+          "人民公园（鹤鸣茶社喝茶）",
+          "龙抄手（春熙路店，清汤抄手与白味小吃）",
+          "基地附近川菜馆（清蒸鱼、白油丝瓜等不辣菜）",
+          "饕林餐厅（点清汤与不辣菜品）",
+          "陈记顺和牛肉火锅（清汤锅底）",
+          "文殊院素斋/甜水面旁清汤小吃",
+          "天府广场·四川科技馆外观散步"
+        ],
+        "hallucination_rate": 0.4211,
+        "grounded_rate": 0.5789,
+        "pure_error_violations": 7,
+        "pure_violation_codes": [
+          "DAY_OVERTIME",
+          "DAY_OVERTIME",
+          "CLOSED_ON_WEEKDAY",
+          "OUTSIDE_OPEN_WINDOW",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT"
+        ],
+        "pure_zero_violation": false,
+        "pure_total_transit_min": 402,
+        "pure_avg_transit_per_stop_min": 36.55,
+        "tripagent_avg_transit_per_stop_min": 44.45,
+        "same_set_poi_count": 11,
+        "same_set_pure_core_transit_min": 411,
+        "same_set_reopt_core_transit_min": 426,
+        "same_set_transit_saved_pct": -3.65,
+        "same_set_reopt_error_violations": 0,
+        "same_set_violations_eliminated": 7,
+        "elapsed_ms": 34005.5,
+        "pure_summary_text": "Hotel: 成都太古里春熙路步行街亚朵酒店 (grounded)\nDay 1: 09:00 宽窄巷子景区 (120min); 11:30 陈麻婆豆腐（青羊店，点不辣版麻婆豆腐与清炒时蔬） [幻觉未对齐]; 13:00 人民公园（鹤鸣茶社喝茶） [幻觉未对齐]; 15:30 成都博物馆 (120min); 18:00 龙抄手（春熙路店，清汤抄手与白味小吃） [幻觉未对齐]; 19:30 春熙路-太古里商圈 (90min)\nDay 2: 09:00 成都大熊猫繁育研究基地 (180min); 12:30 基地附近川菜馆（清蒸鱼、白油丝瓜等不辣菜） [幻觉未对齐]; 14:00 成都武侯祠博物馆 (90min); 15:45 锦里古街 (90min); 18:00 饕林餐厅（点清汤与不辣菜品） [幻觉未对齐]; 19:30 九眼桥夜市 (90min)\nDay 3: 09:00 成都杜甫草堂博物馆 (120min); 11:15 浣花溪公园 (60min); 12:30 陈记顺和牛肉火锅（清汤锅底） [幻觉未对齐]; 14:00 青羊宫 (75min); 15:30 文殊院 (90min); 17:30 文殊院素斋/甜水面旁清汤小吃 [幻觉未对齐]; 19:00 天府广场·四川科技馆外观散步 [幻觉未对齐]\nSummary stats: hallucinations=8, error_violations=7"
+      },
+      "judge": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "tripagent": {
+          "realism": 4,
+          "coherence": 4,
+          "constraint_adherence": 4,
+          "practicality": 3,
+          "overall": 3.75,
+          "rationale": "All venues grounded, no violations, and food choices (钵钵鸡, 永乐饭店) can accommodate non-spicy requests though not explicitly noted. However, itinerary is heavily clustered in southern Chengdu (交子/桂溪) with repetitive parks and scenic spots, and total transit of 489 min is high for a balanced pace. Coherent geographically but lacks iconic variety."
+        },
+        "pure_llm": {
+          "realism": 2,
+          "coherence": 3,
+          "constraint_adherence": 2,
+          "practicality": 2,
+          "overall": 2.25,
+          "rationale": "Attractions are well-chosen and dietary needs explicitly addressed (清汤/不辣 dishes), but 8 hallucinated/unverified venues and 7 error violations severely undermine reliability. Day 2 is overpacked (熊猫基地+武侯祠+锦里+九眼桥) and transit between north and south clusters is impractical."
+        },
+        "winner": "tripagent"
+      }
+    },
+    {
+      "case_id": "L2-04",
+      "title": "西安3日Entry A秦唐历史古迹游",
+      "city": "西安",
+      "category": "entry_a_standard",
+      "mode": "live",
+      "live_eligible": true,
+      "passed": false,
+      "final_status": "completed",
+      "interrupt_sequence": [
+        "hitl2"
+      ],
+      "hitl_steps": 1,
+      "itinerary_grounded_rate": 1.0,
+      "recall_grounded_rate": 0.1667,
+      "error_violation_count": 2,
+      "warning_violation_count": 1,
+      "error_violation_codes": [
+        "MUST_VISIT_MISSING",
+        "MUST_VISIT_MISSING"
+      ],
+      "zero_violation": false,
+      "repair_rounds": 1,
+      "total_transit_min": 177,
+      "avg_transit_per_stop_min": 88.5,
+      "edit_intent_fulfilled": null,
+      "edit_zero_regression": null,
+      "edit_frozen_days_preserved": null,
+      "zero_dup_llm_verified": null,
+      "restart_lineage_verified": null,
+      "out_of_scope_blocked": null,
+      "elapsed_ms": 24961.69,
+      "total_tokens": 5117,
+      "llm_calls": 3,
+      "cache_hit_rate": 0.1758,
+      "parallel_speedup": 2.22,
+      "data_sources": {
+        "llm": "live",
+        "map": "amap_mcp",
+        "weather": "open_meteo",
+        "search": "duckduckgo",
+        "sources_count": 6
+      },
+      "notes": [
+        "missing required POI '秦始皇帝陵博物院(兵马俑)'",
+        "error_violations=['MUST_VISIT_MISSING', 'MUST_VISIT_MISSING'] exceeds max=0"
+      ],
+      "pure_llm": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "raw_stop_count": 9,
+        "grounded_stop_count": 9,
+        "hallucinated_stops": [],
+        "hallucination_rate": 0.0,
+        "grounded_rate": 1.0,
+        "pure_error_violations": 6,
+        "pure_violation_codes": [
+          "RAINY_OUTDOOR_CONFLICT",
+          "CLOSED_ON_WEEKDAY",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "RAINY_OUTDOOR_CONFLICT",
+          "MUST_VISIT_MISSING"
+        ],
+        "pure_zero_violation": false,
+        "pure_total_transit_min": 462,
+        "pure_avg_transit_per_stop_min": 51.33,
+        "tripagent_avg_transit_per_stop_min": 88.5,
+        "same_set_poi_count": 9,
+        "same_set_pure_core_transit_min": 411,
+        "same_set_reopt_core_transit_min": 393,
+        "same_set_transit_saved_pct": 4.38,
+        "same_set_reopt_error_violations": 1,
+        "same_set_violations_eliminated": 5,
+        "elapsed_ms": 21528.74,
+        "pure_summary_text": "Hotel: 西安钟楼美居酒店 (grounded)\nDay 1: 09:00 陕西历史博物馆 (180min); 14:00 大雁塔 (120min); 17:00 大唐不夜城 (120min)\nDay 2: 09:00 秦始皇兵马俑博物馆 (180min); 14:00 华清宫 (150min); 18:30 回民街 (90min)\nDay 3: 09:00 西安城墙 (120min); 11:30 西安碑林博物馆 (90min); 14:30 钟鼓楼广场 (90min)\nSummary stats: hallucinations=0, error_violations=6"
+      },
+      "judge": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "tripagent": {
+          "realism": 3,
+          "coherence": 2,
+          "constraint_adherence": 2,
+          "practicality": 2,
+          "overall": 2.25,
+          "rationale": "B leaves Day 1 and Day 3 completely free and only schedules a minor Han Chang'an site plus a hotpot lunch on Day 2, failing to cover the required History Museum and key historic sites. It is grounded with fewer violations, but the itinerary is sparse, incoherent as a 3-day plan, and does not satisfy the must-visit constraints."
+        },
+        "pure_llm": {
+          "realism": 4,
+          "coherence": 4,
+          "constraint_adherence": 3,
+          "practicality": 3,
+          "overall": 3.5,
+          "rationale": "A well-structured 3-day itinerary covering the Shaanxi History Museum and major historic sites (Terracotta Army, City Wall, Stele Forest), matching the must-visit requirements. However, it reports 6 error violations, and Day 2 is very packed (Terracotta Army + Huaqing Palace + Muslim Quarter) with long transit times, reducing practicality. Day 1's 17:00 Tang Paradise visit is plausible but tight after the Big Wild Goose Pagoda."
+        },
+        "winner": "pure_llm"
+      }
+    },
+    {
+      "case_id": "L2-05",
+      "title": "厦门3日Entry A亲子慢节奏海滨游",
+      "city": "厦门",
+      "category": "entry_a_standard",
+      "mode": "live",
+      "live_eligible": true,
+      "passed": true,
+      "final_status": "completed",
+      "interrupt_sequence": [
+        "hitl2"
+      ],
+      "hitl_steps": 1,
+      "itinerary_grounded_rate": 1.0,
+      "recall_grounded_rate": 0.25,
+      "error_violation_count": 0,
+      "warning_violation_count": 2,
+      "error_violation_codes": [],
+      "zero_violation": true,
+      "repair_rounds": 1,
+      "total_transit_min": 288,
+      "avg_transit_per_stop_min": 72.0,
+      "edit_intent_fulfilled": null,
+      "edit_zero_regression": null,
+      "edit_frozen_days_preserved": null,
+      "zero_dup_llm_verified": null,
+      "restart_lineage_verified": null,
+      "out_of_scope_blocked": null,
+      "elapsed_ms": 25233.67,
+      "total_tokens": 4597,
+      "llm_calls": 3,
+      "cache_hit_rate": 0.1327,
+      "parallel_speedup": 2.32,
+      "data_sources": {
+        "llm": "live",
+        "map": "amap_mcp",
+        "weather": "open_meteo",
+        "search": "duckduckgo",
+        "sources_count": 1
+      },
+      "notes": [],
+      "pure_llm": {
+        "simulated": false,
+        "status": "error",
+        "error": "AMap API error: API 调用失败：CUQPS_HAS_EXCEEDED_THE_LIMIT",
+        "raw_stop_count": 0,
+        "grounded_stop_count": 0,
+        "hallucinated_stops": [],
+        "hallucination_rate": null,
+        "grounded_rate": null,
+        "pure_error_violations": 0,
+        "pure_violation_codes": [],
+        "pure_zero_violation": null,
+        "pure_total_transit_min": null,
+        "pure_avg_transit_per_stop_min": null,
+        "tripagent_avg_transit_per_stop_min": null,
+        "same_set_poi_count": 0,
+        "same_set_pure_core_transit_min": null,
+        "same_set_reopt_core_transit_min": null,
+        "same_set_transit_saved_pct": null,
+        "same_set_reopt_error_violations": null,
+        "same_set_violations_eliminated": null,
+        "elapsed_ms": 5958.19,
+        "pure_summary_text": ""
+      },
+      "judge": {
+        "simulated": false,
+        "status": "ok",
+        "error": "",
+        "tripagent": {
+          "realism": 4,
+          "coherence": 4,
+          "constraint_adherence": 4,
+          "practicality": 4,
+          "overall": 4.0,
+          "rationale": "Grounded hotel and venues, relaxed pace with few activities per day, no constraint violations. Day 3 is entirely free which is acceptable for a relaxed trip but leaves the itinerary thin; transit time is moderate."
+        },
+        "pure_llm": {
+          "realism": 1,
+          "coherence": 1,
+          "constraint_adherence": 1,
+          "practicality": 1,
+          "overall": 1.0,
+          "rationale": "No itinerary was produced; the candidate failed with an API error, so it cannot satisfy any criteria."
+        },
+        "winner": "tripagent"
+      }
+    }
+  ]
+}
