@@ -112,6 +112,7 @@ async def _run_case_safely(
     *,
     mode: Literal["mock", "live"],
     live_amap_mode: Literal["auto", "mcp", "mock"],
+    live_amap_concurrency: int = 1,
     today: dt.date | None,
 ) -> L2CaseExecution:
     try:
@@ -119,6 +120,7 @@ async def _run_case_safely(
             case_spec,
             mode=mode,
             live_amap_mode=live_amap_mode,
+            live_amap_concurrency=live_amap_concurrency,
             today=today,
         )
     except Exception as exc:  # noqa: BLE001
@@ -141,6 +143,7 @@ async def _run_optional_baselines(
     *,
     mode: Literal["mock", "live"],
     live_amap_mode: Literal["auto", "mcp", "mock"],
+    live_amap_concurrency: int = 1,
     do_compare: bool,
     enable_judge: bool,
     seed: int,
@@ -163,14 +166,15 @@ async def _run_optional_baselines(
             cmp_settings = Settings(
                 llm_mode="live",
                 amap_mode=live_amap_mode,
+                amap_max_concurrency=live_amap_concurrency,
                 cache_db_path=str(cache_db),
             )
 
         llm_client = create_llm_client(cmp_settings)
         map_service = MapService(settings=cmp_settings)
-        await map_service.cache.initialize()
 
         try:
+            await map_service.cache.initialize()
             pure_comp = await run_pure_llm_comparison(
                 exec_res.final_itinerary.request,
                 exec_res.final_itinerary,
@@ -239,12 +243,11 @@ def _summarize_outcomes(
     feasible_cases = len(feasible_outcomes)
     feasible_zero_rate = (
         round(
-            sum(1 for o in feasible_outcomes if o.zero_violation is True and o.passed)
-            / feasible_cases,
+            sum(1 for o in feasible_outcomes if o.zero_violation is True) / feasible_cases,
             4,
         )
         if feasible_cases > 0
-        else 0.0
+        else None
     )
 
     edit_outcomes = [o for spec, o in pairs if _is_edit_case(spec, o)]
@@ -252,12 +255,12 @@ def _summarize_outcomes(
     edit_intent_rate = (
         round(sum(1 for o in edit_outcomes if o.edit_intent_fulfilled is True) / edit_cases, 4)
         if edit_cases > 0
-        else 1.0
+        else None
     )
     edit_zero_reg_rate = (
         round(sum(1 for o in edit_outcomes if o.edit_zero_regression is True) / edit_cases, 4)
         if edit_cases > 0
-        else 1.0
+        else None
     )
     frozen_outcomes = [o for o in edit_outcomes if o.edit_frozen_days_preserved is not None]
     edit_frozen_rate = (
@@ -267,7 +270,7 @@ def _summarize_outcomes(
             4,
         )
         if frozen_outcomes
-        else 1.0
+        else None
     )
 
     zero_dup_checked = [
@@ -276,8 +279,8 @@ def _summarize_outcomes(
         if o.zero_dup_llm_verified is not None
         or (spec.get("assertions") or {}).get("verify_zero_dup_llm")
     ]
-    zero_dup_ok = bool(zero_dup_checked) and all(
-        o.zero_dup_llm_verified is True for o in zero_dup_checked
+    zero_dup_ok: bool | None = (
+        all(o.zero_dup_llm_verified is True for o in zero_dup_checked) if zero_dup_checked else None
     )
 
     restart_checked = [
@@ -286,8 +289,10 @@ def _summarize_outcomes(
         if o.restart_lineage_verified is not None
         or any(t.get("verify_restart_lineage") for t in (spec.get("follow_up_turns") or []))
     ]
-    restart_ok = bool(restart_checked) and all(
-        o.restart_lineage_verified is True for o in restart_checked
+    restart_ok: bool | None = (
+        all(o.restart_lineage_verified is True for o in restart_checked)
+        if restart_checked
+        else None
     )
 
     oos_checked = [
@@ -296,7 +301,9 @@ def _summarize_outcomes(
         if o.out_of_scope_blocked is not None
         or (spec.get("assertions") or {}).get("expect_out_of_scope_blocked")
     ]
-    oos_ok = bool(oos_checked) and all(o.out_of_scope_blocked is True for o in oos_checked)
+    oos_ok: bool | None = (
+        all(o.out_of_scope_blocked is True for o in oos_checked) if oos_checked else None
+    )
 
     latencies = [float(o.elapsed_ms) for o in outcomes]
     return {
@@ -417,6 +424,8 @@ async def run_l2_evaluation(
     limit: int | None = None,
     live_subset_only: bool = False,
     live_amap_mode: Literal["auto", "mcp", "mock"] = "auto",
+    live_amap_concurrency: int = 1,
+    case_delay_seconds: float = 1.5,
     compare_pure_llm: bool | None = None,
     enable_judge: bool = False,
     today: dt.date | None = None,
@@ -427,6 +436,7 @@ async def run_l2_evaluation(
         _validate_live_mode(probe)
 
     do_compare = (mode == "live") if compare_pure_llm is None else compare_pure_llm
+    effective_delay = max(0.0, float(case_delay_seconds)) if mode == "live" else 0.0
     cases = _load_and_filter_cases(
         cases_path,
         case_ids=case_ids,
@@ -444,12 +454,21 @@ async def run_l2_evaluation(
             case_spec,
             mode=mode,
             live_amap_mode=live_amap_mode,
+            live_amap_concurrency=live_amap_concurrency,
             today=today,
         )
+        if (
+            effective_delay > 0.0
+            and (do_compare or enable_judge)
+            and exec_res.final_itinerary is not None
+        ):
+            await asyncio.sleep(effective_delay)
+
         pure_comp, judge_res = await _run_optional_baselines(
             exec_res,
             mode=mode,
             live_amap_mode=live_amap_mode,
+            live_amap_concurrency=live_amap_concurrency,
             do_compare=do_compare,
             enable_judge=enable_judge,
             seed=idx,
@@ -464,6 +483,9 @@ async def run_l2_evaluation(
             judge_results.append(judge_res)
             record["judge"] = judge_res.model_dump()
         case_records.append(record)
+
+        if effective_delay > 0.0 and idx < len(cases) - 1:
+            await asyncio.sleep(effective_delay)
 
     simulated = mode == "mock"
     summary = _summarize_outcomes(pairs)
@@ -535,6 +557,16 @@ def _fmt_pct(value: float | None, digits: int = 2) -> str:
     if value is None:
         return "N/A"
     return f"{value:.{digits}%}"
+
+
+def _fmt_bool(value: bool | None) -> str:
+    if value is None:
+        return "N/A"
+    return "True" if value else "False"
+
+
+def _escape_md_cell(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip().replace("|", "\\|")
 
 
 def _format_special_check_cell(case: dict[str, Any]) -> str:
@@ -612,9 +644,9 @@ def format_l2_markdown_report(report: dict[str, Any]) -> str:
             f"| Edit Frozen-Days Preserved | {_fmt_pct(s.get('edit_frozen_days_preserved_rate'))} "
             "| == 100.00% |"
         ),
-        f"| Zero-Dup-LLM Recovery Verified | {s.get('zero_dup_llm_verified')} | True |",
-        f"| Restart Lineage Verified | {s.get('restart_lineage_verified')} | True |",
-        f"| Out-of-Scope Blocked | {s.get('out_of_scope_blocked')} | True |",
+        f"| Zero-Dup-LLM Recovery Verified | {_fmt_bool(s.get('zero_dup_llm_verified'))} | True |",
+        f"| Restart Lineage Verified | {_fmt_bool(s.get('restart_lineage_verified'))} | True |",
+        f"| Out-of-Scope Blocked | {_fmt_bool(s.get('out_of_scope_blocked'))} | True |",
         (
             f"| Latency (Avg / P95 / Max) | "
             f"{s.get('avg_elapsed_ms', 0.0):.2f} / {s.get('p95_elapsed_ms', 0.0):.2f} / "
@@ -643,7 +675,8 @@ def format_l2_markdown_report(report: dict[str, Any]) -> str:
             f"{case.get('error_violation_count', 0)}/{case.get('warning_violation_count', 0)}"
         )
         special = _format_special_check_cell(case)
-        status = "PASS" if case.get("passed") else f"FAIL({'; '.join(case.get('notes') or [])})"
+        safe_notes = _escape_md_cell("; ".join(str(n) for n in (case.get("notes") or [])))
+        status = "PASS" if case.get("passed") else f"FAIL({safe_notes})"
         lines.append(
             f"| {case.get('case_id')} | {case.get('city')} | {case.get('category')} | "
             f"{case.get('mode')} | {hitl_cell} | {grounded_cell} | {err_warn} | "
@@ -772,6 +805,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="AMap provider mode when --mode live is active (default: auto)",
     )
     parser.add_argument(
+        "--live-amap-concurrency",
+        type=int,
+        default=1,
+        help="AMap max concurrency in live mode (default: 1 to avoid QPS throttling)",
+    )
+    parser.add_argument(
+        "--case-delay-seconds",
+        type=float,
+        default=1.5,
+        help="Delay in seconds between live case/baseline stages (default: 1.5)",
+    )
+    parser.add_argument(
         "--compare-pure-llm",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -814,6 +859,8 @@ def main(argv: list[str] | None = None) -> int:
                 limit=args.limit,
                 live_subset_only=args.live_subset,
                 live_amap_mode=args.live_amap_mode,
+                live_amap_concurrency=args.live_amap_concurrency,
+                case_delay_seconds=args.case_delay_seconds,
                 compare_pure_llm=args.compare_pure_llm,
                 enable_judge=args.judge,
             )

@@ -125,7 +125,7 @@ trip-agent/
 │   │   ├── observability/                   # TraceCollector 节点与并行耗时采集
 │   │   ├── agent/                           # LangGraph 状态机、并行 Workers、HITL 与记忆提取
 │   │   └── api/                             # FastAPI 应用工厂、RunManager、REST 与 SSE 路由
-│   └── tests/                               # 217 项离线单元测试与端到端回归测试
+│   └── tests/                               # 222 项离线单元测试与端到端回归测试
 ├── frontend/
 │   ├── package.json                         # Vue 3.5 + Vite 6 + Tailwind CSS v4 + Vitest
 │   ├── .env.example                         # 前端可选高德 JS API Key 模板
@@ -210,7 +210,7 @@ npm run dev
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-> 说明：`backend/pyproject.toml` 默认设置 `addopts = "-m 'not live'"`，确保回归测试在无外网/无 Key 环境下稳定通过（当前 **217 passed**）。
+> 说明：`backend/pyproject.toml` 默认设置 `addopts = "-m 'not live'"`，确保回归测试在无外网/无 Key 环境下稳定通过（当前 **222 passed**）。
 
 **前端（在 `frontend/` 目录下执行）：**
 
@@ -342,8 +342,8 @@ L2 评测套件（[eval/l2_cases.json](eval/l2_cases.json) 与 [eval/run_l2_eval
 # 1) 全量 22 场景离线门禁模式（零外部 API 费用，--strict 校验全部核心门禁）
 .\.venv\Scripts\python.exe ..\eval\run_l2_eval.py --mode mock --json-out ..\eval\reports\l2_mock_report.json --md-out ..\eval\reports\l2_mock_report.md --strict
 
-# 2) 真实 DeepSeek + 高德 MCP 代表性子集对比评测（含 Pure LLM 双口径对比与 LLM-as-a-Judge）
-.\.venv\Scripts\python.exe ..\eval\run_l2_eval.py --mode live --live-subset --compare-pure-llm --judge --json-out ..\eval\reports\l2_live_report.json --md-out ..\eval\reports\l2_live_report.md
+# 2) 真实 DeepSeek + 高德 MCP 代表性子集对比评测（含低并发节流、Pure LLM 双口径对比与 LLM-as-a-Judge）
+.\.venv\Scripts\python.exe ..\eval\run_l2_eval.py --mode live --live-subset --live-amap-concurrency 1 --case-delay-seconds 1.5 --compare-pure-llm --judge --json-out ..\eval\reports\l2_live_report.json --md-out ..\eval\reports\l2_live_report.md
 ```
 
 - 完整 Mock 报告：[eval/reports/l2_mock_report.md](eval/reports/l2_mock_report.md)
@@ -359,26 +359,27 @@ L2 评测套件（[eval/l2_cases.json](eval/l2_cases.json) 与 [eval/run_l2_eval
 | 可行场景硬约束零违约率（19 可行用例） | `100.00%` | `>= 95.00%` |
 | 局部修改（5 用例）意图达成 / 零回归 / 冻结天保留 | `100.00%` / `100.00%` / `100.00%` | `>= 95%` / `>= 95%` / `== 100%` |
 | 自定义无效 POI 零重复 LLM 恢复 / 重开血缘 / 越界拦截 | `True` / `True` / `True` | `True` / `True` / `True` |
-| 端到端耗时（Avg / P95 / Max） | `750.68 / 1370.88 / 1422.06 ms` | 同步披露 |
-| 总 Token / 缓存命中率 / 并行加速比 | `40749` / `14.12%` / `2.22x` | 同步披露 |
+| 端到端耗时（Avg / P95 / Max） | `714.39 / 1258.17 / 1391.67 ms` | 同步披露 |
+| 总 Token / 缓存命中率 / 并行加速比 | `40749` / `14.12%` / `2.26x` | 同步披露 |
 
 ### 2. L2 Live 代表性子集实测与多基线对比（`deepseek-chat` + 高德 MCP）
 
-> 实测配置：`mode=live`、`llm_model=deepseek-chat`、观测数据源 `llm=live` / `map=amap_mcp` / `weather=open_meteo` / `search=duckduckgo`；覆盖 `--live-subset` 全部 **5 个 `entry_a_*` 代表性用例**（北京、杭州、成都、西安、厦门；不含 `edit_cases`、`restart_trip` 与 `unsupported_region`）。
+> 实测配置：`mode=live`、`live_amap_concurrency=1`、`case_delay_seconds=1.5`、`llm_model=deepseek-chat`，观测数据源 `llm=live` / `map=amap_mcp` / `weather=open_meteo` / `search=duckduckgo`；覆盖 `--live-subset` 全部 **5 个 `entry_a_*` 代表性用例**（北京、杭州、成都、西安、厦门；不含 `edit_cases`、`restart_trip` 与 `unsupported_region`，对应未测子集维度在报告中准确输出为 `N/A`）。
 
 | 评测维度 | 指标 | 实测结果 |
 | :--- | :--- | :--- |
-| **TripAgent Live** | 用例通过率（Passed / Total） | `20.00%`（`1 / 5` 通过；`L2-05` 通过，`L2-01`~`L2-04` 因高德限流丢失必游 POI） |
-| **TripAgent Live** | 行程真实锚定率 / 召回锚定率 | `100.00%` / `35.28%` |
-| **TripAgent Live** | 可行零违约率 / Zero-Dup-LLM 验证 | `20.00%`（4/5 无 Error 违约但受缺失必游断言影响；`L2-04` 2 项 `MUST_VISIT_MISSING`）/ `True` |
-| **TripAgent Live** | 耗时（Avg / P95 / Max）与并行加速 | `29587.85 / 34439.12 / 35181.17 ms` · `2.11x`（Tokens `23332`，缓存命中 `9.20%`） |
-| **Pure LLM 基线** | 对比状态（OK / Error） | `4 / 1`（`L2-05` 在实体对齐阶段因高德 QPS 限流报错） |
-| **Pure LLM 基线** | 平均幻觉率 / 真实对齐率 / 零违约率 | `23.44%` / `76.55%` / `25.00%` |
-| **同集合再优化** | 有效对比用例平均核心通勤节省（4 cases） | **`15.26%`**（Pure LLM 单站均值 `49.2 min` vs TripAgent `72.31 min`） |
-| **同集合再优化** | 累计消除硬约束 Error 违约数 | **`24` 项** |
-| **LLM-as-a-Judge** | 盲审胜负与均分（5/5 已评） | **TripAgent `4` 胜 / Pure LLM `1` 胜 / `0` 平**（平均分 **`3.35` vs `2.35`**） |
+| **TripAgent Live** | 用例通过率（Passed / Total） | `20.00%`（`1 / 5` 通过；`L2-01` 通过，`L2-02`~`L2-04` 缺失必游 POI，`L2-05` 单日景点总时长超 `relaxed` 上限） |
+| **TripAgent Live** | 行程真实锚定率 / 召回锚定率 | `100.00%` / `78.28%` |
+| **TripAgent Live** | 可行零违约率 / Zero-Dup-LLM 验证 | `80.00%`（`5` 可行用例中 `4/5` 零 Error 违约；仅 `L2-04` 含 `2` 项 `MUST_VISIT_MISSING`）/ `True` |
+| **TripAgent Live** | 未覆盖子集维度（局部修改 / 重开血缘 / 越界拦截） | `N/A` / `N/A` / `N/A` |
+| **TripAgent Live** | 耗时（Avg / P95 / Max）与并行加速 | `40559.23 / 48615.85 / 50061.73 ms` · `2.18x`（Tokens `23944`，缓存命中 `3.73%`） |
+| **Pure LLM 基线** | 对比状态（OK / Error） | `5 / 0`（`5/5` 全部成功完成实体对齐与对比） |
+| **Pure LLM 基线** | 平均幻觉率 / 真实对齐率 / 零违约率 | `22.88%` / `77.12%` / `20.00%` |
+| **同集合再优化** | 有效对比用例平均核心通勤节省（5 cases） | **`24.22%`**（Pure LLM 单站均值 `42.02 min` vs TripAgent `45.08 min`） |
+| **同集合再优化** | 累计消除硬约束 Error 违约数 | **`18` 项** |
+| **LLM-as-a-Judge** | 盲审胜负与均分（5/5 已评） | **TripAgent `4` 胜 / Pure LLM `1` 胜 / `0` 平**（平均分 **`3.25` vs `2.75`**） |
 
-> **Live 实测说明与已知外部限流瓶颈**：实测过程中高德开放平台个人 Key 触发了高频 `CUQPS_HAS_EXCEEDED_THE_LIMIT` 限流（且 DuckDuckGo 出现超时熔断），导致 `worker` 召回池大批原始 POI 在高德锚定阶段被丢弃（`Recall Grounded Rate` 仅 `35.28%`），进而引起 `L2-01`~`L2-04` 缺少用户必游景点；同时由于 `--live-subset` 仅包含 `entry_a_*` 用例，`Restart Lineage Verified` 与 `Out-of-Scope Blocked` 在该子集报表中显示为 `False`。即便在此限流条件下，Neuro-Symbolic 架构仍保证了 **100.00% 行程站点真实锚定**，并在同集合再优化中累计消除 **24** 项硬约束错误违约、节省 **15.26%** 核心通勤耗时。
+> **Live 实测说明与外部限流观察**：启用评测期节流参数（`--live-amap-concurrency 1 --case-delay-seconds 1.5`）后，召回真实锚定率由并发压测时的 `35.28%` 提升至 `78.28%`，`Pure LLM` 基线亦达到 `5/5` 完整比对；但高德个人 Key 仍存在间歇 `CUQPS_HAS_EXCEEDED_THE_LIMIT` 限流且 DuckDuckGo 存在超时熔断，导致 `L2-02`~`L2-04` 缺失部分必游 POI、`L2-05` 宽松节奏单日景点超时。即便如此，Neuro-Symbolic 架构仍保证了 **100.00%** 行程站点真实锚定与 **80.00%** 可行用例零硬约束违约，并在同集合再优化中累计消除 **18** 项硬约束错误违约、节省 **24.22%** 核心通勤耗时。
 
 ---
 

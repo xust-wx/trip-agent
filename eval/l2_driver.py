@@ -302,6 +302,7 @@ def _build_case_settings(
     mode: Literal["mock", "live"],
     live_amap_mode: Literal["auto", "mcp", "mock"],
     cache_db_path: Path,
+    live_amap_concurrency: int = 1,
 ) -> Settings:
     if mode == "mock":
         return Settings(
@@ -320,6 +321,7 @@ def _build_case_settings(
     return Settings(
         llm_mode="live",
         amap_mode=live_amap_mode,
+        amap_max_concurrency=live_amap_concurrency,
         cache_db_path=str(cache_db_path),
     )
 
@@ -742,6 +744,7 @@ async def run_l2_case(
     *,
     mode: Literal["mock", "live"] = "mock",
     live_amap_mode: Literal["auto", "mcp", "mock"] = "auto",
+    live_amap_concurrency: int = 1,
     max_hitl_steps: int = 6,
     today: dt.date | None = None,
 ) -> L2CaseExecution:
@@ -760,6 +763,7 @@ async def run_l2_case(
             mode=mode,
             live_amap_mode=live_amap_mode,
             cache_db_path=tmp_path / "cache.db",
+            live_amap_concurrency=live_amap_concurrency,
         )
         app_db = AppDatabase(tmp_path / "app.db")
         await app_db.initialize()
