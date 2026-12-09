@@ -84,6 +84,10 @@ class Settings(BaseSettings):
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
+    frontend_dist_dir: str = Field(
+        default="",
+        description="可选：前端静态构建目录路径（用于单容器一体化部署）",
+    )
 
     @property
     def effective_llm_mode(self) -> Literal["live", "mock"]:
@@ -145,6 +149,13 @@ class Settings(BaseSettings):
     @property
     def resolved_checkpoint_db_path(self) -> Path:
         return self._resolve_path(self.checkpoint_db_path)
+
+    @property
+    def resolved_frontend_dist_dir(self) -> Path | None:
+        raw = self.frontend_dist_dir.strip()
+        if not raw:
+            return None
+        return self._resolve_path(raw)
 
 
 @lru_cache(maxsize=1)

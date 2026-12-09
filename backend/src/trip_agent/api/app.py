@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from trip_agent.agent import AGENT_STATE_MODELS, InvalidResumeStateError, TripSessionRunner
@@ -202,6 +202,41 @@ def create_app(
     fastapi_app.include_router(meta_router)
     fastapi_app.include_router(trips_router)
     fastapi_app.include_router(stream_router)
+
+    @fastapi_app.api_route(
+        "/{full_path:path}",
+        methods=["GET", "HEAD"],
+        include_in_schema=False,
+        response_model=None,
+    )
+    async def serve_spa(request: Request, full_path: str = "") -> FileResponse | JSONResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+        container = getattr(request.app.state, "container", None)
+        dist_dir = (
+            container.settings.resolved_frontend_dist_dir
+            if container is not None and getattr(container, "settings", None) is not None
+            else None
+        )
+        if dist_dir is None or not dist_dir.is_dir():
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+        base_dir = dist_dir.resolve()
+        if full_path:
+            candidate = (base_dir / full_path).resolve()
+            try:
+                candidate.relative_to(base_dir)
+            except ValueError:
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            if candidate.is_file():
+                return FileResponse(candidate)
+
+        index_file = base_dir / "index.html"
+        if index_file.is_file():
+            return FileResponse(index_file)
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
     return fastapi_app
 
 

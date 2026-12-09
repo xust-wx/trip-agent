@@ -550,3 +550,51 @@ async def test_cors_exposes_thread_and_run_headers(tmp_path: Path) -> None:
             exposed = resp.headers.get("access-control-expose-headers", "")
             exposed_tokens = {h.strip() for h in exposed.split(",") if h.strip()}
             assert {"X-Thread-Id", "X-Run-Id"}.issubset(exposed_tokens)
+
+
+@pytest.mark.asyncio
+async def test_spa_static_hosting_and_api_404_isolation(tmp_path: Path) -> None:
+    unconfigured_app = create_app(settings=_make_settings(tmp_path / "no_spa"))
+    async with unconfigured_app.router.lifespan_context(unconfigured_app):
+        transport = httpx.ASGITransport(app=unconfigured_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/")
+            assert resp.status_code == 404
+            assert resp.json()["detail"] == "Not Found"
+
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True, exist_ok=True)
+    (dist_dir / "index.html").write_text(
+        "<html><body>TripAgent SPA</body></html>", encoding="utf-8"
+    )
+    (dist_dir / "assets" / "app.js").write_text("console.log('trip-agent');", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+
+    spa_settings = _make_settings(tmp_path / "with_spa").model_copy(
+        update={"frontend_dist_dir": str(dist_dir)}
+    )
+    spa_app = create_app(settings=spa_settings)
+    async with spa_app.router.lifespan_context(spa_app):
+        transport = httpx.ASGITransport(app=spa_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            root_get = await client.get("/")
+            assert root_get.status_code == 200
+            assert "TripAgent SPA" in root_get.text
+
+            root_head = await client.head("/")
+            assert root_head.status_code == 200
+
+            asset_resp = await client.get("/assets/app.js")
+            assert asset_resp.status_code == 200
+            assert "console.log('trip-agent');" in asset_resp.text
+
+            fallback_resp = await client.get("/trip/demo-route")
+            assert fallback_resp.status_code == 200
+            assert "TripAgent SPA" in fallback_resp.text
+
+            missing_api = await client.get("/api/v1/nonexistent")
+            assert missing_api.status_code == 404
+            assert missing_api.json()["detail"] == "Not Found"
+
+            traversal_resp = await client.get("/../secret.txt")
+            assert "TOP_SECRET" not in traversal_resp.text
