@@ -13,6 +13,8 @@ def run_server() -> None:
         host=settings.app_host,
         port=settings.app_port,
         workers=1,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
         log_level=settings.log_level.lower(),
     )
 

@@ -534,3 +534,19 @@ async def test_chat_stream_rejects_blank_message_with_422(tmp_path: Path) -> Non
                     json={"message": blank_msg},
                 )
                 assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_cors_exposes_thread_and_run_headers(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get(
+                "/api/v1/health",
+                headers={"Origin": "http://localhost:5173"},
+            )
+            assert resp.status_code == 200
+            exposed = resp.headers.get("access-control-expose-headers", "")
+            exposed_tokens = {h.strip() for h in exposed.split(",") if h.strip()}
+            assert {"X-Thread-Id", "X-Run-Id"}.issubset(exposed_tokens)
