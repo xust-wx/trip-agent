@@ -52,6 +52,8 @@ logger = logging.getLogger(__name__)
 _MAX_REPAIR_ROUNDS = 2
 _RETURN_BUFFER_MIN = 90
 _MAX_DAY_MINUTE = 1440
+_SHORTENED_RAIN_DURATION_MIN = 90
+_EMPTY_DAY_FALLBACK_THEME = "城市漫游与美食探索"
 
 _LegSource = Literal["amap_mcp", "mock", "haversine_fallback"]
 
@@ -431,7 +433,7 @@ def _submatrix_duration(
 def _day_theme(stops: list[ScheduledStop]) -> str:
     scenic_names = [s.poi.name for s in stops if s.meal_slot is None and s.poi.category != "food"]
     if not scenic_names:
-        return "自由活动 / 休整"
+        return _EMPTY_DAY_FALLBACK_THEME
     return " · ".join(scenic_names[:2])
 
 
@@ -461,7 +463,7 @@ async def _build_single_day_plan(
             day_index=day_ctx.day_index,
             date=day_ctx.date,
             weekday=day_ctx.weekday,
-            theme="自由活动 / 休整",
+            theme=_EMPTY_DAY_FALLBACK_THEME,
             stops=[],
             total_transit_min=0,
             total_distance_m=0,
@@ -486,7 +488,7 @@ async def _build_single_day_plan(
             day_index=day_ctx.day_index,
             date=day_ctx.date,
             weekday=day_ctx.weekday,
-            theme="自由活动 / 休整",
+            theme=_EMPTY_DAY_FALLBACK_THEME,
             stops=[],
             total_transit_min=0,
             total_distance_m=0,
@@ -706,14 +708,37 @@ def _repair_day_closures(
     return changed
 
 
+def _pick_unused_indoor_replacement(
+    ctx: DayContext,
+    active_pois: list[GroundedPOI],
+    present_ids: set[str],
+    day_start_minute: int,
+) -> GroundedPOI | None:
+    candidates = [
+        p
+        for p in active_pois
+        if p.poi_id not in present_ids
+        and p.indoor
+        and p.category not in ("hotel", "food")
+        and ctx.weekday not in p.closed_weekdays
+        and _poi_fits_day_window(p, ctx, day_start_minute)
+    ]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: (-p.priority, -(p.rating or 0.0), p.poi_id))
+    return candidates[0]
+
+
 def _repair_rainy_outdoor(
     violations: list[ConstraintViolation],
     buckets: list[list[GroundedPOI]],
     day_contexts: list[DayContext],
     must_tokens: list[str],
     day_start_minute: int,
+    active_pois: list[GroundedPOI] | None = None,
 ) -> bool:
     changed = False
+    present_ids = {p.poi_id for bucket in buckets for p in bucket}
     rainy_days = sorted(
         {
             v.day_index - 1
@@ -724,6 +749,7 @@ def _repair_rainy_outdoor(
     for src_idx in rainy_days:
         if not (0 <= src_idx < len(buckets)):
             continue
+        ctx = day_contexts[src_idx]
         outdoor_pois = [p for p in buckets[src_idx] if not p.indoor and p.category != "food"]
         outdoor_pois.sort(
             key=lambda p: (
@@ -734,7 +760,11 @@ def _repair_rainy_outdoor(
             )
         )
         for poi in outdoor_pois:
-            total_out = sum(p.suggested_duration_min for p in buckets[src_idx] if not p.indoor)
+            total_out = sum(
+                p.suggested_duration_min
+                for p in buckets[src_idx]
+                if not p.indoor and p.category != "food"
+            )
             if total_out < 120:
                 break
             if _try_move_or_swap_poi(
@@ -748,9 +778,169 @@ def _repair_rainy_outdoor(
                 prefer_indoor_swap=True,
             ):
                 changed = True
-            elif not _is_must_visit(poi, must_tokens):
-                buckets[src_idx].remove(poi)
-                changed = True
+                continue
+
+            if active_pois:
+                indoor_rep = _pick_unused_indoor_replacement(
+                    ctx, active_pois, present_ids, day_start_minute
+                )
+                if indoor_rep is not None:
+                    pos = buckets[src_idx].index(poi)
+                    buckets[src_idx][pos] = indoor_rep
+                    present_ids.discard(poi.poi_id)
+                    present_ids.add(indoor_rep.poi_id)
+                    changed = True
+                    continue
+
+            if not _is_must_visit(poi, must_tokens):
+                if len(buckets[src_idx]) > 1:
+                    buckets[src_idx].remove(poi)
+                    present_ids.discard(poi.poi_id)
+                    changed = True
+                elif poi.suggested_duration_min >= 120:
+                    pos = buckets[src_idx].index(poi)
+                    buckets[src_idx][pos] = poi.model_copy(
+                        update={"suggested_duration_min": _SHORTENED_RAIN_DURATION_MIN}
+                    )
+                    changed = True
+    return changed
+
+
+def _backfill_empty_buckets(
+    buckets: list[list[GroundedPOI]],
+    active_pois: list[GroundedPOI],
+    day_contexts: list[DayContext],
+    must_tokens: list[str],
+    day_start_minute: int,
+) -> bool:
+    """当存在空天且有合适景点或多余天站点时进行补位，防止无故生成空天。"""
+    changed = False
+    present_ids = {p.poi_id for bucket in buckets for p in bucket}
+
+    for idx, ctx in enumerate(day_contexts):
+        if buckets[idx] or (ctx.day_end_minute - day_start_minute) < 60:
+            continue
+
+        unused_cands = [
+            p
+            for p in active_pois
+            if p.poi_id not in present_ids
+            and p.category not in ("hotel", "food")
+            and ctx.weekday not in p.closed_weekdays
+            and not (ctx.indoor_only and not p.indoor)
+            and _poi_fits_day_window(p, ctx, day_start_minute)
+        ]
+        if unused_cands:
+            unused_cands.sort(
+                key=lambda p: (
+                    0 if (not ctx.is_rainy or p.indoor) else 1,
+                    -p.priority,
+                    -(p.rating or 0.0),
+                    p.poi_id,
+                )
+            )
+            chosen = unused_cands[0]
+            if ctx.is_rainy and not chosen.indoor and chosen.suggested_duration_min >= 120:
+                chosen = chosen.model_copy(
+                    update={"suggested_duration_min": _SHORTENED_RAIN_DURATION_MIN}
+                )
+            buckets[idx].append(chosen)
+            present_ids.add(chosen.poi_id)
+            changed = True
+            continue
+
+        donor_order = sorted(
+            (d for d in range(len(buckets)) if len(buckets[d]) >= 2),
+            key=lambda d: (-len(buckets[d]), d),
+        )
+        moved = False
+        for donor_idx in donor_order:
+            movable = [
+                p
+                for p in buckets[donor_idx]
+                if p.category not in ("hotel", "food")
+                and ctx.weekday not in p.closed_weekdays
+                and not (ctx.indoor_only and not p.indoor)
+                and _poi_fits_day_window(p, ctx, day_start_minute)
+            ]
+            if not movable:
+                continue
+            movable.sort(
+                key=lambda p: (
+                    0 if (not ctx.is_rainy or p.indoor) else 1,
+                    1 if _is_must_visit(p, must_tokens) else 0,
+                    p.priority,
+                    p.poi_id,
+                )
+            )
+            donor_poi = movable[0]
+            buckets[donor_idx].remove(donor_poi)
+            pushed = (
+                donor_poi.model_copy(
+                    update={"suggested_duration_min": _SHORTENED_RAIN_DURATION_MIN}
+                )
+                if (
+                    ctx.is_rainy
+                    and not donor_poi.indoor
+                    and donor_poi.suggested_duration_min >= 120
+                )
+                else donor_poi
+            )
+            buckets[idx].append(pushed)
+            moved = True
+            changed = True
+            break
+        _ = moved
+
+    return changed
+
+
+def _enforce_relaxed_day_capacity(
+    buckets: list[list[GroundedPOI]],
+    day_contexts: list[DayContext],
+    must_tokens: list[str],
+    day_start_minute: int,
+) -> bool:
+    """在慢节奏（relaxed）模式下确保每日景点累计时长不超过容量上限且不清空天数。"""
+    cap = PACE_CAPACITY_MIN["relaxed"]
+    changed = False
+
+    for src_idx in range(len(buckets)):
+        while len(buckets[src_idx]) > 1:
+            total_min = sum(p.suggested_duration_min for p in buckets[src_idx])
+            if total_min <= cap:
+                break
+            optional = [p for p in buckets[src_idx] if not _is_must_visit(p, must_tokens)]
+            if not optional:
+                break
+            victim = min(optional, key=lambda p: (p.priority, -p.suggested_duration_min, p.poi_id))
+
+            target_idx: int | None = None
+            best_load: tuple[int, int, int] | None = None
+            for dst_idx, dst_ctx in enumerate(day_contexts):
+                if dst_idx == src_idx:
+                    continue
+                if dst_ctx.weekday in victim.closed_weekdays:
+                    continue
+                if dst_ctx.indoor_only and not victim.indoor:
+                    continue
+                if dst_ctx.is_rainy and not victim.indoor:
+                    continue
+                if not _poi_fits_day_window(victim, dst_ctx, day_start_minute):
+                    continue
+                dst_load = sum(p.suggested_duration_min for p in buckets[dst_idx])
+                if dst_load + victim.suggested_duration_min > cap:
+                    continue
+                cand_key = (len(buckets[dst_idx]), dst_load, dst_idx)
+                if best_load is None or cand_key < best_load:
+                    best_load = cand_key
+                    target_idx = dst_idx
+
+            buckets[src_idx].remove(victim)
+            if target_idx is not None:
+                buckets[target_idx].append(victim)
+            changed = True
+
     return changed
 
 
@@ -844,11 +1034,11 @@ def _buckets_signature(
     hotel: GroundedPOI | None,
     banned_restaurants: set[str],
     buckets: list[list[GroundedPOI]],
-) -> tuple[str | None, frozenset[str], tuple[tuple[str, ...], ...]]:
+) -> tuple[str | None, frozenset[str], tuple[tuple[tuple[str, int], ...], ...]]:
     return (
         hotel.poi_id if hotel else None,
         frozenset(banned_restaurants),
-        tuple(tuple(p.poi_id for p in bucket) for bucket in buckets),
+        tuple(tuple((p.poi_id, p.suggested_duration_min) for p in bucket) for bucket in buckets),
     )
 
 
@@ -1109,7 +1299,7 @@ def _build_summary_markdown(
     if hotel_anchor is not None:
         lines.append(f"- 锚定酒店：{hotel_anchor.name}")
     for day in days:
-        names = " -> ".join(s.poi.name for s in day.stops) or "自由安排"
+        names = " -> ".join(s.poi.name for s in day.stops) or "周边街区漫游与本地美食探索"
         date_str = day.date or ""
         lines.append(
             f"- 第 {day.day_index} 天（{date_str}）：{names}（通勤 {day.total_transit_min} min）"
@@ -1201,11 +1391,31 @@ def compute_single_repair_step(
         errors, buckets, day_contexts, must_tokens, request.day_start_minute
     )
     directional_fix |= _repair_rainy_outdoor(
-        errors, buckets, day_contexts, must_tokens, request.day_start_minute
+        errors,
+        buckets,
+        day_contexts,
+        must_tokens,
+        request.day_start_minute,
+        active_pois=deduped_active,
     )
     directional_fix |= _repair_day_overtime_or_window(
         errors, buckets, day_contexts, must_tokens, request.day_start_minute
     )
+    if deduped_active and any(not b for b in buckets):
+        directional_fix |= _backfill_empty_buckets(
+            buckets,
+            deduped_active,
+            day_contexts,
+            must_tokens,
+            request.day_start_minute,
+        )
+    if request.pace == "relaxed":
+        directional_fix |= _enforce_relaxed_day_capacity(
+            buckets,
+            day_contexts,
+            must_tokens,
+            request.day_start_minute,
+        )
 
     new_sig = _buckets_signature(resolved_hotel, banned_set, buckets)
     if new_sig == prev_sig:
@@ -1286,6 +1496,7 @@ async def optimize_itinerary(
         leg_source=leg_source,
         matrix_is_estimated=is_estimated,
     )
+    must_tokens = [_normalize_token(m) for m in request.must_visit if m.strip()]
     if initial_buckets is not None:
         buckets = [list(bucket) for bucket in initial_buckets[: request.days]]
         if len(buckets) < request.days:
@@ -1299,6 +1510,14 @@ async def optimize_itinerary(
             duration_matrix_min=sub_dur if active_pois else None,
             must_visit_names=request.must_visit,
         )
+        if active_pois and any(not b for b in buckets):
+            _backfill_empty_buckets(
+                buckets, active_pois, day_contexts, must_tokens, request.day_start_minute
+            )
+        if request.pace == "relaxed":
+            _enforce_relaxed_day_capacity(
+                buckets, day_contexts, must_tokens, request.day_start_minute
+            )
     distance_fn = _make_distance_fn(dist_m, dur_m, index_map, request.transport_mode)
 
     banned_restaurants: set[str] = set(banned_restaurant_ids or ())
@@ -1321,6 +1540,29 @@ async def optimize_itinerary(
     repair_rounds = 0
     repair_limit = max(0, min(max_repair_rounds, _MAX_REPAIR_ROUNDS))
     working_buckets = _extract_scenic_buckets(days)
+
+    if (
+        active_pois
+        and any(not b for b in working_buckets)
+        and not any(v.severity == "error" for v in violations)
+        and _backfill_empty_buckets(
+            working_buckets, active_pois, day_contexts, must_tokens, request.day_start_minute
+        )
+    ):
+        days, _, meal_warnings, attraction_transit_min = await _build_all_days(
+            request=request,
+            day_contexts=day_contexts,
+            buckets=working_buckets,
+            distance_fn=distance_fn,
+            leg_source=leg_source,
+            must_visit_ids=must_visit_ids,
+            hotel_anchor=current_hotel,
+            return_hub_poi=resolved_hub,
+            candidate_restaurants=initial_restaurants,
+            map_service=route_proxy,  # type: ignore[arg-type]
+        )
+        violations = evaluate_itinerary(request, days, weather_days, hotel_anchor=current_hotel)
+        working_buckets = _extract_scenic_buckets(days)
 
     while repair_rounds < repair_limit:
         step = compute_single_repair_step(
@@ -1500,6 +1742,16 @@ async def _retime_day_with_anchors(
         if visit_dur <= 0:
             visit_dur = orig.poi.suggested_duration_min
         raw_dep = raw_arr + wait + visit_dur
+
+        close_min = orig.poi.open_window.close_minute
+        if orig.meal_slot == "lunch":
+            close_min = min(close_min, LUNCH_WINDOW[1])
+        elif orig.meal_slot == "dinner":
+            close_min = min(close_min, DINNER_WINDOW[1])
+        service_start = raw_arr + wait
+        min_reasonable_visit = max(45, int(visit_dur * 0.6))
+        if raw_dep > close_min and (close_min - service_start) >= min_reasonable_visit:
+            raw_dep = close_min
 
         arr = min(_MAX_DAY_MINUTE, max(0, raw_arr))
         dep = min(_MAX_DAY_MINUTE, max(arr, raw_dep))
@@ -1790,7 +2042,7 @@ async def apply_partial_replan(
                         day_index=idx,
                         date=ctx.date,
                         weekday=ctx.weekday,
-                        theme="自由活动 / 休整",
+                        theme=_EMPTY_DAY_FALLBACK_THEME,
                     )
                 )
             elif patch.replace_hotel:
@@ -1855,7 +2107,7 @@ async def apply_partial_replan(
         if orig_day is None:
             ctx = ctx_by_idx[idx]
             frozen_days[idx] = DayPlan(
-                day_index=idx, date=ctx.date, weekday=ctx.weekday, theme="自由活动 / 休整"
+                day_index=idx, date=ctx.date, weekday=ctx.weekday, theme=_EMPTY_DAY_FALLBACK_THEME
             )
             continue
         if patch.replace_hotel:

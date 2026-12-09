@@ -219,6 +219,23 @@ def _extract_mock_poi_candidates(prompt: str) -> list[POICandidate]:
     ]
 
 
+def _extract_mock_restaurant_candidates(prompt: str) -> list[POICandidate]:
+    """从 MOCK_POIS 中按城市提取候选特色餐饮列表。"""
+    city = _detect_city(prompt, default="杭州")
+    raw_list = MOCK_POIS.get(city, MOCK_POIS["杭州"])
+    foods = [p for p in raw_list if "餐饮" in p["type"]]
+    return [
+        POICandidate(
+            name=item["name"],
+            category="food",
+            suggested_duration_min=60,
+            estimated_cost_cny=float(item.get("cost") or 0.0),
+            priority=4,
+        )
+        for item in foods[:4]
+    ]
+
+
 def _build_default_value(annotation: Any, prompt: str) -> Any:
     """根据类型注解递归合成最小合法测试值，支持任意自定义 Pydantic 模型。"""
     origin = get_origin(annotation)
@@ -356,6 +373,8 @@ class MockLLMClient:
             result = self._parse_mock_revise_scope(text, response_model)
         elif model_name == "CandidatePOIList":
             result = self._parse_mock_candidate_pois(text, response_model)
+        elif model_name == "CandidateRestaurantList":
+            result = self._parse_mock_candidate_restaurants(text, response_model)
         else:
             result = _build_model_instance(response_model, text)
 
@@ -595,6 +614,12 @@ class MockLLMClient:
         return response_model.model_validate({"candidates": _extract_mock_poi_candidates(text)})
 
     @staticmethod
+    def _parse_mock_candidate_restaurants(text: str, response_model: type[T]) -> T:
+        return response_model.model_validate(
+            {"candidates": _extract_mock_restaurant_candidates(text)}
+        )
+
+    @staticmethod
     def _parse_mock_patch(text: str) -> EditPatch:
         day_nums = [int(x) for x in _DAY_IDX_RE.findall(text)]
         if not day_nums and "第二天" in text:
@@ -625,8 +650,19 @@ class MockLLMClient:
             if token:
                 remove_poi_ids.append(token)
 
+        is_pure_hotel_swap = bool(
+            replace_hotel
+            and not day_nums
+            and not add_pois
+            and not remove_poi_ids
+            and not indoor_days
+            and not meal_override
+            and pace_override is None
+        )
+        resolved_target_days = [] if is_pure_hotel_swap else (day_nums or [1])
+
         return EditPatch(
-            target_days=day_nums or [1],
+            target_days=resolved_target_days,
             add_pois=add_pois,
             remove_poi_ids=remove_poi_ids,
             replace_hotel=replace_hotel,

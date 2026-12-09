@@ -60,6 +60,12 @@ class CandidatePOIList(BaseModel):
     candidates: list[POICandidate] = Field(default_factory=list)
 
 
+class CandidateRestaurantList(BaseModel):
+    """Worker C 从探店攻略中提取的候选餐饮地点列表。"""
+
+    candidates: list[POICandidate] = Field(default_factory=list)
+
+
 class ReviseScopeDecision(BaseModel):
     """HITL #2 自然语言修改意见解析出的刷新域决策。"""
 
@@ -97,6 +103,7 @@ AGENT_STATE_MODELS: tuple[tuple[str, str], ...] = (
     (__name__, "IntentRouteDecision"),
     (__name__, "DestinationRecommendationList"),
     (__name__, "CandidatePOIList"),
+    (__name__, "CandidateRestaurantList"),
     (__name__, "ReviseScopeDecision"),
     (__name__, "HITL1ResumeInput"),
     (__name__, "HITL2ResumeInput"),

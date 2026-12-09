@@ -105,13 +105,49 @@ def parse_open_window(raw_time: str | None, category: POICategory = "scenic") ->
     return TimeWindow.from_hhmm(open_s, close_s)
 
 
+_INDOOR_POI_KEYWORDS: tuple[str, ...] = (
+    "博物馆",
+    "博物院",
+    "美术馆",
+    "纪念馆",
+    "科技馆",
+    "展览馆",
+    "展馆",
+    "艺术馆",
+    "艺术中心",
+    "海洋馆",
+    "水族馆",
+    "极地馆",
+    "蜡像馆",
+    "书店",
+    "购物中心",
+    "商场",
+    "银泰",
+    "万象城",
+    "大悦城",
+    "大剧院",
+    "剧场",
+    "演艺",
+    "茶馆",
+    "室内",
+)
+
+
 def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICategory:
     t = type_str or ""
     if "住宿" in t or "酒店" in t or "宾馆" in t:
         return "hotel"
     if "餐饮" in t or "餐厅" in t or "小吃" in t or "火锅" in t:
         return "food"
-    if "博物馆" in t or "美术馆" in t or "科技馆" in t:
+    if (
+        "博物馆" in t
+        or "博物院" in t
+        or "美术馆" in t
+        or "纪念馆" in t
+        or "展览馆" in t
+        or "艺术馆" in t
+        or "科技馆" in t
+    ):
         return "museum"
     if "购物" in t or "商业" in t or "商圈" in t:
         return "shopping"
@@ -135,6 +171,21 @@ def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICatego
             return "shopping"
 
     return fallback
+
+
+def _infer_indoor(
+    name: str,
+    type_str: str,
+    category: POICategory,
+    raw_indoor: Any,
+) -> bool:
+    """判定 POI 是否属于室内场景，兼顾显式标注、大类默认与常见室内场馆关键词。"""
+    if raw_indoor is not None:
+        return bool(raw_indoor)
+    if category in ("museum", "food", "shopping", "hotel"):
+        return True
+    combined = f"{name} {type_str}"
+    return any(kw in combined for kw in _INDOOR_POI_KEYWORDS)
 
 
 def _as_dict(val: Any) -> dict[str, Any]:
@@ -573,7 +624,7 @@ class MapService:
             else ""
         )
 
-        indoor = bool(merged.get("indoor", category in ("museum", "food", "shopping", "hotel")))
+        indoor = _infer_indoor(poi_name, type_str, category, merged.get("indoor"))
         return GroundedPOI(
             poi_id=final_poi_id,
             name=poi_name,

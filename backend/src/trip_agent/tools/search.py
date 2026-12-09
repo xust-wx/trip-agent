@@ -17,7 +17,25 @@ from trip_agent.core.config import Settings, get_settings
 logger = logging.getLogger(__name__)
 
 _TAG_ESCAPE_RE = re.compile(r"</?\s*external_search_data\b[^>]*>", re.IGNORECASE)
-_GENERIC_QUERY_TOKENS = {"攻略", "推荐", "旅游", "预约", "美食", "餐厅", "景点", "避坑"}
+_GENERIC_QUERY_TOKENS = {
+    "攻略",
+    "推荐",
+    "旅游",
+    "预约",
+    "美食",
+    "餐厅",
+    "景点",
+    "避坑",
+    "小红书",
+    "抖音",
+    "必去",
+    "必吃",
+    "探店",
+    "室内",
+    "下雨天",
+    "热门",
+    "打卡",
+}
 
 HttpPostFn = Callable[[str, dict[str, str], dict[str, Any], float], Awaitable[dict[str, Any]]]
 DdgSearchFn = Callable[[str, int], Awaitable[list["SearchResult"]]]
