@@ -18,8 +18,13 @@ from trip_agent.agent import (
     build_logistics_advice,
 )
 from trip_agent.agent.graph import _ScopedUsageLLMClient
-from trip_agent.agent.nodes_entry import _should_block_foreign_message, destination_weather_advisor
+from trip_agent.agent.nodes_entry import (
+    _should_block_foreign_message,
+    destination_weather_advisor,
+    load_memory_and_route,
+)
 from trip_agent.agent.nodes_workers import validate_custom_pois
+from trip_agent.agent.state import IntentRouteDecision
 from trip_agent.api import create_app
 from trip_agent.core import Settings, SQLiteCache
 from trip_agent.llm.client import LLMUsage, UsageCallback
@@ -31,6 +36,7 @@ from trip_agent.schemas import (
     HITL2Payload,
     POICandidate,
     TimeWindow,
+    TripIntent,
     TripRequest,
     WeatherDay,
 )
@@ -841,3 +847,139 @@ def test_bug023_foreign_detection_allows_domestic_comparison_queries() -> None:
     assert not _should_block_foreign_message(
         "参考东京塔风格，帮我安排上海 2 天游", "上海", is_supported_domestic_dest=True
     )
+
+
+async def test_bug004_reopened_validation_failure_persists_user_draft_in_hitl2_payload(
+    tmp_path: Path,
+) -> None:
+    """BUG-004 复测：校验失败回退时，hitl2_payload 持久化勾选、酒店、自定义与忌口草稿。"""
+    settings = _make_settings(tmp_path)
+    cache = SQLiteCache(settings.resolved_cache_db_path)
+    map_svc = MapService(settings=settings, cache=cache)
+    deps = type("DummyDeps", (), {"map_service": map_svc, "tracer": None})()
+
+    p1 = _make_poi("P1", "西湖风景名胜区(断桥残雪)")
+    p2 = _make_poi("P2", "灵隐寺")
+    p3 = _make_poi("P3", "雷峰塔景区")
+    h1 = _make_poi("H1", "杭州湖滨银泰酒店", category="hotel", cost=500.0)
+    h2 = _make_poi("H2", "杭州西溪悦榕庄", category="hotel", cost=900.0)
+    req = TripRequest(
+        destination="杭州",
+        days=2,
+        start_date="2026-05-01",
+        dietary_restrictions=["不吃辣", "素食"],
+    )
+    base_state: dict[str, Any] = {
+        "trip_request": req,
+        "poi_pool": [p1, p2, p3],
+        "hotel_pool": [h1, h2],
+        "hitl2_payload": HITL2Payload(
+            pois=[p1, p2, p3],
+            hotels=[h1, h2],
+            default_hotel_id="H1",
+            dietary_options=["不吃辣", "素食"],
+        ),
+    }
+
+    # 提交：取消 P1（仅选 P2/P3）、换酒店 H2、填无效景点及修改忌口为仅保留「不吃辣」+「少油」
+    failed_res = await validate_custom_pois(
+        {
+            **base_state,
+            "hitl2_decision": HITL2ResumeInput(
+                action="confirm",
+                selected_poi_ids=["P2", "P3"],
+                custom_pois=["火星环形山游乐园"],
+                selected_hotel_id="H2",
+                custom_hotel="太空站大酒店",
+                dietary_restrictions=["不吃辣", "少油"],
+            ),
+        },
+        deps,  # type: ignore[arg-type]
+    )
+    failed_payload: HITL2Payload = failed_res["hitl2_payload"]
+    assert len(failed_payload.validation_errors) == 2
+    assert failed_payload.selected_poi_ids == ["P2", "P3"]
+    assert failed_payload.selected_hotel_id == "H2"
+    assert failed_payload.custom_pois == ["火星环形山游乐园"]
+    assert failed_payload.custom_hotel == "太空站大酒店"
+    assert failed_payload.selected_dietary == ["不吃辣", "少油"]
+
+    # 校验再测试显式空列表 selected_poi_ids=[] 也能在失败回显中被精确保留，不会变回 None
+    failed_empty_pois = await validate_custom_pois(
+        {
+            **base_state,
+            "hitl2_decision": HITL2ResumeInput(
+                action="confirm",
+                selected_poi_ids=[],
+                custom_pois=[],
+                selected_hotel_id="H1",
+                dietary_restrictions=[],
+            ),
+        },
+        deps,  # type: ignore[arg-type]
+    )
+    empty_payload: HITL2Payload = failed_empty_pois["hitl2_payload"]
+    assert empty_payload.selected_poi_ids == []
+    assert empty_payload.selected_dietary == []
+
+
+async def test_new001_domestic_city_recommendation_routes_to_new_trip_entry_b(
+    tmp_path: Path,
+) -> None:
+    """NEW-001: 纯推荐国内城市被 LLM 误判 general_qa 时，纠偏至 new_trip 入口 B。"""
+    settings = _make_settings(tmp_path)
+    cache = SQLiteCache(settings.resolved_cache_db_path)
+    map_svc = MapService(settings=settings, cache=cache)
+
+    class _StubMisroutingLLM:
+        async def complete_structured(
+            self,
+            system_prompt: str,
+            user_prompt: str,
+            response_model: Any,
+            *,
+            temperature: float = 0.1,
+            max_tokens: int = 1000,
+        ) -> Any:
+            assert "推荐适合出游的国内城市" in system_prompt
+            return IntentRouteDecision(
+                route="general_qa",
+                intent=TripIntent(),
+                reason="stub general qa",
+                reply="原始误落问答文本",
+            )
+
+    deps = type(
+        "DummyDeps",
+        (),
+        {
+            "app_db": None,
+            "map_service": map_svc,
+            "llm_client": _StubMisroutingLLM(),
+            "tracer": None,
+        },
+    )()
+
+    # 1. 应纠偏至 new_trip（入口 B）的纯推荐城市请求
+    for query in (
+        "帮我推荐近期适合人文美食游的国内城市",
+        "最近周末去哪里旅游比较好",
+        "十月国内适合亲子游的城市有哪些",
+    ):
+        res = await load_memory_and_route({"user_message": query}, deps)  # type: ignore[arg-type]
+        assert res["route"] == "new_trip", f"expected new_trip for {query!r}, got {res['route']}"
+        assert res["general_reply"] is None
+
+    # 2. 不应误纠偏的纯常识问答与已有具体城市/境外问题
+    for qa_query in (
+        "西湖是什么时候建成的？",
+        "你好，请介绍西湖",
+        "去日本旅游需要签证吗？",
+        "杭州西湖附近有什么推荐的餐厅？",
+        "景区门票多少钱怎么预约",
+    ):
+        res = await load_memory_and_route({"user_message": qa_query}, deps)  # type: ignore[arg-type]
+        assert res["route"] != "new_trip" or "日本" not in qa_query
+        if "日本" not in qa_query:
+            assert res["route"] == "general_qa", f"expected general_qa for {qa_query!r}"
+            assert res["general_reply"] == "原始误落问答文本"

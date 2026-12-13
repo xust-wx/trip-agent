@@ -10,6 +10,7 @@ import type {
   HITL1Payload,
   HITL2Payload,
   HealthResponse,
+  PendingInterruptDTO,
   SseNodeUpdateEvent,
   TripSummaryDTO,
 } from '../../types/api'
@@ -222,6 +223,68 @@ describe('Hitl2Card', () => {
     })
   })
 
+  it('test_bug004_reopened_chatpanel_unmount_remount_restores_server_draft_selection', async () => {
+    const firstInterrupt: PendingInterruptDTO = {
+      interrupt_type: 'hitl2',
+      payload: {
+        ...baseHitl2Payload,
+        validation_errors: [],
+      },
+      validation_errors: [],
+    }
+
+    const wrapper = mount(ChatPanel, {
+      props: {
+        messages: [{ role: 'user', content: '杭州 3 天慢游' }],
+        nodeUpdates: [],
+        pendingInterrupt: firstInterrupt,
+        streamingText: '',
+        streamError: null,
+        isStreaming: false,
+        isCancelling: false,
+        hasItinerary: false,
+      },
+    })
+
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(2)
+
+    // 1. 模拟提交 resume 后 SSE onHeaders / run_started 将 pendingInterrupt 置空，导致 Hitl2Card 卸载销毁
+    await wrapper.setProps({ pendingInterrupt: null, isStreaming: true })
+    expect(wrapper.find('[data-testid="hitl2-confirm-btn"]').exists()).toBe(false)
+
+    // 2. 模拟后端校验失败并下发带 validation_errors 与服务端草稿的新 hitl_interrupt，Hitl2Card 重新挂载
+    const retryInterrupt: PendingInterruptDTO = {
+      interrupt_type: 'hitl2',
+      payload: {
+        ...baseHitl2Payload,
+        validation_errors: ['自定义景点「火星环形山游乐园」未找到'],
+        selected_poi_ids: ['poi-2'],
+        selected_hotel_id: 'hotel-1',
+        custom_pois: ['火星环形山游乐园'],
+        custom_hotel: '太空站大酒店',
+        selected_dietary: ['不吃辣', '少油'],
+      },
+      validation_errors: ['自定义景点「火星环形山游乐园」未找到'],
+    }
+    await wrapper.setProps({ pendingInterrupt: retryInterrupt, isStreaming: false })
+
+    const checkboxes = wrapper.findAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(checkboxes[0].element.checked).toBe(false)
+    expect(checkboxes[1].element.checked).toBe(true)
+    expect(
+      wrapper.get<HTMLInputElement>('[data-testid="hitl2-custom-pois-input"]').element.value,
+    ).toBe('火星环形山游乐园')
+    expect(
+      wrapper.get<HTMLInputElement>('[data-testid="hitl2-custom-hotel-input"]').element.value,
+    ).toBe('太空站大酒店')
+
+    const chips = wrapper.findAll('[data-testid="hitl2-dietary-chip"]')
+    expect(chips.map((c) => c.text())).toEqual(['不吃辣', '素食', '少油'])
+    expect(chips[0].attributes('aria-pressed')).toBe('true')
+    expect(chips[1].attributes('aria-pressed')).toBe('false')
+    expect(chips[2].attributes('aria-pressed')).toBe('true')
+  })
+
   it('test_bug004_and_bug013_preserves_selection_on_validation_retry_and_guards_empty_pois', async () => {
     const initialPayload: HITL2Payload = {
       ...baseHitl2Payload,
@@ -265,6 +328,68 @@ describe('Hitl2Card', () => {
       custom_pois: ['雷峰塔'],
       dietary_restrictions: ['不吃辣'],
     })
+  })
+
+  it('test_bug004_reopened_chatpanel_unmount_remount_restores_server_draft_selection', async () => {
+    const firstInterrupt: PendingInterruptDTO = {
+      interrupt_type: 'hitl2',
+      payload: {
+        ...baseHitl2Payload,
+        validation_errors: [],
+      },
+      validation_errors: [],
+    }
+
+    const wrapper = mount(ChatPanel, {
+      props: {
+        messages: [{ role: 'user', content: '杭州 3 天慢游' }],
+        nodeUpdates: [],
+        pendingInterrupt: firstInterrupt,
+        streamingText: '',
+        streamError: null,
+        isStreaming: false,
+        isCancelling: false,
+        hasItinerary: false,
+      },
+    })
+
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(2)
+
+    // 1. 模拟提交 resume 后 SSE onHeaders / run_started 将 pendingInterrupt 置空，导致 Hitl2Card 卸载销毁
+    await wrapper.setProps({ pendingInterrupt: null, isStreaming: true })
+    expect(wrapper.find('[data-testid="hitl2-confirm-btn"]').exists()).toBe(false)
+
+    // 2. 模拟后端校验失败并下发带 validation_errors 与服务端草稿的新 hitl_interrupt，Hitl2Card 重新挂载
+    const retryInterrupt: PendingInterruptDTO = {
+      interrupt_type: 'hitl2',
+      payload: {
+        ...baseHitl2Payload,
+        validation_errors: ['自定义景点「火星环形山游乐园」未找到'],
+        selected_poi_ids: ['poi-2'],
+        selected_hotel_id: 'hotel-1',
+        custom_pois: ['火星环形山游乐园'],
+        custom_hotel: '太空站大酒店',
+        selected_dietary: ['不吃辣', '少油'],
+      },
+      validation_errors: ['自定义景点「火星环形山游乐园」未找到'],
+    }
+    await wrapper.setProps({ pendingInterrupt: retryInterrupt, isStreaming: false })
+
+    const checkboxes = wrapper.findAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(checkboxes[0].element.checked).toBe(false)
+    expect(checkboxes[1].element.checked).toBe(true)
+    expect(
+      wrapper.get<HTMLInputElement>('[data-testid="hitl2-custom-pois-input"]').element.value,
+    ).toBe('火星环形山游乐园')
+    expect(
+      wrapper.get<HTMLInputElement>('[data-testid="hitl2-custom-hotel-input"]').element.value,
+    ).toBe('太空站大酒店')
+
+    const chips = wrapper.findAll('[data-testid="hitl2-dietary-chip"]')
+    expect(chips.map((c) => c.text())).toEqual(['不吃辣', '素食', '少油'])
+    expect(chips[0].attributes('aria-pressed')).toBe('true')
+    expect(chips[1].attributes('aria-pressed')).toBe('false')
+    expect(chips[2].attributes('aria-pressed')).toBe('true')
   })
 
   it('test_bug014_hitl1_switches_per_city_date_windows_and_submits_days', async () => {

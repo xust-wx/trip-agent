@@ -926,10 +926,26 @@ async def validate_custom_pois(
             errors.append("请至少勾选 1 个推荐景点或填写 1 个自定义景点后再确认。")
 
         if errors:
+            draft_update = {
+                "validation_errors": errors,
+                "selected_poi_ids": (
+                    list(decision.selected_poi_ids)
+                    if decision.selected_poi_ids is not None
+                    else None
+                ),
+                "selected_hotel_id": (decision.selected_hotel_id or "").strip() or None,
+                "custom_pois": [p.strip() for p in decision.custom_pois if p and p.strip()],
+                "custom_hotel": custom_hotel_name or None,
+                "selected_dietary": (
+                    list(decision.dietary_restrictions)
+                    if decision.dietary_restrictions is not None
+                    else None
+                ),
+            }
             updated_payload = (
-                payload.model_copy(update={"validation_errors": errors})
+                payload.model_copy(update=draft_update)
                 if payload is not None
-                else HITL2Payload(validation_errors=errors)
+                else HITL2Payload(**draft_update)
             )
             span_ctx["summary"] = f"validation_failed count={len(errors)}"
             return {
@@ -964,7 +980,18 @@ async def validate_custom_pois(
             updated_req = req.model_copy(update={"dietary_restrictions": updated_dietary})
 
         updated_payload = (
-            payload.model_copy(update={"validation_errors": []}) if payload is not None else None
+            payload.model_copy(
+                update={
+                    "validation_errors": [],
+                    "selected_poi_ids": None,
+                    "selected_hotel_id": None,
+                    "custom_pois": [],
+                    "custom_hotel": None,
+                    "selected_dietary": None,
+                }
+            )
+            if payload is not None
+            else None
         )
         span_ctx["summary"] = (
             f"confirmed_pois={len(confirmed_pois)}, "

@@ -1,17 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
-  CheckCircle2,
-  Compass,
+  Check,
   ExternalLink,
-  Hotel,
   Loader2,
   MapPin,
-  Receipt,
-  ShieldAlert,
   Star,
-  Train,
-  Wallet,
 } from 'lucide-vue-next'
 import type {
   PriceConfidence,
@@ -190,18 +184,21 @@ function getPriceConfidenceMeta(confidence: PriceConfidence): {
   if (confidence === 'high') {
     return {
       label: '高可信',
-      badgeClass: 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]',
+      badgeClass:
+        'border-[var(--semantic-positive-border)] bg-[var(--semantic-positive-bg)] text-[var(--semantic-positive)]',
     }
   }
   if (confidence === 'medium') {
     return {
       label: '中可信',
-      badgeClass: 'border-[#FDE68A] bg-[#FEF3C7] text-[#92400E]',
+      badgeClass:
+        'border-[var(--semantic-warn-border)] bg-[var(--semantic-warn-bg)] text-[var(--semantic-warn)]',
     }
   }
   return {
     label: '待核实',
-    badgeClass: 'border-[#CBD5E1] bg-[#F1F5F9] text-[#475569]',
+    badgeClass:
+      'border-[var(--border-hairline)] bg-[var(--bg-raised)] text-[var(--ink-secondary)]',
   }
 }
 
@@ -214,57 +211,47 @@ function handleOriginSubmit(): void {
 
 <template>
   <section class="flex h-full flex-col gap-4 overflow-y-auto p-4" aria-label="出行与住宿明细">
+    <!-- 安静空态 -->
     <div
       v-if="!itinerary"
-      class="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-6 py-12 text-center"
+      class="flex flex-1 flex-col items-center justify-center rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-6 py-12 text-center shadow-[var(--shadow-subtle)]"
     >
-      <span
-        class="mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#0F766E]"
-      >
-        <Train class="h-5 w-5" aria-hidden="true" />
-      </span>
-      <p class="text-sm font-semibold text-[#0F172A]">暂无出行与住宿信息</p>
-      <p class="mt-1 max-w-xs text-xs text-[#475569]">
-        生成行程后，这里将展示城际交通建议、枢纽换乘提示、住宿锚点以及逐日预算拆解。
+      <svg class="mb-4 h-7 w-40 text-[var(--border-strong)]" viewBox="0 0 160 28" fill="none" aria-hidden="true">
+        <path d="M22 18 Q 80 4, 138 18" stroke="currentColor" stroke-width="1.25" stroke-dasharray="4 4" />
+        <circle cx="22" cy="18" r="3.5" fill="#FFFFFF" stroke="#0F6E66" stroke-width="1.5" />
+        <rect x="134.5" y="14.5" width="7" height="7" rx="1.5" fill="#FFFFFF" stroke="currentColor" stroke-width="1.5" />
+      </svg>
+      <p class="text-[15px] font-semibold text-[var(--ink-primary)]">暂无出行与住宿信息</p>
+      <p class="mt-1.5 max-w-sm text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
+        生成行程后，这里将展示城际交通建议、枢纽换乘提示、住宿锚点与逐日预算拆解。
       </p>
     </div>
 
     <template v-else>
-      <!-- 出发地一键补全 / 修改卡片 -->
+      <!-- 出发地一键补全 / 修改卡片（取消整卡涂黄，仅以左侧色条提示） -->
       <div
-        class="rounded-xl border p-4"
-        :class="
-          currentOriginCity
-            ? 'border-[#E2E8F0] bg-white'
-            : 'border-[#FDE68A] bg-[#FFFBEB]'
-        "
+        class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-subtle)]"
+        :class="!currentOriginCity ? 'border-l-2 border-l-[var(--semantic-warn)]' : ''"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <Compass
-              class="h-4 w-4"
-              :class="currentOriginCity ? 'text-[#0F766E]' : 'text-[#B45309]'"
-              aria-hidden="true"
-            />
-            <div>
-              <h3 class="text-sm font-semibold text-[#0F172A]">
-                {{
-                  currentOriginCity
-                    ? `出发城市：${currentOriginCity} → ${itinerary.request.destination}`
-                    : '补充出发城市以获取城际交通与成本估算'
-                }}
-              </h3>
-              <p v-if="!currentOriginCity" class="mt-0.5 text-xs text-[#92400E]">
-                当前行程尚未指定出发地，一键补全即可计算高铁/航班衔接方案（无需重跑全流程）。
-              </p>
-            </div>
+          <div>
+            <h3 class="text-[15px] font-semibold text-[var(--ink-primary)]">
+              {{
+                currentOriginCity
+                  ? `出发城市：${currentOriginCity} → ${itinerary.request.destination}`
+                  : '补充出发城市以获取城际交通与成本估算'
+              }}
+            </h3>
+            <p v-if="!currentOriginCity" class="mt-1 text-[13px] text-[var(--ink-secondary)]">
+              当前行程尚未指定出发地，补全后将直接计算高铁与航班衔接方案，无需重跑全流程。
+            </p>
           </div>
 
           <button
             v-if="currentOriginCity && !showOriginForm"
             type="button"
             data-testid="edit-origin-btn"
-            class="cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            class="ui-transition ui-press h-8 cursor-pointer rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-raised)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             @click="editingExistingOrigin = true"
           >
             修改出发地
@@ -274,7 +261,7 @@ function handleOriginSubmit(): void {
         <form
           v-if="showOriginForm"
           data-testid="origin-form"
-          class="mt-3 space-y-2.5"
+          class="mt-4 space-y-3"
           @submit.prevent="handleOriginSubmit"
         >
           <div class="flex flex-col gap-2 sm:flex-row">
@@ -282,25 +269,25 @@ function handleOriginSubmit(): void {
               v-model="originInput"
               type="text"
               data-testid="origin-city-input"
-              placeholder="输入出发城市，例如：上海、南京"
+              placeholder="输入出发城市，如：上海、南京"
               aria-label="出发城市"
-              class="flex-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+              class="ui-transition h-9 flex-1 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
             />
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-2">
               <button
                 type="submit"
                 :disabled="!originInput.trim() || updating"
-                class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#0F766E] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                class="ui-transition ui-press inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-[8px] bg-[var(--accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               >
-                <Loader2 v-if="updating" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                <CheckCircle2 v-else class="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{{ updating ? '更新中...' : '确认出发地' }}</span>
+                <Loader2 v-if="updating" class="h-4 w-4 animate-spin" :stroke-width="1.5" aria-hidden="true" />
+                <Check v-else class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
+                <span>{{ updating ? '更新中…' : '确认出发地' }}</span>
               </button>
               <button
                 v-if="currentOriginCity"
                 type="button"
                 :disabled="updating"
-                class="cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs text-[#475569] hover:text-[#0F172A] disabled:cursor-not-allowed disabled:opacity-50"
+                class="ui-transition h-9 cursor-pointer rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                 @click="editingExistingOrigin = false"
               >
                 取消
@@ -308,14 +295,14 @@ function handleOriginSubmit(): void {
             </div>
           </div>
 
-          <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-[#475569]">
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--ink-secondary)]">
             <input
               v-model="saveToPreferences"
               type="checkbox"
               data-testid="save-origin-pref-checkbox"
-              class="h-3.5 w-3.5 rounded border-[#CBD5E1] text-[#0F766E] focus:ring-[#0F766E]"
+              class="h-4 w-4 rounded accent-[var(--accent)] focus:ring-[var(--accent)]"
             />
-            <span>同时保存为我的默认常驻出发城市</span>
+            <span>同时保存为默认常驻出发城市</span>
           </label>
         </form>
       </div>
@@ -323,50 +310,50 @@ function handleOriginSubmit(): void {
       <!-- 城际交通与枢纽换乘 -->
       <section
         v-if="itinerary.logistics"
-        class="rounded-xl border border-[#E2E8F0] bg-white p-4"
+        class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-subtle)]"
         aria-label="城际交通与换乘建议"
       >
-        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 text-sm font-semibold text-[#0F172A]">
-            <Train class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-            <span>城际交通方案</span>
-          </div>
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-[15px] font-semibold text-[var(--ink-primary)]">城际交通方案</h3>
           <span
             v-if="itinerary.logistics.estimated_intercity_cost_cny > 0"
-            class="tabular-nums rounded-full border border-[#CCFBF1] bg-[#F0FDFA] px-2.5 py-0.5 text-xs font-semibold text-[#115E59]"
+            class="font-mono-num tabular-nums text-[13px] font-medium text-[var(--accent)]"
           >
             预估城际交通 ¥{{ Math.round(itinerary.logistics.estimated_intercity_cost_cny) }}
           </span>
         </div>
 
-        <div v-if="intercityOptions.length > 0" class="grid gap-2.5 sm:grid-cols-2">
+        <div v-if="intercityOptions.length > 0" class="grid gap-3 sm:grid-cols-2">
           <div
             v-for="(opt, idx) in intercityOptions"
             :key="`${opt.title}-${idx}`"
-            class="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3"
+            class="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-4"
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="text-xs font-semibold text-[#0F172A]">{{ opt.title }}</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-semibold text-[var(--ink-primary)]">{{ opt.title }}</span>
                 <span
                   v-if="opt.route"
                   data-testid="intercity-route"
-                  class="rounded-full border border-[#E2E8F0] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155]"
+                  class="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]"
                 >
                   {{ opt.route }}
                 </span>
               </div>
-              <span v-if="opt.costText" class="tabular-nums text-xs font-semibold text-[#0F766E]">
+              <span
+                v-if="opt.costText"
+                class="font-mono-num tabular-nums text-sm font-medium text-[var(--ink-primary)]"
+              >
                 {{ opt.costText }}
               </span>
             </div>
-            <p v-if="opt.duration" class="tabular-nums mt-1 text-[11px] text-[#475569]">
-              参考耗时：{{ opt.duration }}
+            <p v-if="opt.duration" class="font-mono-num tabular-nums mt-1.5 text-xs text-[var(--ink-muted)]">
+              参考耗时 {{ opt.duration }}
             </p>
             <p
               v-if="opt.detail"
               data-testid="intercity-detail"
-              class="mt-1.5 text-xs leading-relaxed text-[#475569]"
+              class="mt-2 text-[13px] leading-[1.6] text-[var(--ink-secondary)]"
             >
               {{ opt.detail }}
             </p>
@@ -375,56 +362,50 @@ function handleOriginSubmit(): void {
 
         <p
           v-if="itinerary.logistics.hub_transfer_tips"
-          class="mt-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs leading-relaxed text-[#334155]"
+          class="mt-3 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-3 text-[13px] leading-[1.6] text-[var(--ink-secondary)]"
         >
-          <span class="font-semibold text-[#0F172A]">枢纽换乘提示：</span>
+          <span class="font-medium text-[var(--ink-primary)]">枢纽换乘提示：</span>
           {{ itinerary.logistics.hub_transfer_tips }}
         </p>
       </section>
 
-      <!-- 住宿锚点 -->
+      <!-- 住宿锚点（取消整卡亮蓝框，回归统一纸白表面） -->
       <section
         v-if="itinerary.hotel_anchor"
-        class="rounded-xl border border-[#BFDBFE] bg-white p-4"
+        class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-subtle)]"
         aria-label="推荐住宿锚点"
       >
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div class="flex items-start gap-2.5">
-            <span
-              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#EFF6FF] text-[#2563EB]"
-            >
-              <Hotel class="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div>
-              <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-sm font-semibold text-[#0F172A]">
-                  {{ itinerary.hotel_anchor.name }}
-                </h3>
-                <span
-                  v-if="itinerary.hotel_anchor.rating != null"
-                  class="tabular-nums inline-flex items-center gap-0.5 text-xs font-medium text-[#D97706]"
-                >
-                  <Star class="h-3.5 w-3.5" aria-hidden="true" />
-                  {{ itinerary.hotel_anchor.rating.toFixed(1) }}
-                </span>
-              </div>
-              <p class="mt-0.5 flex items-center gap-1 text-xs text-[#475569]">
-                <MapPin class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{{ itinerary.hotel_anchor.address || itinerary.hotel_anchor.city }}</span>
-              </p>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-block h-2 w-2 rounded-[2px] bg-[var(--map-hotel)]" aria-hidden="true" />
+              <h3 class="text-[15px] font-semibold text-[var(--ink-primary)]">
+                {{ itinerary.hotel_anchor.name }}
+              </h3>
+              <span
+                v-if="itinerary.hotel_anchor.rating != null"
+                class="font-mono-num tabular-nums inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)]"
+              >
+                <Star class="h-3.5 w-3.5 text-[var(--semantic-warn)]" :stroke-width="1.5" aria-hidden="true" />
+                {{ itinerary.hotel_anchor.rating.toFixed(1) }}
+              </span>
             </div>
+            <p class="flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+              <MapPin class="h-3.5 w-3.5 shrink-0" :stroke-width="1.5" aria-hidden="true" />
+              <span>{{ itinerary.hotel_anchor.address || itinerary.hotel_anchor.city }}</span>
+            </p>
           </div>
 
           <div class="text-right">
-            <p class="tabular-nums text-sm font-semibold text-[#0F172A]">
+            <p class="font-mono-num tabular-nums text-[15px] font-semibold text-[var(--ink-primary)]">
               {{ formatHotelPrice(itinerary.hotel_anchor).priceText }}
             </p>
-            <div class="mt-1 flex items-center justify-end gap-1.5">
-              <span class="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 text-[11px] text-[#475569]">
+            <div class="mt-1.5 flex items-center justify-end gap-1.5">
+              <span class="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]">
                 {{ formatHotelPrice(itinerary.hotel_anchor).sourceLabel }}
               </span>
               <span
-                class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
+                class="rounded-[4px] border px-2 py-0.5 text-xs font-medium"
                 :class="getPriceConfidenceMeta(itinerary.hotel_anchor.price_confidence).badgeClass"
               >
                 {{ getPriceConfidenceMeta(itinerary.hotel_anchor.price_confidence).label }}
@@ -435,9 +416,9 @@ function handleOriginSubmit(): void {
 
         <div
           v-if="hotelLinks.amapUrl || hotelLinks.bookingUrl"
-          class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-2.5 text-xs"
+          class="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3 text-xs"
         >
-          <span class="text-[11px] text-[#64748B]">具体房态与实时挂牌价以预订页为准</span>
+          <span class="text-[var(--ink-muted)]">具体房态与实时挂牌价以预订页为准</span>
           <div class="flex flex-wrap items-center gap-2">
             <a
               v-if="hotelLinks.amapUrl"
@@ -445,9 +426,9 @@ function handleOriginSubmit(): void {
               target="_blank"
               rel="noopener noreferrer"
               data-testid="hotel-amap-link"
-              class="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F766E] transition-colors hover:bg-[#F0FDFA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+              class="ui-transition inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             >
-              <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+              <ExternalLink class="h-3.5 w-3.5 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
               <span>高德地图详情</span>
             </a>
             <a
@@ -456,9 +437,9 @@ function handleOriginSubmit(): void {
               target="_blank"
               rel="noopener noreferrer"
               data-testid="hotel-booking-link"
-              class="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-xs font-medium text-[#1D4ED8] transition-colors hover:bg-[#DBEAFE] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              class="ui-transition inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             >
-              <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+              <ExternalLink class="h-3.5 w-3.5 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
               <span>携程查实时房价</span>
             </a>
           </div>
@@ -466,25 +447,29 @@ function handleOriginSubmit(): void {
       </section>
 
       <!-- 费用汇总与按日明细 -->
-      <section class="rounded-xl border border-[#E2E8F0] bg-white p-4" aria-label="行程费用拆解">
-        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 text-sm font-semibold text-[#0F172A]">
-            <Wallet class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-            <span>费用预估与可信度明细</span>
-          </div>
+      <section
+        class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-subtle)]"
+        aria-label="行程费用拆解"
+      >
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-[15px] font-semibold text-[var(--ink-primary)]">费用预估与可信度明细</h3>
 
-          <div class="tabular-nums flex flex-wrap items-center gap-3 text-xs">
-            <span class="text-[#475569]">
-              合计预估：<strong data-testid="logistics-grand-total" class="text-sm text-[#0F172A]">¥{{ Math.round(estimatedGrandTotal) }}</strong>
+          <div class="font-mono-num tabular-nums flex flex-wrap items-center gap-3 text-xs">
+            <span class="text-[var(--ink-secondary)]">
+              合计预估
+              <strong
+                data-testid="logistics-grand-total"
+                class="ml-1 text-base font-semibold text-[var(--ink-primary)]"
+              >¥{{ Math.round(estimatedGrandTotal) }}</strong>
             </span>
             <span
               v-if="itinerary.request.budget_cny && effectiveBudgetTotal != null"
               data-testid="logistics-budget-badge"
-              class="rounded-full border px-2 py-0.5 text-[11px] font-medium"
+              class="rounded-[6px] border px-2 py-0.5 text-xs font-medium"
               :class="
                 estimatedGrandTotal <= effectiveBudgetTotal
-                  ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
-                  : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                  ? 'border-[var(--semantic-positive-border)] bg-[#ECFDF5] text-[var(--semantic-positive)]'
+                  : 'border-[var(--semantic-warn-border)] bg-[var(--semantic-warn-bg)] text-[var(--semantic-warn)]'
               "
             >
               <template
@@ -499,35 +484,35 @@ function handleOriginSubmit(): void {
                 × {{ itinerary.request.traveler_count }} 人）
               </template>
               <template v-else>
-                预算上限 ¥{{ Math.round(effectiveBudgetTotal) }}
-                ({{ itinerary.request.budget_scope === 'per_person' ? '人均' : '总计' }})
+                预算上限 ¥{{ Math.round(effectiveBudgetTotal) }}（{{
+                  itinerary.request.budget_scope === 'per_person' ? '人均' : '总计'
+                }}）
               </template>
             </span>
           </div>
         </div>
 
-        <div class="space-y-2.5">
+        <div class="space-y-3">
           <!-- 住宿预估分项 -->
           <div
             v-if="itinerary.hotel_anchor && hotelTotalCost > 0"
             data-testid="cost-hotel-row"
-            class="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF]/50 p-3"
+            class="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-4"
           >
-            <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#0F172A]">
-              <span class="inline-flex items-center gap-1.5">
-                <Hotel class="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
-                <span>住宿预估（{{ hotelNights }} 晚 × {{ hotelRooms }} 间）</span>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium text-[var(--ink-primary)]">
+              <span>住宿预估（{{ hotelNights }} 晚 × {{ hotelRooms }} 间）</span>
+              <span class="font-mono-num tabular-nums font-semibold text-[var(--ink-primary)]">
+                ¥{{ Math.round(hotelTotalCost) }}
               </span>
-              <span class="tabular-nums text-[#1D4ED8]">¥{{ Math.round(hotelTotalCost) }}</span>
             </div>
-            <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#334155]">
+            <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
               <span class="truncate">{{ itinerary.hotel_anchor.name }}</span>
               <div class="flex shrink-0 items-center gap-1.5">
-                <span class="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[11px] text-[#475569]">
+                <span class="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                   {{ formatHotelPrice(itinerary.hotel_anchor).sourceLabel }}
                 </span>
                 <span
-                  class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
+                  class="rounded-[4px] border px-1.5 py-0.5 text-xs font-medium"
                   :class="getPriceConfidenceMeta(itinerary.hotel_anchor.price_confidence).badgeClass"
                 >
                   {{ getPriceConfidenceMeta(itinerary.hotel_anchor.price_confidence).label }}
@@ -540,45 +525,45 @@ function handleOriginSubmit(): void {
           <div
             v-if="intercityCost > 0"
             data-testid="cost-intercity-row"
-            class="flex items-center justify-between rounded-lg border border-[#CCFBF1] bg-[#F0FDFA]/60 px-3 py-2 text-xs font-semibold text-[#0F172A]"
+            class="flex items-center justify-between rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-3 text-[13px] font-medium text-[var(--ink-primary)]"
           >
-            <span class="inline-flex items-center gap-1.5">
-              <Train class="h-3.5 w-3.5 text-[#0F766E]" aria-hidden="true" />
-              <span>城际往返交通预估（{{ itinerary.request.traveler_count }} 人）</span>
+            <span>城际往返交通预估（{{ itinerary.request.traveler_count }} 人）</span>
+            <span class="font-mono-num tabular-nums font-semibold text-[var(--ink-primary)]">
+              ¥{{ Math.round(intercityCost) }}
             </span>
-            <span class="tabular-nums text-[#0F766E]">¥{{ Math.round(intercityCost) }}</span>
           </div>
+
+          <!-- 按日明细 -->
           <div
             v-for="day in itinerary.days"
             :key="`cost-${day.day_index}`"
-            class="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3"
+            class="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-4"
           >
-            <div class="flex items-center justify-between text-xs font-semibold text-[#0F172A]">
+            <div class="flex items-center justify-between text-[13px] font-medium text-[var(--ink-primary)]">
               <span class="tabular-nums">Day {{ day.day_index }} · {{ day.theme }}</span>
-              <span class="tabular-nums text-[#0F766E]">¥{{ Math.round(day.estimated_cost_cny) }}</span>
+              <span class="font-mono-num tabular-nums font-semibold text-[var(--ink-primary)]">
+                ¥{{ Math.round(day.estimated_cost_cny) }}
+              </span>
             </div>
 
-            <ul class="mt-2 space-y-1.5">
+            <ul class="mt-3 divide-y divide-[var(--border-hairline)]">
               <li
                 v-for="(stop, idx) in day.stops"
                 :key="`cost-stop-${day.day_index}-${stop.poi.poi_id}-${idx}`"
-                class="flex flex-wrap items-center justify-between gap-2 text-xs text-[#334155]"
+                class="flex flex-wrap items-center justify-between gap-2 py-2 text-[13px] text-[var(--ink-secondary)] first:pt-0 last:pb-0"
               >
-                <div class="flex min-w-0 items-center gap-1.5">
-                  <Receipt class="h-3 w-3 shrink-0 text-[#64748B]" aria-hidden="true" />
-                  <span class="truncate">{{ stop.poi.name }}</span>
-                </div>
-                <div class="flex shrink-0 items-center gap-1.5">
-                  <span class="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[11px] text-[#475569]">
+                <span class="min-w-0 flex-1 truncate">{{ stop.poi.name }}</span>
+                <div class="flex shrink-0 items-center gap-2">
+                  <span class="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                     {{ getPriceSourceLabel(stop.poi.price_source) }}
                   </span>
                   <span
-                    class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
+                    class="rounded-[4px] border px-1.5 py-0.5 text-xs font-medium"
                     :class="getPriceConfidenceMeta(stop.poi.price_confidence).badgeClass"
                   >
                     {{ getPriceConfidenceMeta(stop.poi.price_confidence).label }}
                   </span>
-                  <span class="tabular-nums w-14 text-right font-medium text-[#0F172A]">
+                  <span class="font-mono-num tabular-nums w-16 text-right font-medium text-[var(--ink-primary)]">
                     {{
                       stop.poi.estimated_cost_cny > 0
                         ? `¥${Math.round(stop.poi.estimated_cost_cny)}`
@@ -591,9 +576,8 @@ function handleOriginSubmit(): void {
           </div>
         </div>
 
-        <p class="mt-3 flex items-center gap-1.5 text-[11px] text-[#64748B]">
-          <ShieldAlert class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>票价与餐饮费用结合高德核验与模型经验估算，实际支出请以现场及实时订单为准。</span>
+        <p class="mt-4 text-xs text-[var(--ink-muted)]">
+          票价与餐饮费用结合高德核验与经验估算，实际支出以现场及实时订单为准。
         </p>
       </section>
     </template>

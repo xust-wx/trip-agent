@@ -2,13 +2,11 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import {
   AlertTriangle,
-  Compass,
+  ArrowUpRight,
   History,
   Loader2,
-  MessageSquare,
-  Plus,
+  RotateCcw,
   Send,
-  Sparkles,
   Square,
 } from 'lucide-vue-next'
 import type {
@@ -99,6 +97,11 @@ const hitl2Payload = computed<HITL2Payload | null>(() => {
     default_hotel_id: typeof raw.default_hotel_id === 'string' ? raw.default_hotel_id : null,
     dietary_options: Array.isArray(raw.dietary_options) ? raw.dietary_options : [],
     validation_errors: payloadErrors.length > 0 ? payloadErrors : dtoErrors,
+    selected_poi_ids: Array.isArray(raw.selected_poi_ids) ? raw.selected_poi_ids : null,
+    selected_hotel_id: typeof raw.selected_hotel_id === 'string' ? raw.selected_hotel_id : null,
+    custom_pois: Array.isArray(raw.custom_pois) ? raw.custom_pois : [],
+    custom_hotel: typeof raw.custom_hotel === 'string' ? raw.custom_hotel : null,
+    selected_dietary: Array.isArray(raw.selected_dietary) ? raw.selected_dietary : null,
   }
 })
 
@@ -150,66 +153,103 @@ watch(
 
 <template>
   <section
-    class="flex h-full min-h-0 flex-col bg-[#F6F8FA]"
+    class="flex h-full min-h-0 flex-col bg-[var(--bg-subtle)]"
     aria-label="旅行协同对话面板"
   >
     <!-- 消息与协同交互时间流 -->
     <div
       ref="scrollContainerRef"
       data-testid="chat-scroll-container"
-      class="flex-1 space-y-4 overflow-y-auto p-4"
+      class="flex-1 space-y-4 overflow-y-auto px-4 py-6 lg:px-6"
       @scroll="handleScrollContainerScroll"
     >
-      <!-- 空状态开场引导与快捷芯片 -->
+      <!-- 空状态路书扉页式开场引导 -->
       <div
         v-if="messages.length === 0 && !isStreaming && !pendingInterrupt"
-        class="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs"
+        class="ui-enter flex min-h-full flex-col justify-between gap-6 py-2"
       >
-        <div class="mb-3 flex items-center gap-2.5">
-          <span
-            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0F766E] text-white"
-          >
-            <Compass class="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <h2 class="text-sm font-semibold text-[#0F172A]">开启你的国内旅行规划</h2>
-            <p class="text-xs text-[#475569]">
-              输入目的地与天数，或只描述偏好由顾问为你匹配最佳城市与天气窗口。
+        <div class="space-y-6">
+          <!-- 制图虚线坐标眉线（Signature） -->
+          <div class="flex items-center gap-3 font-mono-num text-xs text-[var(--ink-muted)]">
+            <span>01</span>
+            <span class="h-px flex-1 border-t border-dashed border-[var(--border-strong)]" aria-hidden="true" />
+            <span>行程协同</span>
+          </div>
+
+          <div class="space-y-2">
+            <h2 class="text-xl font-semibold leading-snug text-[var(--ink-primary)]">
+              从一句想法开始规划行程
+            </h2>
+            <p class="max-w-md text-sm leading-[1.65] text-[var(--ink-secondary)]">
+              输入目的地与天数，或只说明季节和偏好，系统会结合气象窗口、实景坐标与时空排程整理完整路书。
             </p>
+          </div>
+
+          <!-- 有序路书建议列表（告别彩色胶囊与 Sparkles） -->
+          <div class="space-y-2">
+            <p class="text-xs font-medium text-[var(--ink-muted)]">试着这样开始</p>
+            <div
+              class="overflow-hidden rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)] shadow-[var(--shadow-subtle)]"
+            >
+              <button
+                v-for="(chip, idx) in STARTER_CHIPS"
+                :key="chip"
+                type="button"
+                data-testid="chat-starter-chip"
+                class="ui-transition group flex w-full cursor-pointer items-center gap-3 px-4 py-3 text-left hover:bg-[var(--bg-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
+                @click="sendPrompt(chip)"
+              >
+                <span class="font-mono-num w-6 shrink-0 text-xs text-[var(--ink-muted)]">
+                  {{ String(idx + 1).padStart(2, '0') }}
+                </span>
+                <span class="min-w-0 flex-1 text-sm text-[var(--ink-primary)]">
+                  {{ chip }}
+                </span>
+                <ArrowUpRight
+                  class="ui-transition h-4 w-4 shrink-0 text-[var(--ink-muted)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--accent)]"
+                  :stroke-width="1.5"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 pt-2">
+            <button
+              type="button"
+              class="ui-transition ui-press inline-flex h-9 cursor-pointer items-center gap-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              @click="emit('open-history')"
+            >
+              <History class="h-4 w-4 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
+              <span>查看历史行程</span>
+            </button>
+            <button
+              type="button"
+              class="ui-transition ui-press inline-flex h-9 cursor-pointer items-center gap-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              @click="emit('new-trip')"
+            >
+              <RotateCcw class="h-4 w-4 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
+              <span>重置画布</span>
+            </button>
           </div>
         </div>
 
-        <div class="mb-4 flex flex-wrap gap-2">
-          <button
-            v-for="chip in STARTER_CHIPS"
-            :key="chip"
-            type="button"
-            data-testid="chat-starter-chip"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#CCFBF1] bg-[#F0FDFA] px-3 py-1.5 text-xs font-medium text-[#115E59] transition-colors hover:border-[#0F766E] hover:bg-[#CCFBF1]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-            @click="sendPrompt(chip)"
-          >
-            <Sparkles class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{{ chip }}</span>
-          </button>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] pt-3 text-xs">
-          <button
-            type="button"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-            @click="emit('open-history')"
-          >
-            <History class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>查看历史行程</span>
-          </button>
-          <button
-            type="button"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 font-medium text-[#334155] transition-colors hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
-            @click="emit('new-trip')"
-          >
-            <Plus class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>重置画布</span>
-          </button>
+        <!-- 底部极简规划流程说明 -->
+        <div
+          class="grid grid-cols-3 gap-3 border-t border-dashed border-[var(--border-hairline)] pt-4 text-xs text-[var(--ink-muted)]"
+        >
+          <div class="space-y-1">
+            <span class="font-mono-num text-[var(--ink-secondary)]">01 选定窗口</span>
+            <p class="leading-relaxed">比对天气与目的地</p>
+          </div>
+          <div class="space-y-1">
+            <span class="font-mono-num text-[var(--ink-secondary)]">02 核验实体</span>
+            <p class="leading-relaxed">锁定景点酒店与忌口</p>
+          </div>
+          <div class="space-y-1">
+            <span class="font-mono-num text-[var(--ink-secondary)]">03 优化排程</span>
+            <p class="leading-relaxed">生成路线地图与路书</p>
+          </div>
         </div>
       </div>
 
@@ -217,24 +257,21 @@ watch(
       <div v-for="(msg, idx) in messages" :key="idx" class="flex flex-col">
         <div v-if="msg.role === 'user'" class="ml-auto max-w-[85%]">
           <div
-            class="rounded-2xl rounded-tr-xs bg-[#0F766E] px-3.5 py-2.5 text-xs leading-relaxed text-white shadow-2xs"
+            class="rounded-[14px] rounded-tr-[4px] bg-[var(--accent)] px-4 py-3 text-sm leading-[1.65] text-white"
           >
             <SafeMarkdown :content="msg.content" :inverse="true" />
           </div>
         </div>
 
-        <div v-else-if="msg.role === 'system'" class="mx-auto max-w-[92%]">
-          <div
-            class="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F1F5F9] px-3 py-1 text-[11px] font-medium text-[#475569]"
-          >
-            <MessageSquare class="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>{{ msg.content }}</span>
-          </div>
+        <div v-else-if="msg.role === 'system'" class="my-1 flex items-center gap-3 px-2">
+          <span class="h-px flex-1 bg-[var(--border-hairline)]" aria-hidden="true" />
+          <span class="text-xs text-[var(--ink-muted)]">{{ msg.content }}</span>
+          <span class="h-px flex-1 bg-[var(--border-hairline)]" aria-hidden="true" />
         </div>
 
-        <div v-else class="mr-auto max-w-[92%]">
+        <div v-else class="mr-auto max-w-[94%]">
           <div
-            class="rounded-2xl rounded-tl-xs border border-[#E2E8F0] bg-white px-4 py-3 text-xs leading-relaxed text-[#0F172A] shadow-2xs"
+            class="rounded-[14px] rounded-tl-[4px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-sm leading-[1.65] text-[var(--ink-primary)] shadow-[var(--shadow-subtle)]"
           >
             <SafeMarkdown :content="msg.content" />
           </div>
@@ -249,17 +286,17 @@ watch(
       />
 
       <!-- 流式增量生成文本气泡 -->
-      <div v-if="streamingText" class="mr-auto max-w-[92%]">
+      <div v-if="streamingText" class="mr-auto max-w-[94%]">
         <div
-          class="space-y-2 rounded-2xl rounded-tl-xs border border-[#99F6E4] bg-white px-4 py-3 text-xs leading-relaxed text-[#0F172A] shadow-2xs"
+          class="space-y-2 rounded-[14px] rounded-tl-[4px] border border-[var(--border-hairline)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] px-4 py-3 text-sm leading-[1.65] text-[var(--ink-primary)] shadow-[var(--shadow-subtle)]"
         >
           <SafeMarkdown :content="streamingText" />
           <span
             v-if="isStreaming"
-            class="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F766E]"
+            class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)]"
           >
-            <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
-            <span>正在生成攻略摘要...</span>
+            <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="1.5" aria-hidden="true" />
+            <span>正在生成攻略摘要</span>
           </span>
         </div>
       </div>
@@ -283,68 +320,85 @@ watch(
       <div
         v-if="streamError"
         role="alert"
-        class="flex items-start gap-2 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]"
+        class="flex items-start gap-3 rounded-[12px] border border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)] p-4 text-[13px] text-[var(--semantic-danger)]"
       >
-        <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" aria-hidden="true" />
-        <p class="leading-relaxed">{{ streamError }}</p>
+        <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" :stroke-width="1.5" aria-hidden="true" />
+        <p class="leading-[1.6]">{{ streamError }}</p>
       </div>
     </div>
 
-    <!-- 底部操作区：生成后快捷微调芯片 + 发送 / 停止生成栏 -->
-    <div class="border-t border-[#E2E8F0] bg-white p-3">
+    <!-- 底部操作区：生成后快捷微调 + 一体化输入容器 -->
+    <div class="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
       <div
         v-if="hasItinerary && !isStreaming && !pendingInterrupt"
-        class="mb-2.5 flex flex-wrap items-center gap-1.5"
+        class="mb-3 flex flex-wrap items-center gap-2"
         aria-label="行程快捷微调建议"
       >
-        <span class="text-[11px] font-medium text-[#64748B]">快捷微调：</span>
+        <span class="text-xs text-[var(--ink-muted)]">快捷微调</span>
         <button
           v-for="chip in TWEAK_CHIPS"
           :key="chip"
           type="button"
           data-testid="chat-tweak-chip"
-          class="cursor-pointer rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-xs font-medium text-[#334155] transition-colors hover:border-[#0F766E] hover:bg-[#F0FDFA] hover:text-[#115E59] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+          class="ui-transition ui-press cursor-pointer rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           @click="sendPrompt(chip)"
         >
           {{ chip }}
         </button>
       </div>
 
-      <form class="flex items-end gap-2" @submit.prevent="handleFormSubmit">
+      <form
+        class="ui-transition rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-2 focus-within:border-[var(--accent)] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-[var(--accent)]/15"
+        @submit.prevent="handleFormSubmit"
+      >
         <textarea
           v-model="draftMessage"
           data-testid="chat-input"
           rows="2"
           :disabled="isStreaming"
           aria-label="输入旅行需求或微调指令"
-          placeholder="输入旅行计划、追问景点细节，或调整天数/换城市重开..."
-          class="min-h-[42px] max-h-32 min-w-0 flex-1 resize-none rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus-visible:border-[#0F766E] focus-visible:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30 disabled:cursor-not-allowed disabled:opacity-60"
+          placeholder="输入旅行需求、追问景点细节，或直接说想调整的部分"
+          class="min-h-[48px] max-h-32 w-full resize-none bg-transparent px-2 py-1 text-sm leading-[1.6] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           @keydown="handleTextareaKeydown"
         />
 
-        <button
-          v-if="isStreaming"
-          type="button"
-          data-testid="chat-stop-btn"
-          :disabled="isCancelling"
-          class="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#DC2626] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#B91C1C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60"
-          @click="emit('stop')"
-        >
-          <Square class="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-          <span>{{ isCancelling ? '正在停止...' : '停止生成' }}</span>
-        </button>
+        <div class="mt-2 flex items-center justify-between gap-2 px-1">
+          <div class="hidden items-center gap-1.5 text-xs text-[var(--ink-muted)] sm:flex">
+            <kbd class="ui-kbd">Enter</kbd>
+            <span>发送</span>
+            <span class="mx-1 text-[var(--border-strong)]">·</span>
+            <kbd class="ui-kbd">Shift</kbd>
+            <span>+</span>
+            <kbd class="ui-kbd">Enter</kbd>
+            <span>换行</span>
+          </div>
 
-        <button
-          v-else
-          type="button"
-          data-testid="chat-send-btn"
-          :disabled="!draftMessage.trim()"
-          class="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#0F766E] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#115E59] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
-          @click="handleFormSubmit"
-        >
-          <Send class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>发送</span>
-        </button>
+          <div class="ml-auto">
+            <button
+              v-if="isStreaming"
+              type="button"
+              data-testid="chat-stop-btn"
+              :disabled="isCancelling"
+              class="ui-transition ui-press inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-[8px] bg-[var(--semantic-danger)] px-4 text-[13px] font-medium text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--semantic-danger)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+              @click="emit('stop')"
+            >
+              <Square class="h-3.5 w-3.5 fill-current" :stroke-width="1.5" aria-hidden="true" />
+              <span>{{ isCancelling ? '正在停止…' : '停止生成' }}</span>
+            </button>
+
+            <button
+              v-else
+              type="button"
+              data-testid="chat-send-btn"
+              :disabled="!draftMessage.trim()"
+              class="ui-transition ui-press inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-[8px] bg-[var(--accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-[var(--bg-hover)] disabled:text-[var(--ink-muted)]"
+              @click="handleFormSubmit"
+            >
+              <Send class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
+              <span>发送</span>
+            </button>
+          </div>
+        </div>
       </form>
     </div>
   </section>

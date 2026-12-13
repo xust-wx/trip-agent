@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertCircle, Loader2, RotateCcw, Save, SlidersHorizontal, X } from 'lucide-vue-next'
+import { AlertCircle, Loader2, RotateCcw, Save, X } from 'lucide-vue-next'
 import type {
   BudgetScope,
   PaceMode,
@@ -146,27 +146,24 @@ function handleSave(): void {
     aria-label="偏好设置抽屉"
   >
     <div
-      class="fixed inset-0 bg-[#0F172A]/40 transition-opacity"
+      class="ui-backdrop-in fixed inset-0 bg-[#1C1917]/30"
       aria-hidden="true"
       @click="emit('close')"
     />
 
     <aside
-      class="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[#E2E8F0] bg-white shadow-xl"
+      class="ui-drawer-right-in relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
     >
-      <header class="flex items-center justify-between border-b border-[#E2E8F0] px-4 py-3.5">
-        <div class="flex items-center gap-2">
-          <SlidersHorizontal class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-          <h2 class="text-sm font-semibold text-[#0F172A]">旅行偏好档案</h2>
-        </div>
+      <header class="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-6">
+        <h2 class="text-[15px] font-semibold text-[var(--ink-primary)]">旅行偏好档案</h2>
 
         <button
           type="button"
           aria-label="关闭偏好设置抽屉"
-          class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+          class="ui-transition inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] text-[var(--ink-muted)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           @click="emit('close')"
         >
-          <X class="h-4 w-4" aria-hidden="true" />
+          <X class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
         </button>
       </header>
 
@@ -175,23 +172,23 @@ function handleSave(): void {
         class="flex flex-1 flex-col overflow-y-auto"
         @submit.prevent="handleSave"
       >
-        <div class="flex-1 space-y-4 p-4">
+        <div class="flex-1 space-y-5 p-6">
           <div
             v-if="displayError"
             role="alert"
-            class="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#B91C1C]"
+            class="flex items-start gap-2.5 rounded-[8px] border border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)] px-3 py-2.5 text-xs text-[var(--semantic-danger)]"
           >
-            <AlertCircle class="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" aria-hidden="true" />
-            <span class="min-w-0 flex-1 leading-relaxed">{{ displayError }}</span>
+            <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" :stroke-width="1.5" aria-hidden="true" />
+            <span class="min-w-0 flex-1 leading-[1.6]">{{ displayError }}</span>
           </div>
 
-          <p class="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
+          <p class="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-3 text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
             保存后的偏好将跨会话记忆，新建行程规划时自动作为默认约束加载。
           </p>
 
           <!-- 常驻出发城市 -->
           <div class="space-y-1.5">
-            <label for="pref-origin-city" class="block text-xs font-medium text-[#0F172A]">
+            <label for="pref-origin-city" class="block text-xs font-medium text-[var(--ink-secondary)]">
               常驻出发城市
             </label>
             <input
@@ -199,14 +196,14 @@ function handleSave(): void {
               v-model="originCity"
               type="text"
               data-testid="pref-origin-city"
-              placeholder="例如：上海、北京、广州"
-              class="w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+              placeholder="如：上海、北京、广州"
+              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
             />
           </div>
 
           <!-- 同行人群 -->
           <div class="space-y-1.5">
-            <label for="pref-travelers" class="block text-xs font-medium text-[#0F172A]">
+            <label for="pref-travelers" class="block text-xs font-medium text-[var(--ink-secondary)]">
               常见同行人群
             </label>
             <input
@@ -214,25 +211,25 @@ function handleSave(): void {
               v-model="travelers"
               type="text"
               data-testid="pref-travelers"
-              placeholder="例如：情侣、亲子家庭、朋友结伴、独行"
-              class="w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+              placeholder="如：情侣、亲子家庭、朋友结伴、独行"
+              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
             />
           </div>
 
           <!-- 行程节奏 -->
           <div class="space-y-1.5">
-            <span class="block text-xs font-medium text-[#0F172A]">默认行程节奏</span>
+            <span class="block text-xs font-medium text-[var(--ink-secondary)]">默认行程节奏</span>
             <div class="grid grid-cols-3 gap-2">
               <button
                 v-for="opt in PACE_OPTIONS"
                 :key="opt.value"
                 type="button"
                 :data-testid="`pref-pace-${opt.value}`"
-                class="cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                class="ui-transition ui-press h-9 cursor-pointer rounded-[8px] border px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                 :class="
                   pace === opt.value
-                    ? 'border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]'
-                    : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1]'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
                 "
                 @click="pace = pace === opt.value ? null : opt.value"
               >
@@ -243,18 +240,18 @@ function handleSave(): void {
 
           <!-- 出行方式 -->
           <div class="space-y-1.5">
-            <span class="block text-xs font-medium text-[#0F172A]">市内优先交通方式</span>
+            <span class="block text-xs font-medium text-[var(--ink-secondary)]">市内优先交通方式</span>
             <div class="grid grid-cols-3 gap-2">
               <button
                 v-for="opt in TRANSPORT_OPTIONS"
                 :key="opt.value"
                 type="button"
                 :data-testid="`pref-transport-${opt.value}`"
-                class="cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                class="ui-transition ui-press h-9 cursor-pointer rounded-[8px] border px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                 :class="
                   transportMode === opt.value
-                    ? 'border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]'
-                    : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1]'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
                 "
                 @click="transportMode = transportMode === opt.value ? null : opt.value"
               >
@@ -266,8 +263,8 @@ function handleSave(): void {
           <!-- 预算与口径 -->
           <div class="grid grid-cols-2 gap-3">
             <div class="space-y-1.5">
-              <label for="pref-budget-cny" class="block text-xs font-medium text-[#0F172A]">
-                预算参考 (CNY)
+              <label for="pref-budget-cny" class="block text-xs font-medium text-[var(--ink-secondary)]">
+                预算参考（CNY）
               </label>
               <input
                 id="pref-budget-cny"
@@ -276,22 +273,22 @@ function handleSave(): void {
                 min="1"
                 step="100"
                 data-testid="pref-budget-cny"
-                placeholder="例如：3000"
-                class="tabular-nums w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                placeholder="如：3000"
+                class="ui-transition font-mono-num tabular-nums h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
               />
             </div>
 
             <div class="space-y-1.5">
-              <span class="block text-xs font-medium text-[#0F172A]">预算口径</span>
-              <div class="grid grid-cols-2 gap-1.5">
+              <span class="block text-xs font-medium text-[var(--ink-secondary)]">预算口径</span>
+              <div class="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   data-testid="pref-budget-scope-total"
-                  class="cursor-pointer rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                  class="ui-transition ui-press h-9 cursor-pointer rounded-[8px] border px-2 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                   :class="
                     budgetScope === 'total'
-                      ? 'border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]'
-                      : 'border-[#E2E8F0] bg-white text-[#475569]'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
                   "
                   @click="budgetScope = 'total'"
                 >
@@ -300,11 +297,11 @@ function handleSave(): void {
                 <button
                   type="button"
                   data-testid="pref-budget-scope-per_person"
-                  class="cursor-pointer rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                  class="ui-transition ui-press h-9 cursor-pointer rounded-[8px] border px-2 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                   :class="
                     budgetScope === 'per_person'
-                      ? 'border-[#0F766E] bg-[#F0FDFA] text-[#0F766E]'
-                      : 'border-[#E2E8F0] bg-white text-[#475569]'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
                   "
                   @click="budgetScope = 'per_person'"
                 >
@@ -316,7 +313,7 @@ function handleSave(): void {
 
           <!-- 饮食忌口 -->
           <div class="space-y-1.5">
-            <label for="pref-dietary" class="block text-xs font-medium text-[#0F172A]">
+            <label for="pref-dietary" class="block text-xs font-medium text-[var(--ink-secondary)]">
               饮食禁忌（逗号分隔）
             </label>
             <input
@@ -324,14 +321,14 @@ function handleSave(): void {
               v-model="dietaryText"
               type="text"
               data-testid="pref-dietary"
-              placeholder="例如：不吃辣, 海鲜过敏"
-              class="w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+              placeholder="如：不吃辣, 海鲜过敏"
+              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
             />
           </div>
 
           <!-- 兴趣偏好 -->
           <div class="space-y-1.5">
-            <label for="pref-interests" class="block text-xs font-medium text-[#0F172A]">
+            <label for="pref-interests" class="block text-xs font-medium text-[var(--ink-secondary)]">
               兴趣标签（逗号分隔）
             </label>
             <input
@@ -339,14 +336,14 @@ function handleSave(): void {
               v-model="preferencesText"
               type="text"
               data-testid="pref-interests"
-              placeholder="例如：人文历史, 地道美食, 自然风光"
-              class="w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+              placeholder="如：人文历史, 地道美食, 自然风光"
+              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
             />
           </div>
 
           <!-- 避坑/排斥 -->
           <div class="space-y-1.5">
-            <label for="pref-avoid" class="block text-xs font-medium text-[#0F172A]">
+            <label for="pref-avoid" class="block text-xs font-medium text-[var(--ink-secondary)]">
               避坑排斥（逗号分隔）
             </label>
             <input
@@ -354,21 +351,21 @@ function handleSave(): void {
               v-model="avoidText"
               type="text"
               data-testid="pref-avoid"
-              placeholder="例如：过度商业化, 网红长队"
-              class="w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+              placeholder="如：过度商业化, 网红长队"
+              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
             />
           </div>
         </div>
 
-        <footer class="flex items-center justify-between gap-2 border-t border-[#E2E8F0] px-4 py-3">
+        <footer class="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-6 py-4">
           <button
             type="button"
             data-testid="pref-reset-btn"
             :disabled="saving"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#475569] transition-colors hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            class="ui-transition ui-press inline-flex h-9 cursor-pointer items-center gap-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-secondary)] hover:border-[var(--semantic-danger-border)] hover:bg-[var(--semantic-danger-bg)] hover:text-[var(--semantic-danger)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             @click="validationError = null; emit('reset')"
           >
-            <RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
+            <RotateCcw class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
             <span>恢复默认</span>
           </button>
 
@@ -376,11 +373,11 @@ function handleSave(): void {
             type="submit"
             data-testid="pref-save-btn"
             :disabled="saving"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            class="ui-transition ui-press inline-flex h-9 cursor-pointer items-center gap-2 rounded-[8px] bg-[var(--accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           >
-            <Loader2 v-if="saving" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            <Save v-else class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{{ saving ? '保存中...' : '保存偏好' }}</span>
+            <Loader2 v-if="saving" class="h-4 w-4 animate-spin" :stroke-width="1.5" aria-hidden="true" />
+            <Save v-else class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
+            <span>{{ saving ? '保存中…' : '保存偏好' }}</span>
           </button>
         </footer>
       </form>

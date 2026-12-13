@@ -1,16 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-  Activity,
-  Cpu,
-  Database,
-  Gauge,
-  Loader2,
-  RefreshCw,
-  Timer,
-  X,
-  Zap,
-} from 'lucide-vue-next'
+import { Loader2, RefreshCw, X } from 'lucide-vue-next'
 import type {
   BaselineMetrics,
   NodeTraceSpan,
@@ -127,10 +117,10 @@ const dataSourceEntries = computed<Array<{ key: string; value: string }>>(() => 
   }))
 })
 
-function spanWidthPercent(elapsedMs: number): string {
+function spanScaleRatio(elapsedMs: number): number {
   const total = Math.max(1, activeTrace.value?.total_elapsed_ms ?? 1)
-  const pct = Math.min(100, Math.max(4, (elapsedMs / total) * 100))
-  return `${pct.toFixed(1)}%`
+  const ratio = Math.min(1, Math.max(0.04, elapsedMs / total))
+  return Number(ratio.toFixed(4))
 }
 </script>
 
@@ -143,68 +133,64 @@ function spanWidthPercent(elapsedMs: number): string {
     aria-label="运行观测抽屉"
   >
     <div
-      class="fixed inset-0 bg-[#0F172A]/40 transition-opacity"
+      class="ui-backdrop-in fixed inset-0 bg-[#1C1917]/30"
       aria-hidden="true"
       @click="emit('close')"
     />
 
     <aside
-      class="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[#E2E8F0] bg-white shadow-xl"
+      class="ui-drawer-right-in relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
     >
-      <header class="flex items-center justify-between border-b border-[#E2E8F0] px-4 py-3.5">
-        <div class="flex items-center gap-2">
-          <Activity class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-          <h2 class="text-sm font-semibold text-[#0F172A]">执行链路与观测指标</h2>
-        </div>
+      <header class="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-6">
+        <h2 class="text-[15px] font-semibold text-[var(--ink-primary)]">执行链路与观测指标</h2>
 
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-2">
           <button
             type="button"
             data-testid="trace-refresh-btn"
             :disabled="loading"
-            class="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            class="ui-transition ui-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             @click="emit('refresh')"
           >
-            <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            <RefreshCw v-else class="h-3.5 w-3.5" aria-hidden="true" />
+            <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" :stroke-width="1.5" aria-hidden="true" />
+            <RefreshCw v-else class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
             <span>刷新</span>
           </button>
 
           <button
             type="button"
             aria-label="关闭运行观测抽屉"
-            class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            class="ui-transition inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] text-[var(--ink-muted)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             @click="emit('close')"
           >
-            <X class="h-4 w-4" aria-hidden="true" />
+            <X class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
           </button>
         </div>
       </header>
 
-      <div class="flex-1 space-y-4 overflow-y-auto p-4">
+      <div class="flex-1 space-y-4 overflow-y-auto bg-[var(--bg-canvas)] p-6">
         <div
           v-if="!activeTrace"
-          class="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-6 py-12 text-center"
+          class="flex flex-col items-center justify-center rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-6 py-12 text-center"
         >
-          <Activity class="mb-2 h-6 w-6 text-[#64748B]" aria-hidden="true" />
-          <p class="text-sm font-semibold text-[#0F172A]">暂无运行观测记录</p>
-          <p class="mt-1 text-xs text-[#475569]">
+          <p class="text-[15px] font-semibold text-[var(--ink-primary)]">暂无运行观测记录</p>
+          <p class="mt-1.5 max-w-xs text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
             发起或完成一次行程规划后，这里将呈现并行加速比、缓存命中率与节点 Span 耗时分解。
           </p>
         </div>
 
         <template v-else>
           <!-- 历史 Run 切换（多条时显示） -->
-          <div v-if="tracesHistory.length > 1" class="flex flex-wrap items-center gap-1.5">
+          <div v-if="tracesHistory.length > 1" class="flex flex-wrap items-center gap-2">
             <button
               v-for="item in tracesHistory"
               :key="item.run_id"
               type="button"
-              class="font-mono-id cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+              class="ui-transition font-mono-id h-7 cursor-pointer rounded-[6px] border px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               :class="
                 activeTrace.run_id === item.run_id
-                  ? 'border-[#0F766E] bg-[#F0FDFA] font-semibold text-[#0F766E]'
-                  : 'border-[#E2E8F0] bg-white text-[#475569] hover:text-[#0F172A]'
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
               "
               @click="selectedRunId = item.run_id"
             >
@@ -214,136 +200,125 @@ function spanWidthPercent(elapsedMs: number): string {
 
           <!-- Run ID 标题栏 -->
           <div
-            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 text-xs"
           >
             <div class="flex items-center gap-2">
-              <span class="text-[#475569]">Run ID</span>
-              <code class="font-mono-id rounded bg-white px-1.5 py-0.5 font-semibold text-[#0F172A]">
+              <span class="text-[var(--ink-muted)]">Run ID</span>
+              <code class="font-mono-id rounded-[4px] bg-[var(--bg-raised)] px-2 py-0.5 font-medium text-[var(--ink-primary)]">
                 {{ activeTrace.run_id }}
               </code>
             </div>
-            <span class="tabular-nums font-medium text-[#0F766E]">
-              修复轮次：{{ activeTrace.repair_rounds }}
+            <span class="font-mono-num tabular-nums font-medium text-[var(--ink-secondary)]">
+              修复轮次 {{ activeTrace.repair_rounds }}
             </span>
           </div>
 
-          <!-- 核心 KPI 指标网格 -->
-          <div class="grid grid-cols-2 gap-2.5">
-            <div class="rounded-xl border border-[#E2E8F0] bg-white p-3">
-              <div class="flex items-center justify-between text-[11px] text-[#475569]">
-                <span>总耗时</span>
-                <Timer class="h-3.5 w-3.5 text-[#0F766E]" aria-hidden="true" />
-              </div>
-              <p class="tabular-nums mt-1 text-lg font-bold text-[#0F172A]">
-                {{ activeTrace.total_elapsed_ms }} <span class="text-xs font-normal">ms</span>
+          <!-- 核心 KPI 指标网格（静谧纸白、无冗余装饰图标） -->
+          <div class="grid grid-cols-2 gap-3">
+            <div class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]">
+              <span class="text-xs text-[var(--ink-secondary)]">总耗时</span>
+              <p class="font-mono-num tabular-nums mt-2 text-2xl font-medium leading-none text-[var(--ink-primary)]">
+                {{ activeTrace.total_elapsed_ms }}
+                <span class="text-xs font-normal text-[var(--ink-muted)]">ms</span>
               </p>
-              <p class="tabular-nums text-[11px] text-[#64748B]">
+              <p class="font-mono-num tabular-nums mt-2 text-xs text-[var(--ink-muted)]">
                 地图 API {{ activeTrace.map_api_calls }} 次
               </p>
             </div>
 
-            <div class="rounded-xl border border-[#CCFBF1] bg-[#F0FDFA] p-3">
-              <div class="flex items-center justify-between text-[11px] text-[#115E59]">
-                <span>并行加速比</span>
-                <Zap class="h-3.5 w-3.5 text-[#0F766E]" aria-hidden="true" />
-              </div>
-              <p class="tabular-nums mt-1 text-lg font-bold text-[#0F766E]">
+            <div class="rounded-[12px] border border-[var(--border-hairline)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]">
+              <span class="text-xs text-[var(--ink-secondary)]">并行加速比</span>
+              <p class="font-mono-num tabular-nums mt-2 text-2xl font-medium leading-none text-[var(--accent)]">
                 {{ activeTrace.parallel_speedup.toFixed(2) }}x
               </p>
-              <p class="tabular-nums text-[11px] text-[#115E59]">
-                墙钟 {{ activeTrace.worker_wall_ms }}ms / 串行 {{ activeTrace.worker_sum_ms }}ms
+              <p class="font-mono-num tabular-nums mt-2 text-xs text-[var(--ink-muted)]">
+                墙钟 {{ activeTrace.worker_wall_ms }} ms / 串行 {{ activeTrace.worker_sum_ms }} ms
               </p>
             </div>
 
-            <div class="rounded-xl border border-[#E2E8F0] bg-white p-3">
-              <div class="flex items-center justify-between text-[11px] text-[#475569]">
-                <span>缓存命中率</span>
-                <Database class="h-3.5 w-3.5 text-[#0F766E]" aria-hidden="true" />
-              </div>
-              <p class="tabular-nums mt-1 text-lg font-bold text-[#0F172A]">
+            <div class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]">
+              <span class="text-xs text-[var(--ink-secondary)]">缓存命中率</span>
+              <p class="font-mono-num tabular-nums mt-2 text-2xl font-medium leading-none text-[var(--ink-primary)]">
                 {{ (activeTrace.cache_hit_rate * 100).toFixed(1) }}%
               </p>
-              <p class="tabular-nums text-[11px] text-[#64748B]">
+              <p class="font-mono-num tabular-nums mt-2 text-xs text-[var(--ink-muted)]">
                 命中 +{{ activeTrace.cache_hits_delta }} / 未命中 +{{ activeTrace.cache_misses_delta }}
               </p>
             </div>
 
-            <div class="rounded-xl border border-[#E2E8F0] bg-white p-3">
-              <div class="flex items-center justify-between text-[11px] text-[#475569]">
-                <span>LLM 调用与 Token</span>
-                <Cpu class="h-3.5 w-3.5 text-[#0F766E]" aria-hidden="true" />
-              </div>
-              <p class="tabular-nums mt-1 text-lg font-bold text-[#0F172A]">
+            <div class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]">
+              <span class="text-xs text-[var(--ink-secondary)]">LLM 调用与 Token</span>
+              <p class="font-mono-num tabular-nums mt-2 text-2xl font-medium leading-none text-[var(--ink-primary)]">
                 {{ activeTrace.total_tokens }}
               </p>
-              <p class="tabular-nums text-[11px] text-[#64748B]">
-                {{ activeTrace.llm_calls }} 次调用 · {{ activeTrace.prompt_tokens }}/{{ activeTrace.completion_tokens }}
+              <p class="font-mono-num tabular-nums mt-2 text-xs text-[var(--ink-muted)]">
+                {{ activeTrace.llm_calls }} 次 · {{ activeTrace.prompt_tokens }}/{{ activeTrace.completion_tokens }}
               </p>
             </div>
           </div>
 
           <!-- 数据源状态 -->
-          <div v-if="dataSourceEntries.length > 0" class="flex flex-wrap items-center gap-1.5">
-            <span class="text-xs font-medium text-[#475569]">数据源：</span>
+          <div v-if="dataSourceEntries.length > 0" class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="text-[var(--ink-muted)]">数据源</span>
             <span
               v-for="entry in dataSourceEntries"
               :key="entry.key"
-              class="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] text-[#334155]"
+              class="font-mono-id rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]"
             >
-              {{ entry.key }}: <strong>{{ entry.value }}</strong>
+              {{ entry.key }}: <strong class="font-medium text-[var(--ink-primary)]">{{ entry.value }}</strong>
             </span>
           </div>
 
           <!-- 节点 Span 瀑布图 -->
-          <section class="rounded-xl border border-[#E2E8F0] bg-white p-3.5" aria-label="节点耗时明细">
-            <div class="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
-              <Gauge class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-              <span>节点 Span 耗时分解</span>
-            </div>
+          <section
+            class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]"
+            aria-label="节点耗时明细"
+          >
+            <h3 class="mb-3 text-sm font-semibold text-[var(--ink-primary)]">节点 Span 耗时分解</h3>
 
-            <div v-if="activeTrace.spans.length === 0" class="text-xs text-[#64748B]">
+            <div v-if="activeTrace.spans.length === 0" class="text-xs text-[var(--ink-muted)]">
               暂无节点 Span 明细
             </div>
 
-            <ul v-else class="space-y-2.5">
+            <ul v-else class="space-y-3">
               <li
                 v-for="(span, idx) in activeTrace.spans"
                 :key="`${span.node}-${span.worker_id ?? idx}`"
-                class="rounded-lg border border-[#F1F5F9] bg-[#F8FAFC] p-2.5"
+                class="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3"
               >
                 <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div class="flex items-center gap-1.5">
-                    <code class="font-mono-id font-semibold text-[#0F172A]">{{ span.node }}</code>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <code class="font-mono-id font-medium text-[var(--ink-primary)]">{{ span.node }}</code>
                     <code
                       v-if="span.worker_id"
-                      class="font-mono-id rounded bg-white px-1.5 py-0.5 text-[11px] text-[#475569]"
+                      class="font-mono-id rounded-[4px] bg-[var(--bg-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]"
                     >
                       {{ span.worker_id }}
                     </code>
                     <span
-                      class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                      class="rounded-[4px] px-1.5 py-0.5 text-xs font-medium"
                       :class="
                         span.status === 'failed' || span.status === 'error'
-                          ? 'bg-[#FEF2F2] text-[#DC2626]'
-                          : 'bg-[#ECFDF5] text-[#065F46]'
+                          ? 'bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]'
+                          : 'bg-[var(--semantic-positive-bg)] text-[var(--semantic-positive)]'
                       "
                     >
                       {{ span.status }}
                     </span>
                   </div>
-                  <span class="tabular-nums font-semibold text-[#0F172A]">
+                  <span class="font-mono-num tabular-nums font-medium text-[var(--ink-primary)]">
                     {{ span.elapsed_ms }} ms
                   </span>
                 </div>
 
-                <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+                <div class="mt-2 h-1.5 w-full overflow-hidden rounded-[4px] bg-[var(--bg-raised)]">
                   <div
-                    class="h-full rounded-full bg-[#0F766E]"
-                    :style="{ width: spanWidthPercent(span.elapsed_ms) }"
+                    class="h-full w-full origin-left rounded-[4px] bg-[var(--accent)]"
+                    :style="{ transform: `scaleX(${spanScaleRatio(span.elapsed_ms)})` }"
                   />
                 </div>
 
-                <p v-if="span.summary" class="mt-1.5 text-[11px] text-[#475569]">
+                <p v-if="span.summary" class="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
                   {{ span.summary }}
                 </p>
               </li>
@@ -353,18 +328,18 @@ function spanWidthPercent(elapsedMs: number): string {
           <!-- 基线对照摘要 -->
           <section
             v-if="baselines.length > 0"
-            class="rounded-xl border border-[#E2E8F0] bg-white p-3.5"
+            class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]"
             aria-label="基线对照摘要"
           >
-            <h3 class="mb-2 text-xs font-semibold text-[#0F172A]">基线对照参考</h3>
-            <ul class="space-y-1.5 text-xs">
+            <h3 class="mb-3 text-sm font-semibold text-[var(--ink-primary)]">基线对照参考</h3>
+            <ul class="divide-y divide-[var(--border-hairline)] text-xs">
               <li
                 v-for="b in baselines"
                 :key="b.baseline_name"
-                class="flex items-center justify-between rounded-lg bg-[#F8FAFC] px-2.5 py-1.5"
+                class="flex items-center justify-between py-2 first:pt-0 last:pb-0"
               >
-                <span class="font-medium text-[#334155]">{{ b.baseline_name }}</span>
-                <span class="tabular-nums text-[#475569]">
+                <span class="font-medium text-[var(--ink-secondary)]">{{ b.baseline_name }}</span>
+                <span class="font-mono-num tabular-nums text-[var(--ink-muted)]">
                   通勤 {{ b.total_transit_min }} 分钟 · 冲突 {{ b.violation_count }}
                 </span>
               </li>

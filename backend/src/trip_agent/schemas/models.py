@@ -373,6 +373,11 @@ class HITL2Payload(BaseModel):
     default_hotel_id: str | None = None
     dietary_options: list[str] = Field(default_factory=list)
     validation_errors: list[str] = Field(default_factory=list)
+    selected_poi_ids: list[str] | None = None
+    selected_hotel_id: str | None = None
+    custom_pois: list[str] = Field(default_factory=list)
+    custom_hotel: str | None = None
+    selected_dietary: list[str] | None = None
 
 
 class BaselineMetrics(BaseModel):

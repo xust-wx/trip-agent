@@ -49,6 +49,10 @@ _ROUTE_SYSTEM_PROMPT = (
     "restart_trip（更换目的地、调整总天数或整体出发日期）、"
     "general_qa（纯旅行常识咨询）、unsupported_region（境外目的地请求）。"
     "若消息前带有 [已有行程目的地:X]，请据此区分局部微调与重开新规划。"
+    "当用户请求推荐适合出游的国内城市、寻找旅行目的地灵感"
+    "（即使尚未说明天数或未出现“规划/安排行程”二字，如“帮我推荐近期适合人文美食游的国内城市”）时，"
+    "应判为 new_trip（进入多城推荐与气象窗口比选）；"
+    "仅对纯景点介绍、门票/签证/交通政策、天气或美食常识等无选城/出行规划意图的提问判为 general_qa。"
 )
 _DEST_RECOMMEND_SYSTEM_PROMPT = (
     "你是国内旅行目的地顾问。请根据用户偏好推荐 2 到 3 个最契合的国内城市。"
@@ -110,10 +114,75 @@ _DOMESTIC_HINT_CITIES: tuple[str, ...] = (
 _COMPARISON_OR_NEGATION_CUES: tuple[str, ...] = ("还是", "或者", "不去", "不想去", "不考虑", "对比")
 
 
+_RECOMMEND_ACTION_CUES: tuple[str, ...] = (
+    "推荐",
+    "去哪",
+    "去哪里",
+    "去哪儿",
+    "适合去",
+    "哪里适合",
+    "选个城市",
+    "挑个城市",
+    "有哪些城市",
+    "城市有哪些",
+    "哪些城市",
+    "哪个城市",
+    "什么城市",
+)
+_RECOMMEND_SCOPE_CUES: tuple[str, ...] = (
+    "城市",
+    "目的地",
+    "国内",
+    "地方",
+    "旅游",
+    "旅行",
+    "出行",
+    "度假",
+    "游玩",
+    "漫游",
+    "美食游",
+    "亲子游",
+    "避暑",
+    "看海",
+    "赏花",
+    "古镇",
+)
+_GENERAL_ENCYCLOPEDIA_CUES: tuple[str, ...] = (
+    "签证",
+    "护照",
+    "什么时候建成",
+    "历史介绍",
+    "门票多少钱",
+    "怎么买票",
+    "营业时间",
+    "注意事项",
+)
+
+
 def _contains_foreign_keyword(text: str) -> bool:
     if not text:
         return False
     return any(kw in text for kw in _FOREIGN_KEYWORDS)
+
+
+def _is_domestic_destination_recommendation_query(user_message: str) -> bool:
+    """识别未点明具体城市、实质诉求为推荐国内出行目的地（入口 B）的请求。"""
+    msg = (user_message or "").strip()
+    if not msg or _contains_foreign_keyword(msg):
+        return False
+    if any(cue in msg for cue in _GENERAL_ENCYCLOPEDIA_CUES):
+        return False
+    has_action = any(cue in msg for cue in _RECOMMEND_ACTION_CUES) or (
+        "适合" in msg and any(c in msg for c in ("城市", "目的地", "去哪"))
+    )
+    has_scope = any(cue in msg for cue in _RECOMMEND_SCOPE_CUES)
+    if not (has_action and has_scope):
+        return False
+    explicit_domestic_cities = [c for c in _DOMESTIC_HINT_CITIES if c != "国内" and c in msg]
+    return not (
+        explicit_domestic_cities
+        and not any(cue in msg for cue in ("国内城市", "其他城市", "换个城市"))
+    )
 
 
 def _should_block_foreign_message(
@@ -303,6 +372,15 @@ async def load_memory_and_route(
 
         if route == "partial_replan" and current_itinerary is None:
             route = "new_trip"
+
+        if (
+            current_itinerary is None
+            and route == "general_qa"
+            and not dest_text
+            and _is_domestic_destination_recommendation_query(user_message)
+        ):
+            route = "new_trip"
+            general_reply = None
 
         existing_committed = list(state.get("committed_user_messages") or [])
         committed_user_messages = (

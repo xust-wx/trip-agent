@@ -371,7 +371,7 @@ export function detectSourcePlatform(src: {
     return {
       platform: 'xiaohongshu',
       label: '小红书',
-      badgeClass: 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]',
+      badgeClass: 'border-[#E7C6CC] bg-[#FCF4F5] text-[#9F1239]',
     }
   }
   if (
@@ -383,12 +383,12 @@ export function detectSourcePlatform(src: {
     return {
       platform: 'douyin',
       label: '抖音',
-      badgeClass: 'border-[#CBD5E1] bg-[#F1F5F9] text-[#0F172A]',
+      badgeClass: 'border-[var(--border-strong)] bg-[var(--bg-raised)] text-[var(--ink-primary)]',
     }
   }
   return {
     platform: 'web',
     label: '联网攻略',
-    badgeClass: 'border-[#E2E8F0] bg-white text-[#475569]',
+    badgeClass: 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]',
   }
 }

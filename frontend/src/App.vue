@@ -175,8 +175,8 @@ async function handleResetPreferences(): Promise<void> {
 </script>
 
 <template>
-  <div class="flex h-screen flex-col overflow-hidden bg-[#F6F8FA] text-[#0F172A]">
-    <!-- 顶部工作台导航栏（桌面标准 ~52px） -->
+  <div class="flex h-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <!-- 顶部工作台导航栏（标准 56px） -->
     <div class="shrink-0">
       <TopBar
         :trip-title="tripTitle"
@@ -196,12 +196,12 @@ async function handleResetPreferences(): Promise<void> {
     <div
       v-if="actionError"
       role="alert"
-      class="flex shrink-0 items-center justify-between border-b border-[#FECACA] bg-[#FEF2F2] px-4 py-2 text-xs text-[#B91C1C]"
+      class="flex shrink-0 items-center justify-between border-b border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)] px-6 py-2 text-[13px] text-[var(--semantic-danger)]"
     >
       <span>{{ actionError }}</span>
       <button
         type="button"
-        class="cursor-pointer font-medium underline hover:text-[#7F1D1D]"
+        class="ui-transition cursor-pointer font-medium underline underline-offset-2 hover:opacity-80"
         @click="actionError = null"
       >
         关闭
@@ -210,9 +210,9 @@ async function handleResetPreferences(): Promise<void> {
 
     <!-- 双栏主体工作台 -->
     <main class="min-h-0 flex-1 lg:grid lg:grid-cols-12">
-      <!-- 左侧：对话与协同规划栏（桌面 5/12 ≈ 42%） -->
+      <!-- 左侧：对话与协同规划栏（桌面 5/12） -->
       <section
-        class="h-full min-h-0 flex-col border-[#E2E8F0] bg-[#F8FAFC] lg:col-span-5 lg:flex lg:border-r"
+        class="h-full min-h-0 flex-col border-[var(--border-hairline)] bg-[var(--bg-subtle)] lg:col-span-5 lg:flex lg:border-r"
         :class="mobilePane === 'copilot' ? 'flex' : 'hidden'"
         aria-label="对话协同区"
       >
@@ -233,14 +233,14 @@ async function handleResetPreferences(): Promise<void> {
         />
       </section>
 
-      <!-- 右侧：地图与 3 Tab 行程画布（桌面 7/12 ≈ 58%） -->
+      <!-- 右侧：地图与 3 Tab 行程画布（桌面 7/12） -->
       <section
-        class="h-full min-h-0 flex-col bg-[#F6F8FA] lg:col-span-7 lg:flex"
+        class="h-full min-h-0 flex-col bg-[var(--bg-canvas)] lg:col-span-7 lg:flex"
         :class="mobilePane === 'workspace' ? 'flex' : 'hidden'"
         aria-label="行程可视化画布"
       >
-        <!-- 右侧上部：高德地图 / SVG 真实坐标拓扑兜底 -->
-        <div class="h-[44%] min-h-[260px] shrink-0 border-b border-[#E2E8F0] bg-white p-3">
+        <!-- 右侧上部：全景路线地图（高光时刻 #1） -->
+        <div class="h-[45%] min-h-[280px] shrink-0 p-4 pb-3">
           <ItineraryMap
             :itinerary="workspace.itinerary.value"
             :selected-day-index="workspace.selectedDayIndex.value"
@@ -253,11 +253,11 @@ async function handleResetPreferences(): Promise<void> {
         </div>
 
         <!-- 右侧下部：3 Tab 详情视图 -->
-        <div class="flex min-h-0 flex-1 flex-col bg-[#F6F8FA]">
+        <div class="flex min-h-0 flex-1 flex-col bg-[var(--bg-canvas)]">
           <div
             role="tablist"
             aria-label="行程详情视图切换"
-            class="flex shrink-0 items-center gap-1 border-b border-[#E2E8F0] bg-white px-4 pt-2"
+            class="flex h-11 shrink-0 items-stretch gap-2 border-y border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4"
           >
             <button
               v-for="tab in DETAIL_TABS"
@@ -267,17 +267,35 @@ async function handleResetPreferences(): Promise<void> {
               role="tab"
               :aria-selected="activeTab === tab.key"
               :aria-controls="`canvas-panel-${tab.key}`"
-              class="inline-flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+              class="ui-transition inline-flex cursor-pointer items-center gap-2 border-b-2 px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
               :class="
                 activeTab === tab.key
-                  ? 'border-[#0F766E] text-[#0F766E]'
-                  : 'border-transparent text-[#475569] hover:text-[#0F172A]'
+                  ? 'border-[var(--accent)] text-[var(--ink-primary)]'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
               "
               @click="activeTab = tab.key"
             >
-              <CalendarRange v-if="tab.key === 'timeline'" class="h-3.5 w-3.5" aria-hidden="true" />
-              <Train v-else-if="tab.key === 'logistics'" class="h-3.5 w-3.5" aria-hidden="true" />
-              <BarChart3 v-else class="h-3.5 w-3.5" aria-hidden="true" />
+              <CalendarRange
+                v-if="tab.key === 'timeline'"
+                class="h-4 w-4"
+                :class="activeTab === tab.key ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'"
+                :stroke-width="1.5"
+                aria-hidden="true"
+              />
+              <Train
+                v-else-if="tab.key === 'logistics'"
+                class="h-4 w-4"
+                :class="activeTab === tab.key ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'"
+                :stroke-width="1.5"
+                aria-hidden="true"
+              />
+              <BarChart3
+                v-else
+                class="h-4 w-4"
+                :class="activeTab === tab.key ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'"
+                :stroke-width="1.5"
+                aria-hidden="true"
+              />
               <span>{{ tab.label }}</span>
             </button>
           </div>

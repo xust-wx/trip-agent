@@ -31,20 +31,22 @@ export default defineComponent({
             'strong',
             {
               key: idx,
-              class:
-                props.variant === 'compact' && !props.inverse
-                  ? 'font-semibold text-[#0F172A]'
-                  : 'font-semibold',
+              class: props.inverse
+                ? 'font-semibold text-white'
+                : 'font-semibold text-[var(--ink-primary)]',
             },
             seg.children && seg.children.length > 0 ? renderSegments(seg.children) : seg.text,
           )
         }
         if (seg.type === 'italic') {
+          // 中文无真实斜体，遵循 CJK 排版规范用字重或颜色区分强调
           return h(
             'em',
             {
               key: idx,
-              class: 'italic',
+              class: props.inverse
+                ? 'not-italic font-medium text-white/95'
+                : 'not-italic font-medium text-[var(--ink-primary)]',
             },
             seg.text,
           )
@@ -55,8 +57,8 @@ export default defineComponent({
             {
               key: idx,
               class: props.inverse
-                ? 'rounded bg-white/15 px-1 py-0.5 font-mono text-[11px] text-white'
-                : 'rounded bg-[#F1F5F9] px-1 py-0.5 font-mono text-[11px] text-[#0F172A]',
+                ? 'rounded-[4px] bg-white/15 px-1.5 py-0.5 font-mono-id text-xs text-white'
+                : 'rounded-[4px] bg-[var(--bg-raised)] px-1.5 py-0.5 font-mono-id text-xs text-[var(--ink-primary)]',
             },
             seg.text,
           )
@@ -70,10 +72,8 @@ export default defineComponent({
               target: '_blank',
               rel: 'noopener noreferrer',
               class: props.inverse
-                ? 'underline decoration-white/70 underline-offset-2 hover:text-[#CCFBF1]'
-                : props.variant === 'compact'
-                  ? 'text-[#0F766E] underline decoration-[#0F766E]/60 underline-offset-2 hover:text-[#115E59]'
-                  : 'font-medium text-[#0F766E] underline underline-offset-2 hover:text-[#115E59]',
+                ? 'underline decoration-white/70 underline-offset-2 hover:text-white/90'
+                : 'font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2 hover:text-[var(--accent-hover)]',
             },
             seg.text,
           )
@@ -85,8 +85,8 @@ export default defineComponent({
       const lines = parseSafeMarkdownLines(props.content)
       const rootClass =
         props.variant === 'compact'
-          ? 'space-y-1.5 text-xs leading-relaxed text-[#334155]'
-          : 'space-y-1.5'
+          ? 'space-y-2 text-[13px] leading-[1.65] text-[var(--ink-secondary)]'
+          : 'space-y-2 text-sm leading-[1.65]'
 
       return h(
         'div',
@@ -96,13 +96,15 @@ export default defineComponent({
           if (line.kind === 'blank') {
             return h('div', {
               key: idx,
-              class: props.variant === 'compact' ? 'h-1' : 'h-1.5',
+              class: props.variant === 'compact' ? 'h-1' : 'h-2',
             })
           }
           if (line.kind === 'hr') {
             return h('hr', {
               key: idx,
-              class: props.inverse ? 'my-2 border-white/25' : 'my-2 border-[#E2E8F0]',
+              class: props.inverse
+                ? 'my-3 border-white/25'
+                : 'my-3 border-[var(--border-hairline)]',
             })
           }
           if (line.kind === 'h1') {
@@ -110,10 +112,11 @@ export default defineComponent({
               'h1',
               {
                 key: idx,
-                class:
-                  props.variant === 'compact'
-                    ? 'pt-1 text-xs font-semibold tracking-tight text-[#0F172A]'
-                    : 'text-sm font-bold',
+                class: props.inverse
+                  ? 'pt-1 text-base font-semibold text-white'
+                  : props.variant === 'compact'
+                    ? 'pt-1 text-sm font-semibold text-[var(--ink-primary)]'
+                    : 'pt-1 text-base font-semibold text-[var(--ink-primary)]',
               },
               children,
             )
@@ -123,10 +126,9 @@ export default defineComponent({
               'h2',
               {
                 key: idx,
-                class:
-                  props.variant === 'compact'
-                    ? 'pt-1 text-xs font-semibold tracking-tight text-[#0F172A]'
-                    : 'text-[13px] font-bold',
+                class: props.inverse
+                  ? 'pt-1 text-sm font-semibold text-white'
+                  : 'pt-1 text-sm font-semibold text-[var(--ink-primary)]',
               },
               children,
             )
@@ -136,10 +138,9 @@ export default defineComponent({
               'h3',
               {
                 key: idx,
-                class:
-                  props.variant === 'compact'
-                    ? 'pt-0.5 text-xs font-medium text-[#0F172A]'
-                    : 'text-xs font-semibold',
+                class: props.inverse
+                  ? 'pt-0.5 text-sm font-medium text-white'
+                  : 'pt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]',
               },
               children,
             )
@@ -150,8 +151,8 @@ export default defineComponent({
               {
                 key: idx,
                 class: props.inverse
-                  ? 'pt-0.5 text-xs font-semibold text-white'
-                  : 'pt-0.5 text-xs font-semibold text-[#1E293B]',
+                  ? 'pt-0.5 text-[13px] font-semibold text-white'
+                  : 'pt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]',
               },
               children,
             )
@@ -162,8 +163,8 @@ export default defineComponent({
               {
                 key: idx,
                 class: props.inverse
-                  ? 'border-l-2 border-white/50 pl-2.5 text-white/90'
-                  : 'rounded-r-md border-l-2 border-[#0F766E]/60 bg-[#F8FAFC] py-1 pl-2.5 pr-2 text-[#475569]',
+                  ? 'border-l-2 border-white/50 pl-3 text-white/90'
+                  : 'rounded-r-[6px] border-l-2 border-[var(--accent)]/60 bg-[var(--bg-raised)]/70 py-1.5 pl-3 pr-3 text-[var(--ink-secondary)]',
               },
               children,
             )
@@ -173,16 +174,16 @@ export default defineComponent({
               'div',
               {
                 key: idx,
-                class: 'my-1.5 overflow-x-auto rounded-lg border border-[#E2E8F0]',
+                class: 'my-2 overflow-x-auto rounded-[8px] border border-[var(--border-hairline)]',
               },
               [
-                h('table', { class: 'w-full border-collapse text-left text-[11px]' }, [
+                h('table', { class: 'w-full border-collapse text-left text-xs' }, [
                   h(
                     'thead',
                     {
                       class: props.inverse
                         ? 'bg-white/10 text-white'
-                        : 'bg-[#F8FAFC] text-[#334155]',
+                        : 'bg-[var(--bg-raised)] text-[var(--ink-secondary)]',
                     },
                     [
                       h(
@@ -193,7 +194,7 @@ export default defineComponent({
                             {
                               key: cIdx,
                               class:
-                                'border-b border-[#E2E8F0] px-2.5 py-1.5 font-semibold whitespace-nowrap',
+                                'border-b border-[var(--border-hairline)] px-3 py-2 font-medium whitespace-nowrap',
                             },
                             renderSegments(headerSegs),
                           ),
@@ -203,7 +204,7 @@ export default defineComponent({
                   ),
                   h(
                     'tbody',
-                    { class: 'divide-y divide-[#F1F5F9]' },
+                    { class: 'divide-y divide-[var(--border-hairline)]' },
                     (line.tableRows ?? []).map((row, rIdx) =>
                       h(
                         'tr',
@@ -213,7 +214,7 @@ export default defineComponent({
                             'td',
                             {
                               key: cIdx,
-                              class: 'px-2.5 py-1.5 align-top',
+                              class: 'px-3 py-2 align-top',
                             },
                             renderSegments(cellSegs),
                           ),
@@ -229,21 +230,21 @@ export default defineComponent({
             return h('div', { key: idx, class: 'flex items-start gap-2 pl-1' }, [
               h('span', {
                 class: props.inverse
-                  ? 'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-white'
-                  : 'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#0F766E]',
+                  ? 'mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-white/80'
+                  : 'mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]',
                 'aria-hidden': 'true',
               }),
               h('p', { class: 'min-w-0 flex-1' }, children),
             ])
           }
           if (line.kind === 'ordered') {
-            return h('div', { key: idx, class: 'flex items-start gap-1.5 pl-1' }, [
+            return h('div', { key: idx, class: 'flex items-start gap-2 pl-1' }, [
               h(
                 'span',
                 {
                   class: props.inverse
-                    ? 'tabular-nums shrink-0 font-semibold text-white'
-                    : 'tabular-nums shrink-0 font-semibold text-[#0F766E]',
+                    ? 'font-mono-num shrink-0 font-medium text-white'
+                    : 'font-mono-num shrink-0 font-medium text-[var(--accent)]',
                 },
                 line.marker ?? '',
               ),

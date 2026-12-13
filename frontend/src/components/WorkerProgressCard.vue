@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  Activity,
   AlertTriangle,
   Building2,
   CheckCircle2,
-  CircleDot,
-  Clock,
+  Circle,
   Loader2,
   MapPin,
   Utensils,
@@ -87,101 +85,109 @@ const timelineNodes = computed(() =>
 
 <template>
   <section
-    class="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-2xs"
+    class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]"
     aria-label="节点执行进度"
   >
-    <div class="mb-2.5 flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2">
-        <Activity class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-        <h3 class="text-xs font-semibold tracking-wide text-[#0F172A]">规划执行进度</h3>
-      </div>
+    <div class="mb-3 flex items-center justify-between gap-2">
+      <h3 class="text-[13px] font-semibold text-[var(--ink-primary)]">规划执行进度</h3>
 
       <span
         v-if="isStreaming"
-        class="inline-flex items-center gap-1 rounded-full bg-[#F0FDFA] px-2 py-0.5 text-[11px] font-medium text-[#115E59]"
+        class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)]"
       >
-        <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
+        <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="1.5" aria-hidden="true" />
         <span>实时同步中</span>
       </span>
       <span
         v-else
-        class="inline-flex items-center gap-1 rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-medium text-[#475569]"
+        class="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]"
       >
-        <CheckCircle2 class="h-3 w-3 text-[#0F766E]" aria-hidden="true" />
+        <CheckCircle2 class="h-3.5 w-3.5 text-[var(--accent)]" :stroke-width="1.5" aria-hidden="true" />
         <span>阶段已就绪</span>
       </span>
     </div>
 
     <div
       v-if="nodes.length === 0 && isStreaming"
-      class="flex items-center gap-2 rounded-lg bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]"
+      class="flex items-center gap-2 rounded-[8px] bg-[var(--bg-subtle)] px-3 py-2 text-[13px] text-[var(--ink-secondary)]"
     >
-      <Loader2 class="h-3.5 w-3.5 animate-spin text-[#0F766E]" aria-hidden="true" />
-      <span>正在初始化神经符号规划引擎...</span>
+      <Loader2 class="h-4 w-4 animate-spin text-[var(--accent)]" :stroke-width="1.5" aria-hidden="true" />
+      <span>正在初始化行程规划流程…</span>
     </div>
 
     <!-- 并行 Worker 三路采集卡片 -->
     <div
       v-if="parallelWorkers.length > 0"
-      class="mb-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3"
+      class="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3"
     >
       <div
         v-for="worker in parallelWorkers"
         :key="`${worker.node}-${worker.worker_id}`"
-        class="flex flex-col gap-1 rounded-lg border px-2.5 py-2"
+        class="flex flex-col gap-1.5 rounded-[8px] border p-3"
         :class="
           normalizeStatus(worker.status) === 'failed'
-            ? 'border-[#FECACA] bg-[#FEF2F2]'
+            ? 'border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)]'
             : normalizeStatus(worker.status) === 'completed'
-              ? 'border-[#CCFBF1] bg-[#F0FDFA]/60'
-              : 'border-[#E2E8F0] bg-[#F8FAFC]'
+              ? 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]'
+              : 'border-[var(--accent-border)] bg-[var(--accent-soft)]/50'
         "
       >
-        <div class="flex items-center justify-between gap-1.5">
-          <span class="inline-flex items-center gap-1 text-xs font-semibold text-[#0F172A]">
+        <div class="flex items-center justify-between gap-2">
+          <span class="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
             <MapPin
               v-if="resolveNodeKey(worker) === 'worker_pois'"
-              class="h-3.5 w-3.5 text-[#0F766E]"
+              class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+              :stroke-width="1.5"
               aria-hidden="true"
             />
             <Building2
               v-else-if="resolveNodeKey(worker) === 'worker_hotels'"
-              class="h-3.5 w-3.5 text-[#2563EB]"
+              class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+              :stroke-width="1.5"
               aria-hidden="true"
             />
             <Utensils
               v-else
-              class="h-3.5 w-3.5 text-[#D97706]"
+              class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+              :stroke-width="1.5"
               aria-hidden="true"
             />
-            <span>{{ getNodeLabel(worker) }}</span>
+            <span class="truncate">{{ getNodeLabel(worker) }}</span>
           </span>
 
           <Loader2
             v-if="normalizeStatus(worker.status) === 'running'"
-            class="h-3.5 w-3.5 shrink-0 animate-spin text-[#0F766E]"
+            class="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]"
+            :stroke-width="1.5"
             aria-hidden="true"
           />
           <CheckCircle2
             v-else-if="normalizeStatus(worker.status) === 'completed'"
-            class="h-3.5 w-3.5 shrink-0 text-[#0F766E]"
+            class="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
+            :stroke-width="1.5"
             aria-hidden="true"
           />
           <AlertTriangle
             v-else-if="normalizeStatus(worker.status) === 'failed'"
-            class="h-3.5 w-3.5 shrink-0 text-[#DC2626]"
+            class="h-3.5 w-3.5 shrink-0 text-[var(--semantic-danger)]"
+            :stroke-width="1.5"
             aria-hidden="true"
           />
-          <CircleDot v-else class="h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+          <Circle
+            v-else
+            class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+            :stroke-width="1.5"
+            aria-hidden="true"
+          />
         </div>
 
-        <p v-if="worker.summary" class="line-clamp-2 text-[11px] text-[#475569]">
+        <p v-if="worker.summary" class="line-clamp-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
           {{ worker.summary }}
         </p>
 
-        <div class="mt-auto flex items-center justify-between text-[11px] text-[#64748B]">
+        <div class="mt-auto flex items-center justify-between pt-1 text-xs text-[var(--ink-muted)]">
           <span>{{ formatStatusText(worker.status) }}</span>
-          <span v-if="formatElapsedMs(worker.elapsed_ms)" class="tabular-nums font-medium">
+          <span v-if="formatElapsedMs(worker.elapsed_ms)" class="font-mono-num tabular-nums">
             {{ formatElapsedMs(worker.elapsed_ms) }}
           </span>
         </div>
@@ -189,41 +195,48 @@ const timelineNodes = computed(() =>
     </div>
 
     <!-- 其余主图节点步骤 -->
-    <ul v-if="timelineNodes.length > 0" class="space-y-1.5">
+    <ul v-if="timelineNodes.length > 0" class="divide-y divide-[var(--border-hairline)]">
       <li
         v-for="item in timelineNodes"
         :key="`${item.node}-${item.worker_id ?? ''}`"
-        class="flex items-start justify-between gap-2 rounded-lg bg-[#F8FAFC] px-2.5 py-1.5 text-xs"
+        class="flex items-start justify-between gap-3 py-2 text-[13px] first:pt-0 last:pb-0"
       >
-        <div class="flex min-w-0 items-start gap-2">
+        <div class="flex min-w-0 items-start gap-2.5">
           <Loader2
             v-if="normalizeStatus(item.status) === 'running'"
-            class="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[#0F766E]"
+            class="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[var(--accent)]"
+            :stroke-width="1.5"
             aria-hidden="true"
           />
           <CheckCircle2
             v-else-if="normalizeStatus(item.status) === 'completed'"
-            class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0F766E]"
+            class="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]"
+            :stroke-width="1.5"
             aria-hidden="true"
           />
           <AlertTriangle
             v-else-if="normalizeStatus(item.status) === 'failed'"
-            class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#DC2626]"
+            class="mt-0.5 h-4 w-4 shrink-0 text-[var(--semantic-danger)]"
+            :stroke-width="1.5"
             aria-hidden="true"
           />
-          <CircleDot v-else class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+          <Circle
+            v-else
+            class="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-muted)]"
+            :stroke-width="1.5"
+            aria-hidden="true"
+          />
 
           <div class="min-w-0">
-            <p class="font-medium text-[#0F172A]">{{ getNodeLabel(item) }}</p>
-            <p v-if="item.summary" class="truncate text-[11px] text-[#475569]">
+            <p class="font-medium text-[var(--ink-primary)]">{{ getNodeLabel(item) }}</p>
+            <p v-if="item.summary" class="truncate text-xs text-[var(--ink-secondary)]">
               {{ item.summary }}
             </p>
           </div>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1.5 text-[11px] text-[#475569]">
-          <Clock v-if="formatElapsedMs(item.elapsed_ms)" class="h-3 w-3" aria-hidden="true" />
-          <span v-if="formatElapsedMs(item.elapsed_ms)" class="tabular-nums font-medium">
+        <div class="shrink-0 pt-0.5 text-xs text-[var(--ink-muted)]">
+          <span v-if="formatElapsedMs(item.elapsed_ms)" class="font-mono-num tabular-nums">
             {{ formatElapsedMs(item.elapsed_ms) }}
           </span>
           <span v-else>{{ formatStatusText(item.status) }}</span>

@@ -600,8 +600,13 @@ describe('amapLoader & ItineraryMap', () => {
     })
     await flushPromises()
 
-    // BUG-011: 移动端防重叠 header 与 footer 均带 flex-wrap
-    expect(wrapper.find('header').classes()).toContain('flex-wrap')
+    // BUG-011: 移动端防重叠 header 与 footer 均带 flex-wrap，左侧标题区窄屏占满首行避免与全部天数按钮重叠
+    const header = wrapper.find('header')
+    expect(header.classes()).toContain('flex-wrap')
+    const headerTitleGroup = header.find('div')
+    expect(headerTitleGroup.classes()).toContain('w-full')
+    expect(headerTitleGroup.classes()).toContain('sm:w-auto')
+    expect(headerTitleGroup.classes()).toContain('sm:min-w-[200px]')
     expect(wrapper.find('footer').classes()).toContain('flex-wrap')
 
     // BUG-019: 单日视角下点击酒店锚点保持 selectedDayIndex=1，不跳回 0

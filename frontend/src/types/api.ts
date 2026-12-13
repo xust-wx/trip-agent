@@ -242,6 +242,11 @@ export interface HITL2Payload {
   default_hotel_id: string | null
   dietary_options: string[]
   validation_errors: string[]
+  selected_poi_ids?: string[] | null
+  selected_hotel_id?: string | null
+  custom_pois?: string[]
+  custom_hotel?: string | null
+  selected_dietary?: string[] | null
 }
 
 export interface PendingInterruptDTO {
