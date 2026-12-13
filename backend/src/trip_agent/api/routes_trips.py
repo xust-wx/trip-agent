@@ -18,7 +18,7 @@ from trip_agent.api.schemas import (
     UpdateOriginResponse,
 )
 from trip_agent.schemas import LogisticsAdvice
-from trip_agent.storage import RunInProgressError, delete_trip_everywhere
+from trip_agent.storage import delete_trip_everywhere
 
 router = APIRouter(prefix="/api/v1/trips", tags=["trips"])
 
@@ -51,13 +51,23 @@ async def get_trip_detail(
         PendingInterruptDTO.model_validate(pending_raw) if pending_raw is not None else None
     )
 
-    messages: list[TripMessageDTO] = [
-        TripMessageDTO(role="user", content=msg)
-        for msg in snapshot.get("committed_user_messages", [])
-    ]
-    response_text = str(snapshot.get("response_text") or "").strip()
-    if response_text and pending_interrupt is None:
-        messages.append(TripMessageDTO(role="assistant", content=response_text))
+    stored_messages = await container.app_db.list_trip_messages(thread_id, user_id)
+    if stored_messages:
+        messages = [
+            TripMessageDTO(
+                role=rec.role if rec.role in ("user", "assistant", "system") else "assistant",  # type: ignore[arg-type]
+                content=rec.content,
+            )
+            for rec in stored_messages
+        ]
+    else:
+        messages = [
+            TripMessageDTO(role="user", content=msg)
+            for msg in snapshot.get("committed_user_messages", [])
+        ]
+        response_text = str(snapshot.get("response_text") or "").strip()
+        if response_text and pending_interrupt is None:
+            messages.append(TripMessageDTO(role="assistant", content=response_text))
 
     # 优先采用 app_db 中持久化的最新行程快照，确保 PATCH /origin 等增量修改立即可见
     itinerary = trip.latest_itinerary or snapshot.get("itinerary")
@@ -78,12 +88,13 @@ async def get_trip_detail(
 
 
 @router.delete("/{thread_id}", response_model=DeleteTripResponse)
+@router.post("/{thread_id}/delete", response_model=DeleteTripResponse)
 async def delete_trip(
     thread_id: str,
     user_id: CurrentUserId,
     container: ContainerDep,
 ) -> DeleteTripResponse:
-    """校验归属后中止关联活跃任务，并级联清理 app.db 与 checkpoints.db 数据。"""
+    """校验归属后中止关联活跃任务，并级联清理 app.db 与 checkpoints.db 数据（支持 POST 别名）。"""
     await container.app_db.get_trip_for_user(thread_id, user_id)
     await container.run_manager.cancel_active_for_thread(user_id=user_id, thread_id=thread_id)
     await delete_trip_everywhere(container.app_db, container.checkpointer, thread_id, user_id)
@@ -91,47 +102,69 @@ async def delete_trip(
 
 
 @router.patch("/{thread_id}/origin", response_model=UpdateOriginResponse)
+@router.post("/{thread_id}/origin", response_model=UpdateOriginResponse)
 async def update_trip_origin(
     thread_id: str,
     body: UpdateOriginRequest,
     user_id: CurrentUserId,
     container: ContainerDep,
 ) -> UpdateOriginResponse:
-    """更新行程出发城市、重算城际大交通建议并可选写入用户长期偏好。"""
+    """原子短锁保护下更新行程出发城市、重算城际大交通并同步双库与用户偏好（支持 POST 别名）。"""
     trip = await container.app_db.get_trip_for_user(thread_id, user_id)
-    if trip.active_run_id is not None:
-        raise RunInProgressError(f"Trip '{thread_id}' already has an active run")
+    prev_status = trip.status
+    lock_run_id = await container.app_db.acquire_run_lock(thread_id, user_id=user_id)
 
     clean_origin = body.origin_city
+    updated_req = None
     updated_itinerary = None
+    logistics = LogisticsAdvice(origin_city=clean_origin)
+    lock_released = False
 
-    if trip.latest_itinerary is not None:
-        base_itin = trip.latest_itinerary
-        logistics = await build_logistics_advice(
-            city=base_itin.request.destination,
-            origin_city=clean_origin,
-            traveler_count=base_itin.request.traveler_count,
-            map_service=container.runner.map_service,
-        )
-        updated_req = base_itin.request.model_copy(update={"origin_city": clean_origin})
-        updated_itinerary = base_itin.model_copy(
-            update={"request": updated_req, "logistics": logistics}
-        )
-        updated_trip = await container.app_db.update_trip_itinerary_snapshot(
+    try:
+        if trip.latest_itinerary is not None:
+            base_itin = trip.latest_itinerary
+            logistics = await build_logistics_advice(
+                city=base_itin.request.destination,
+                origin_city=clean_origin,
+                traveler_count=base_itin.request.traveler_count,
+                map_service=container.runner.map_service,
+            )
+            updated_req = base_itin.request.model_copy(update={"origin_city": clean_origin})
+            updated_itinerary = base_itin.model_copy(
+                update={"request": updated_req, "logistics": logistics}
+            )
+            await container.runner.sync_origin_to_checkpoint(
+                thread_id,
+                updated_request=updated_req,
+                updated_itinerary=updated_itinerary,
+                logistics=logistics,
+            )
+        elif trip.destination:
+            logistics = await build_logistics_advice(
+                city=trip.destination,
+                origin_city=clean_origin,
+                traveler_count=1,
+                map_service=container.runner.map_service,
+            )
+            await container.runner.sync_origin_to_checkpoint(
+                thread_id,
+                logistics=logistics,
+            )
+
+        await container.app_db.release_run_lock(
             thread_id,
-            user_id,
-            updated_itinerary,
+            lock_run_id,
+            final_status=prev_status,
+            latest_itinerary=updated_itinerary,
         )
-        updated_itinerary = updated_trip.latest_itinerary
-    elif trip.destination:
-        logistics = await build_logistics_advice(
-            city=trip.destination,
-            origin_city=clean_origin,
-            traveler_count=1,
-            map_service=container.runner.map_service,
-        )
-    else:
-        logistics = LogisticsAdvice(origin_city=clean_origin)
+        lock_released = True
+    finally:
+        if not lock_released:
+            await container.app_db.release_run_lock(
+                thread_id,
+                lock_run_id,
+                final_status=prev_status,
+            )
 
     if body.save_to_preferences:
         prefs = await container.app_db.get_user_preferences(user_id)

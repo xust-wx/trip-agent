@@ -36,6 +36,28 @@ export default defineComponent({
                   ? 'font-semibold text-[#0F172A]'
                   : 'font-semibold',
             },
+            seg.children && seg.children.length > 0 ? renderSegments(seg.children) : seg.text,
+          )
+        }
+        if (seg.type === 'italic') {
+          return h(
+            'em',
+            {
+              key: idx,
+              class: 'italic',
+            },
+            seg.text,
+          )
+        }
+        if (seg.type === 'code') {
+          return h(
+            'code',
+            {
+              key: idx,
+              class: props.inverse
+                ? 'rounded bg-white/15 px-1 py-0.5 font-mono text-[11px] text-white'
+                : 'rounded bg-[#F1F5F9] px-1 py-0.5 font-mono text-[11px] text-[#0F172A]',
+            },
             seg.text,
           )
         }
@@ -77,6 +99,12 @@ export default defineComponent({
               class: props.variant === 'compact' ? 'h-1' : 'h-1.5',
             })
           }
+          if (line.kind === 'hr') {
+            return h('hr', {
+              key: idx,
+              class: props.inverse ? 'my-2 border-white/25' : 'my-2 border-[#E2E8F0]',
+            })
+          }
           if (line.kind === 'h1') {
             return h(
               'h1',
@@ -114,6 +142,87 @@ export default defineComponent({
                     : 'text-xs font-semibold',
               },
               children,
+            )
+          }
+          if (line.kind === 'h4' || line.kind === 'h5' || line.kind === 'h6') {
+            return h(
+              line.kind,
+              {
+                key: idx,
+                class: props.inverse
+                  ? 'pt-0.5 text-xs font-semibold text-white'
+                  : 'pt-0.5 text-xs font-semibold text-[#1E293B]',
+              },
+              children,
+            )
+          }
+          if (line.kind === 'blockquote') {
+            return h(
+              'blockquote',
+              {
+                key: idx,
+                class: props.inverse
+                  ? 'border-l-2 border-white/50 pl-2.5 text-white/90'
+                  : 'rounded-r-md border-l-2 border-[#0F766E]/60 bg-[#F8FAFC] py-1 pl-2.5 pr-2 text-[#475569]',
+              },
+              children,
+            )
+          }
+          if (line.kind === 'table' && line.tableHeaders) {
+            return h(
+              'div',
+              {
+                key: idx,
+                class: 'my-1.5 overflow-x-auto rounded-lg border border-[#E2E8F0]',
+              },
+              [
+                h('table', { class: 'w-full border-collapse text-left text-[11px]' }, [
+                  h(
+                    'thead',
+                    {
+                      class: props.inverse
+                        ? 'bg-white/10 text-white'
+                        : 'bg-[#F8FAFC] text-[#334155]',
+                    },
+                    [
+                      h(
+                        'tr',
+                        line.tableHeaders.map((headerSegs, cIdx) =>
+                          h(
+                            'th',
+                            {
+                              key: cIdx,
+                              class:
+                                'border-b border-[#E2E8F0] px-2.5 py-1.5 font-semibold whitespace-nowrap',
+                            },
+                            renderSegments(headerSegs),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  h(
+                    'tbody',
+                    { class: 'divide-y divide-[#F1F5F9]' },
+                    (line.tableRows ?? []).map((row, rIdx) =>
+                      h(
+                        'tr',
+                        { key: rIdx },
+                        row.map((cellSegs, cIdx) =>
+                          h(
+                            'td',
+                            {
+                              key: cIdx,
+                              class: 'px-2.5 py-1.5 align-top',
+                            },
+                            renderSegments(cellSegs),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ]),
+              ],
             )
           }
           if (line.kind === 'bullet') {

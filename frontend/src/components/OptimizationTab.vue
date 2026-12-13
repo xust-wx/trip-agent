@@ -27,10 +27,29 @@ const hasData = computed<boolean>(
   () => Boolean(props.itinerary?.metrics) || effectiveBaselines.value.length > 0,
 )
 
+const coreTransitMin = computed<number>(() => {
+  const m = props.itinerary?.metrics
+  if (!m) return 0
+  if (typeof m.core_transit_min === 'number' && Number.isFinite(m.core_transit_min)) {
+    return m.core_transit_min
+  }
+  return m.total_transit_min
+})
+
+const hasMealTransitDelta = computed<boolean>(() => {
+  const m = props.itinerary?.metrics
+  return Boolean(
+    m &&
+      typeof m.core_transit_min === 'number' &&
+      Number.isFinite(m.core_transit_min) &&
+      m.core_transit_min !== m.total_transit_min,
+  )
+})
+
 const maxTransitMin = computed<number>(() => {
   const values: number[] = []
   if (props.itinerary?.metrics) {
-    values.push(props.itinerary.metrics.total_transit_min)
+    values.push(coreTransitMin.value)
   }
   for (const b of effectiveBaselines.value) {
     values.push(b.total_transit_min)
@@ -85,7 +104,7 @@ function barWidthPercent(transitMin: number): string {
 
         <div class="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
           <div class="flex items-center justify-between text-xs text-[#475569]">
-            <span>总通勤耗时</span>
+            <span>全日程总通勤</span>
             <Clock class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
           </div>
           <p class="tabular-nums mt-1.5 text-xl font-bold text-[#0F172A]">
@@ -93,8 +112,13 @@ function barWidthPercent(transitMin: number): string {
             <span class="text-xs font-normal text-[#475569]">分钟</span>
           </p>
           <p class="tabular-nums mt-0.5 text-[11px] text-[#64748B]">
-            站均 {{ itinerary.metrics.avg_transit_per_stop_min.toFixed(1) }} 分钟 ·
-            {{ itinerary.metrics.total_distance_km.toFixed(1) }} km
+            <template v-if="hasMealTransitDelta">
+              核心景点通勤 {{ coreTransitMin }} 分钟 · {{ itinerary.metrics.total_distance_km.toFixed(1) }} km
+            </template>
+            <template v-else>
+              站均 {{ itinerary.metrics.avg_transit_per_stop_min.toFixed(1) }} 分钟 ·
+              {{ itinerary.metrics.total_distance_km.toFixed(1) }} km
+            </template>
           </p>
         </div>
 
@@ -150,27 +174,39 @@ function barWidthPercent(transitMin: number): string {
         class="rounded-xl border border-[#E2E8F0] bg-white p-4"
         aria-label="通勤效率基线对比柱状图"
       >
-        <div class="mb-3 flex items-center gap-1.5 text-sm font-semibold text-[#0F172A]">
-          <Route class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-          <span>总通勤耗时对比（越短越优）</span>
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 text-sm font-semibold text-[#0F172A]">
+            <Route class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
+            <span>核心景点通勤耗时对比（同口径，越短越优）</span>
+          </div>
+          <span
+            v-if="itinerary?.metrics && hasMealTransitDelta"
+            data-testid="opt-meal-transit-note"
+            class="tabular-nums text-[11px] text-[#64748B]"
+          >
+            含每日餐饮接驳全日程总通勤：{{ itinerary.metrics.total_transit_min }} 分钟
+          </span>
         </div>
 
         <div class="space-y-3">
-          <!-- 当前方案 -->
+          <!-- 当前方案（同口径核心景点通勤） -->
           <div v-if="itinerary?.metrics" class="space-y-1">
             <div class="flex items-center justify-between text-xs">
               <span class="inline-flex items-center gap-1 font-semibold text-[#0F766E]">
                 <Award class="h-3.5 w-3.5" aria-hidden="true" />
                 TripAgent 优化方案
               </span>
-              <span class="tabular-nums font-semibold text-[#0F766E]">
-                {{ itinerary.metrics.total_transit_min }} 分钟
+              <span
+                data-testid="opt-current-core-transit"
+                class="tabular-nums font-semibold text-[#0F766E]"
+              >
+                {{ coreTransitMin }} 分钟
               </span>
             </div>
             <div class="h-2.5 w-full overflow-hidden rounded-full bg-[#F1F5F9]">
               <div
                 class="h-full rounded-full bg-[#0F766E] transition-all"
-                :style="{ width: barWidthPercent(itinerary.metrics.total_transit_min) }"
+                :style="{ width: barWidthPercent(coreTransitMin) }"
               />
             </div>
           </div>
@@ -205,7 +241,7 @@ function barWidthPercent(transitMin: number): string {
             <thead class="bg-[#F8FAFC] text-[#475569]">
               <tr>
                 <th class="px-4 py-2.5 font-medium">方案</th>
-                <th class="px-4 py-2.5 font-medium">总通勤</th>
+                <th class="px-4 py-2.5 font-medium">核心通勤</th>
                 <th class="px-4 py-2.5 font-medium">站均通勤</th>
                 <th class="px-4 py-2.5 font-medium">约束冲突</th>
                 <th class="px-4 py-2.5 font-medium">真实落地率</th>
@@ -215,7 +251,7 @@ function barWidthPercent(transitMin: number): string {
               <tr v-if="itinerary?.metrics" class="bg-[#F0FDFA]/60 font-medium">
                 <td class="px-4 py-2.5 text-[#0F766E]">TripAgent 当前行程</td>
                 <td class="tabular-nums px-4 py-2.5">
-                  {{ itinerary.metrics.total_transit_min }} 分钟
+                  {{ coreTransitMin }} 分钟
                 </td>
                 <td class="tabular-nums px-4 py-2.5">
                   {{ itinerary.metrics.avg_transit_per_stop_min.toFixed(1) }} 分钟

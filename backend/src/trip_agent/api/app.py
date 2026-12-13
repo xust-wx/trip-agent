@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -35,6 +39,27 @@ logger = logging.getLogger(__name__)
 _DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+)
+_STATIC_FILE_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".js",
+        ".mjs",
+        ".css",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".svg",
+        ".ico",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".eot",
+        ".map",
+        ".json",
+        ".txt",
+    }
 )
 
 _EXCEPTION_MAP: tuple[tuple[type[Exception], int, str, str], ...] = (
@@ -145,13 +170,27 @@ def create_app(
         await app_db.cleanup_expired_events(effective_settings.run_event_retention_seconds)
 
         effective_map = map_service or MapService(settings=effective_settings)
-        effective_weather = weather_service or WeatherService(settings=effective_settings)
+        effective_weather = weather_service or WeatherService(
+            settings=effective_settings,
+            map_service=effective_map,
+        )
         effective_search = search_service or SearchService(settings=effective_settings)
         effective_heartbeat = (
             heartbeat_seconds
             if heartbeat_seconds is not None
             else effective_settings.sse_heartbeat_seconds
         )
+
+        async def _periodic_event_cleanup() -> None:
+            interval = max(60.0, float(effective_settings.run_event_cleanup_interval_seconds))
+            while True:
+                await asyncio.sleep(interval)
+                try:
+                    await app_db.cleanup_expired_events(
+                        effective_settings.run_event_retention_seconds
+                    )
+                except Exception:
+                    logger.warning("Periodic run_events cleanup failed", exc_info=True)
 
         async with open_sqlite_checkpointer(
             effective_settings.resolved_checkpoint_db_path,
@@ -175,9 +214,13 @@ def create_app(
                 run_manager=run_manager,
                 recovered_stale_runs=recovered_stale_runs,
             )
+            cleanup_task = asyncio.create_task(_periodic_event_cleanup())
             try:
                 yield
             finally:
+                cleanup_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await cleanup_task
                 try:
                     await run_manager.shutdown()
                 finally:
@@ -186,10 +229,18 @@ def create_app(
                     await _close_if_supported(effective_search)
                     fastapi_app.state.container = None
 
+    docs_enabled = (
+        settings.enable_api_docs
+        if settings is not None
+        else os.getenv("ENABLE_API_DOCS", "").strip().lower() in ("1", "true", "yes")
+    )
     fastapi_app = FastAPI(
         title="TripAgent API",
         version="2.0.0",
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     static_origins = tuple(settings.cors_origins) if settings is not None else None
@@ -223,6 +274,10 @@ def create_app(
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
         base_dir = dist_dir.resolve()
+        is_asset_path = full_path == "assets" or full_path.startswith("assets/")
+        suffix = Path(full_path).suffix.lower() if full_path else ""
+        is_static_request = is_asset_path or (suffix in _STATIC_FILE_SUFFIXES)
+
         if full_path:
             candidate = (base_dir / full_path).resolve()
             try:
@@ -230,11 +285,18 @@ def create_app(
             except ValueError:
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
             if candidate.is_file():
-                return FileResponse(candidate)
+                cache_header = (
+                    "public, max-age=2592000, immutable"
+                    if is_asset_path
+                    else ("no-cache" if candidate.name == "index.html" else "public, max-age=3600")
+                )
+                return FileResponse(candidate, headers={"Cache-Control": cache_header})
+            if is_static_request:
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
         index_file = base_dir / "index.html"
         if index_file.is_file():
-            return FileResponse(index_file)
+            return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
         return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
     return fastapi_app

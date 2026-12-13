@@ -6,7 +6,12 @@ from typing import Any
 import pytest
 
 from trip_agent.agent.nodes_plan_synth import _build_synthesizer_prompt, synthesizer
-from trip_agent.agent.nodes_workers import _sources_from_search, worker_pois, worker_restaurants
+from trip_agent.agent.nodes_workers import (
+    _sources_from_search,
+    build_logistics_advice,
+    worker_pois,
+    worker_restaurants,
+)
 from trip_agent.agent.state import (
     CandidatePOIList,
     CandidateRestaurantList,
@@ -15,7 +20,8 @@ from trip_agent.agent.state import (
 )
 from trip_agent.core import Settings, SQLiteCache
 from trip_agent.llm import create_llm_client
-from trip_agent.mcp_client import MapService
+from trip_agent.mcp_client import MapService, is_valid_hotel_poi
+from trip_agent.mcp_client.service import _estimate_hotel_fallback_cost, infer_category
 from trip_agent.optimizer import (
     PACE_CAPACITY_MIN,
     DayContext,
@@ -542,3 +548,104 @@ async def test_retime_day_with_anchors_clamps_slight_close_window_overrun(
     retimed = await _retime_day_with_anchors(day, req, far_hotel, None, svc)
     assert [s.poi.poi_id for s in retimed.stops] == ["S_1", "S_2"]
     assert retimed.stops[-1].departure_minute <= stop2.open_window.close_minute
+
+
+def test_infer_category_rejects_residential_typecodes_from_hotel_fallback() -> None:
+    assert infer_category("120302", fallback="hotel") == "other"
+    assert infer_category("商务住宅;住宅小区;住宅区", fallback="hotel") == "other"
+    assert infer_category("100100", fallback="scenic") == "hotel"
+
+
+def test_is_valid_hotel_poi_blocks_apartments_communities_and_subbuildings() -> None:
+    assert is_valid_hotel_poi("回民街·兴林美寓", "120302", "hotel", {"type": "120302"}) is False
+    assert (
+        is_valid_hotel_poi("南宋御街小区", "商务住宅;住宅小区", "hotel", {"type": "120302"})
+        is False
+    )
+    assert is_valid_hotel_poi("西湖国宾馆1号楼", "住宿服务;宾馆酒店", "hotel") is False
+    assert is_valid_hotel_poi("杭州西湖柳莺里酒店-1号楼", "住宿服务;宾馆酒店", "hotel") is False
+    assert is_valid_hotel_poi("华清宫-紫极苑", "住宿服务;宾馆酒店", "hotel") is False
+    assert is_valid_hotel_poi("某某美寓", "住宿服务;住宿服务相关", "hotel") is False
+
+    assert is_valid_hotel_poi("全季酒店(杭州西湖店)", "100105", "hotel", {"type": "100105"}) is True
+    assert is_valid_hotel_poi("杭州西湖国宾馆", "住宿服务;宾馆酒店", "hotel") is True
+    assert is_valid_hotel_poi("浙江西子宾馆(南山路店)", "100102", "hotel") is True
+    assert (
+        is_valid_hotel_poi("西湖边美丫美杭州民宿(南山路分店)", "住宿服务;住宿服务相关", "hotel")
+        is True
+    )
+
+
+def test_estimate_hotel_fallback_cost_scales_by_tier_and_city() -> None:
+    state_guest = _estimate_hotel_fallback_cost(
+        "杭州西湖国宾馆", "住宿服务;宾馆酒店", "", 4.8, "杭州"
+    )
+    luxury = _estimate_hotel_fallback_cost("杭州君悦酒店", "五星级宾馆", "", 4.8, "杭州")
+    mid = _estimate_hotel_fallback_cost("全季酒店(杭州西湖店)", "经济型连锁酒店", "", 4.7, "杭州")
+    econ_small = _estimate_hotel_fallback_cost(
+        "如家酒店(泰安店)", "经济型连锁酒店", "", 4.5, "泰安"
+    )
+    econ_big = _estimate_hotel_fallback_cost("如家酒店(上海店)", "经济型连锁酒店", "", 4.5, "上海")
+
+    assert state_guest > luxury > mid > econ_small
+    assert econ_big > econ_small
+
+
+@pytest.mark.asyncio
+async def test_build_logistics_advice_omits_flight_when_city_has_no_airport(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    svc_mock = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "m.db")))
+    advice_hz = await build_logistics_advice("杭州", "上海", 2, svc_mock)
+    modes_hz = {str(opt.get("mode")) for opt in advice_hz.intercity_options}
+    assert modes_hz == {"高铁", "航班"}
+    flight_hz = next(opt for opt in advice_hz.intercity_options if opt.get("mode") == "航班")
+    assert flight_hz["to"] == "杭州萧山国际机场"
+
+    # 模拟无民用机场城市（仅返苏州站，搜机场返回城市候机楼与上海虹桥机场）
+    async def _fake_search_poi(keywords: str, city: str) -> list[dict[str, Any]]:
+        if "火车站" in keywords:
+            return [{"name": "苏州站", "type": "交通设施服务;火车站", "city": "苏州市"}]
+        return [
+            {"name": "苏州城市候机楼", "type": "交通设施服务", "city": "苏州市"},
+            {"name": "上海虹桥国际机场", "type": "交通设施服务;飞机场", "city": "上海市"},
+            {"name": "机场大巴停靠点", "type": "交通设施服务;公交站", "city": "苏州市"},
+        ]
+
+    monkeypatch.setattr(svc_mock, "search_poi", _fake_search_poi)
+    advice_sz = await build_logistics_advice("苏州", "北京", 1, svc_mock)
+    modes_sz = [str(opt.get("mode")) for opt in advice_sz.intercity_options]
+    assert modes_sz == ["高铁"]
+    assert "苏州机场" not in advice_sz.hub_transfer_tips
+    assert "暂无民用机场" in advice_sz.hub_transfer_tips
+
+    advice_sz_no_origin = await build_logistics_advice("苏州", None, 1, svc_mock)
+    assert "苏州机场" not in advice_sz_no_origin.hub_transfer_tips
+    assert "暂无民用机场" in advice_sz_no_origin.hub_transfer_tips
+
+
+def test_sources_from_search_tags_and_prioritizes_xiaohongshu_and_douyin() -> None:
+    results = [
+        SearchResult(
+            title="杭州官方文旅指南",
+            url="https://travel.hangzhou.gov.cn/1",
+            snippet="官方景点开放预约提示",
+            source_provider="duckduckgo",
+        ),
+        SearchResult(
+            title="抖音杭州周末吃喝玩乐合集",
+            url="https://www.douyin.com/video/123",
+            snippet="推荐河坊街小吃与西湖游船",
+            source_provider="duckduckgo",
+        ),
+        SearchResult(
+            title="杭州必吃不踩雷攻略 - 小红书",
+            url="https://www.xiaohongshu.com/explore/abc",
+            snippet="西湖十景与龙井村两日线路推荐",
+            source_provider="duckduckgo",
+        ),
+    ]
+    sources = _sources_from_search(results)
+    assert [s["platform"] for s in sources] == ["xiaohongshu", "douyin", "web"]
+    assert all(s["snippet"] for s in sources)

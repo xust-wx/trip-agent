@@ -25,7 +25,7 @@ import type {
   TripItinerary,
   WeatherConfidence,
 } from '../types/api'
-import { sanitizeExternalUrl } from '../utils/safeRender'
+import { detectSourcePlatform, sanitizeExternalUrl, type SourcePlatformMeta } from '../utils/safeRender'
 import SafeMarkdown from './SafeMarkdown.vue'
 
 const props = defineProps<{
@@ -50,17 +50,58 @@ const visibleDays = computed<DayPlan[]>(() => {
   return filtered.length > 0 ? filtered : props.itinerary.days
 })
 
-const safeSources = computed<Array<{ title: string; safeUrl: string | null }>>(() => {
+interface NormalizedSourceItem {
+  title: string
+  safeUrl: string | null
+  snippet: string
+  platformMeta: SourcePlatformMeta
+}
+
+const safeSources = computed<NormalizedSourceItem[]>(() => {
   if (!props.itinerary?.sources) return []
-  return props.itinerary.sources.map((src, index) => {
-    const rawTitle = (src.title || src.name || src.url || `参考来源 ${index + 1}`).trim()
-    const safeUrl = sanitizeExternalUrl(src.url ?? '')
-    return {
-      title: rawTitle,
-      safeUrl,
+  const items: NormalizedSourceItem[] = []
+  props.itinerary.sources.forEach((src, index) => {
+    const rawType = (src.type || '').trim().toLowerCase()
+    const rawProvider = (src.provider || '').trim().toLowerCase()
+    let rawTitle = (src.title || src.name || '').trim()
+    let rawUrl = (src.url || '').trim()
+
+    if (!rawTitle && !rawUrl && rawType === 'map') {
+      if (rawProvider === 'amap_mcp') {
+        rawTitle = '高德地图开放平台 POI 与路径规划数据'
+        rawUrl = 'https://lbs.amap.com/'
+      } else {
+        // 忽略无标题、无链接的内部演示占位条目，避免出现「参考来源 1 · 纯文本来源」
+        return
+      }
     }
+
+    const safeUrl = sanitizeExternalUrl(rawUrl)
+    const snippet = (src.snippet || '').trim()
+    const displayTitle = rawTitle || safeUrl || ''
+    if (!displayTitle && !snippet) {
+      return
+    }
+    const platformMeta = detectSourcePlatform({
+      url: rawUrl,
+      title: displayTitle || `参考来源 ${index + 1}`,
+      platform: src.platform,
+    })
+    items.push({
+      title: displayTitle || `参考来源 ${index + 1}`,
+      safeUrl,
+      snippet,
+      platformMeta,
+    })
   })
+  return items
 })
+
+const hasSocialSource = computed<boolean>(() =>
+  safeSources.value.some(
+    (src) => src.platformMeta.platform === 'xiaohongshu' || src.platformMeta.platform === 'douyin',
+  ),
+)
 
 function formatMinute(totalMinutes: number): string {
   const safe = Math.max(0, Math.round(totalMinutes))
@@ -409,7 +450,7 @@ function getCategoryLabel(category: POICategory): string {
         <SafeMarkdown :content="itinerary.summary_markdown" variant="compact" />
       </section>
 
-      <!-- 参考来源（严格校验 http/https 外链） -->
+      <!-- 参考来源与小红书/抖音推荐摘要（严格校验 http/https 外链，纯文本防 XSS） -->
       <section
         v-if="safeSources.length > 0"
         class="rounded-xl border border-[#E2E8F0] bg-white p-4"
@@ -417,28 +458,46 @@ function getCategoryLabel(category: POICategory): string {
       >
         <div class="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
           <Link2 class="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-          <span>参考信息来源</span>
+          <span>{{ hasSocialSource ? '小红书 / 抖音与攻略推荐摘要' : '参考信息来源' }}</span>
         </div>
-        <ul class="space-y-1.5 text-xs">
+        <ul class="space-y-2 text-xs">
           <li
             v-for="(src, idx) in safeSources"
             :key="`${src.title}-${idx}`"
-            class="flex items-center justify-between gap-2 rounded-lg bg-[#F8FAFC] px-2.5 py-1.5"
+            class="space-y-1 rounded-lg bg-[#F8FAFC] px-3 py-2"
           >
-            <a
-              v-if="src.safeUrl"
-              :href="src.safeUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex min-w-0 items-center gap-1.5 font-medium text-[#0F766E] underline decoration-[#0F766E]/40 underline-offset-2 hover:text-[#115E59]"
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <span
+                  data-testid="source-platform-badge"
+                  class="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                  :class="src.platformMeta.badgeClass"
+                >
+                  {{ src.platformMeta.label }}
+                </span>
+                <a
+                  v-if="src.safeUrl"
+                  :href="src.safeUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex min-w-0 items-center gap-1 font-medium text-[#0F766E] underline decoration-[#0F766E]/40 underline-offset-2 hover:text-[#115E59]"
+                >
+                  <span class="truncate">{{ src.title }}</span>
+                  <ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+                </a>
+                <span v-else class="truncate text-[#475569]">
+                  {{ src.title }}
+                </span>
+              </div>
+              <span v-if="!src.safeUrl" class="shrink-0 text-[11px] text-[#64748B]">纯文本来源</span>
+            </div>
+            <p
+              v-if="src.snippet"
+              data-testid="source-snippet"
+              class="line-clamp-2 text-[11px] leading-relaxed text-[#475569]"
             >
-              <span class="truncate">{{ src.title }}</span>
-              <ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
-            </a>
-            <span v-else class="truncate text-[#475569]">
-              {{ src.title }}
-            </span>
-            <span v-if="!src.safeUrl" class="shrink-0 text-[11px] text-[#64748B]">纯文本来源</span>
+              {{ src.snippet }}
+            </p>
           </li>
         </ul>
       </section>

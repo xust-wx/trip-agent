@@ -17,7 +17,7 @@ import type {
   ScheduledStop,
   TripItinerary,
 } from '../types/api'
-import { loadAMapSdk } from '../utils/amapLoader'
+import { getEffectiveAMapConfig, loadAMapSdk } from '../utils/amapLoader'
 import { resolveHotelLinks } from '../utils/safeRender'
 
 const ROUTE_PALETTE = [
@@ -86,17 +86,11 @@ interface AMapMarkerRecord {
 const amapMarkerRecords = new Map<string, AMapMarkerRecord>()
 
 const effectiveJsKey = computed(() => {
-  const raw =
-    props.amapJsKey === undefined ? import.meta.env.VITE_AMAP_JS_KEY : props.amapJsKey
-  return (raw ?? '').trim()
+  return getEffectiveAMapConfig(props.amapJsKey, props.amapSecurityJsCode).key
 })
 
 const effectiveSecurityJsCode = computed(() => {
-  const raw =
-    props.amapSecurityJsCode === undefined
-      ? import.meta.env.VITE_AMAP_SECURITY_JS_CODE
-      : props.amapSecurityJsCode
-  return raw ?? ''
+  return getEffectiveAMapConfig(props.amapJsKey, props.amapSecurityJsCode).securityJsCode
 })
 
 const hasMapData = computed(() => {
@@ -793,7 +787,7 @@ function renderAMapOverlays(): void {
       })
 
       hotelMarker.on?.('click', () => {
-        handleSelectPoi(hotel.poi_id, 0)
+        handleSelectPoi(hotel.poi_id, props.selectedDayIndex)
         syncAMapSelectionVisuals(hotel.poi_id)
       })
       overlays.push(hotelMarker)
@@ -866,6 +860,12 @@ onMounted(() => {
   void initMapEngine()
 })
 
+watch([effectiveJsKey, effectiveSecurityJsCode], ([nextKey], [prevKey]) => {
+  if (nextKey && nextKey !== prevKey && mapMode.value !== 'amap') {
+    void initMapEngine()
+  }
+})
+
 watch(
   [() => props.itinerary, () => props.selectedDayIndex],
   () => {
@@ -908,15 +908,15 @@ onBeforeUnmount(() => {
   >
     <!-- Header Bar: Mode Badge & Day Filter Pills -->
     <header
-      class="flex shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5"
     >
-      <div class="flex min-w-0 items-center gap-2">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
         <span
           class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#0F766E]/10 text-[#0F766E]"
         >
           <Compass class="h-3.5 w-3.5" aria-hidden="true" />
         </span>
-        <div class="flex min-w-0 items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           <h2 class="shrink-0 text-xs font-semibold text-[#0F172A]">全景路线地图</h2>
           <p
             data-testid="map-fallback-badge"
@@ -940,7 +940,7 @@ onBeforeUnmount(() => {
 
       <div
         v-if="itinerary && itinerary.days.length > 0"
-        class="flex shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap"
+        class="flex max-w-full flex-wrap items-center gap-1"
         role="group"
         aria-label="按天数筛选路线"
       >
@@ -1097,9 +1097,9 @@ onBeforeUnmount(() => {
             :aria-label="`酒店锚点：${hotelProjected.hotel.name}`"
             :aria-pressed="hotelProjected.isSelected"
             class="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0F766E]"
-            @click="handleSelectPoi(hotelProjected.hotel.poi_id, 0)"
-            @keydown.enter.prevent="handleSelectPoi(hotelProjected.hotel.poi_id, 0)"
-            @keydown.space.prevent="handleSelectPoi(hotelProjected.hotel.poi_id, 0)"
+            @click="handleSelectPoi(hotelProjected.hotel.poi_id, selectedDayIndex)"
+            @keydown.enter.prevent="handleSelectPoi(hotelProjected.hotel.poi_id, selectedDayIndex)"
+            @keydown.space.prevent="handleSelectPoi(hotelProjected.hotel.poi_id, selectedDayIndex)"
           >
             <circle
               v-if="hotelProjected.isSelected"
@@ -1280,9 +1280,9 @@ onBeforeUnmount(() => {
     <!-- Bottom Legend -->
     <footer
       v-if="hasMapData"
-      class="flex shrink-0 items-center justify-between gap-3 overflow-x-auto whitespace-nowrap border-t border-[#E2E8F0] bg-white px-3 py-1.5 text-[11px] text-[#475569]"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[#E2E8F0] bg-white px-3 py-1.5 text-[11px] text-[#475569]"
     >
-      <div class="flex shrink-0 items-center gap-3">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span class="inline-flex items-center gap-1">
           <MapPin class="h-3 w-3 text-[#0F766E]" aria-hidden="true" />
           <span>景点圆标（按天着色）</span>

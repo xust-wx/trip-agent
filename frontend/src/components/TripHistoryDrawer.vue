@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  AlertTriangle,
   CheckCircle2,
   GitBranch,
   History,
@@ -11,12 +13,18 @@ import {
 } from 'lucide-vue-next'
 import type { TripStatus, TripSummaryDTO } from '../types/api'
 
-defineProps<{
-  open: boolean
-  trips: TripSummaryDTO[]
-  activeThreadId: string | null
-  loading: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    open: boolean
+    trips: TripSummaryDTO[]
+    activeThreadId: string | null
+    loading: boolean
+    error?: string | null
+  }>(),
+  {
+    error: null,
+  },
+)
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -24,6 +32,49 @@ const emit = defineEmits<{
   (e: 'delete-trip', threadId: string): void
   (e: 'new-trip'): void
 }>()
+
+const pendingDeleteId = ref<string | null>(null)
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (!isOpen) {
+      pendingDeleteId.value = null
+    }
+  },
+)
+
+function handleWindowKeydown(event: KeyboardEvent): void {
+  if (!props.open) return
+  if (event.key === 'Escape') {
+    if (pendingDeleteId.value) {
+      pendingDeleteId.value = null
+      return
+    }
+    emit('close')
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleWindowKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleWindowKeydown)
+})
+
+function requestDelete(threadId: string): void {
+  pendingDeleteId.value = threadId
+}
+
+function cancelDelete(): void {
+  pendingDeleteId.value = null
+}
+
+function confirmDelete(threadId: string): void {
+  pendingDeleteId.value = null
+  emit('delete-trip', threadId)
+}
 
 const STATUS_META: Record<TripStatus, { label: string; badgeClass: string }> = {
   planning: {
@@ -104,6 +155,16 @@ function formatUpdatedAt(ts: number): string {
         </div>
       </div>
 
+      <div
+        v-if="error"
+        data-testid="history-error-alert"
+        role="alert"
+        class="mx-3 mt-3 flex items-start gap-2 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]"
+      >
+        <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" aria-hidden="true" />
+        <p class="leading-relaxed">{{ error }}</p>
+      </div>
+
       <div class="flex-1 overflow-y-auto bg-[#F6F8FA] p-3">
         <div
           v-if="loading && trips.length === 0"
@@ -181,12 +242,36 @@ function formatUpdatedAt(ts: number): string {
                 </div>
               </button>
 
+              <div
+                v-if="pendingDeleteId === trip.thread_id"
+                data-testid="history-delete-confirm-bar"
+                class="flex shrink-0 items-center gap-1"
+              >
+                <button
+                  type="button"
+                  data-testid="history-delete-confirm-btn"
+                  class="cursor-pointer rounded-md bg-[#DC2626] px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[#B91C1C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
+                  @click="confirmDelete(trip.thread_id)"
+                >
+                  确认删除
+                </button>
+                <button
+                  type="button"
+                  data-testid="history-delete-cancel-btn"
+                  class="cursor-pointer rounded-md border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-medium text-[#475569] transition-colors hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+                  @click="cancelDelete"
+                >
+                  取消
+                </button>
+              </div>
+
               <button
+                v-else
                 type="button"
                 data-testid="history-delete-btn"
                 aria-label="删除行程"
                 class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#FEF2F2] hover:text-[#DC2626] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
-                @click="emit('delete-trip', trip.thread_id)"
+                @click="requestDelete(trip.thread_id)"
               >
                 <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
               </button>

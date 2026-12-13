@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import logging
 import time
@@ -63,8 +64,10 @@ from trip_agent.mcp_client import MapService
 from trip_agent.memory import extract_and_save_preferences
 from trip_agent.observability import EventSink, RunTraceSummary, TraceCollector
 from trip_agent.schemas import (
+    LogisticsAdvice,
     TripIntent,
     TripItinerary,
+    TripRequest,
     TripStatus,
     UserPreferences,
 )
@@ -218,24 +221,43 @@ def build_trip_agent_graph(
     return graph.compile(checkpointer=checkpointer)
 
 
+_ACTIVE_USAGE_CALLBACK: contextvars.ContextVar[UsageCallback | None] = contextvars.ContextVar(
+    "trip_agent_active_usage_callback",
+    default=None,
+)
+
+
+def _install_context_usage_dispatcher(inner: Any) -> bool:
+    """在自定义共享 LLM 客户端上幂等安装一次基于 ContextVar 的无竞态回调分派器。"""
+    if not hasattr(inner, "on_usage"):
+        return False
+    if getattr(inner, "_trip_agent_ctx_dispatch_installed", False):
+        return True
+    orig_cb = inner.on_usage
+
+    def _dispatch(usage: LLMUsage) -> None:
+        if orig_cb is not None:
+            orig_cb(usage)
+        scoped_cb = _ACTIVE_USAGE_CALLBACK.get()
+        if scoped_cb is not None:
+            scoped_cb(usage)
+
+    inner.on_usage = _dispatch
+    inner._trip_agent_ctx_dispatch_installed = True
+    return True
+
+
 class _ScopedUsageLLMClient:
-    """为单次图运行绑定独立 Token 统计回调的轻量代理，不永久修改共享客户端状态。"""
+    """为单次图运行绑定协程隔离 Token 统计回调的轻量代理，杜绝并发串台。"""
 
     def __init__(self, inner: LLMClientProtocol, on_usage: UsageCallback) -> None:
         self._inner = inner
         self._on_usage = on_usage
+        self._uses_ctx_dispatch = _install_context_usage_dispatcher(inner)
 
     @property
     def is_configured(self) -> bool:
         return self._inner.is_configured
-
-    def _chained_callback(self, prev_cb: UsageCallback | None) -> UsageCallback:
-        def _cb(usage: LLMUsage) -> None:
-            if prev_cb is not None:
-                prev_cb(usage)
-            self._on_usage(usage)
-
-        return _cb
 
     async def complete_text(
         self,
@@ -243,15 +265,14 @@ class _ScopedUsageLLMClient:
         user_prompt: str,
         temperature: float | None = None,
     ) -> str:
-        if hasattr(self._inner, "on_usage"):
-            prev_cb = self._inner.on_usage
-            self._inner.on_usage = self._chained_callback(prev_cb)
+        if self._uses_ctx_dispatch:
+            token = _ACTIVE_USAGE_CALLBACK.set(self._on_usage)
             try:
                 return await self._inner.complete_text(
                     system_prompt, user_prompt, temperature=temperature
                 )
             finally:
-                self._inner.on_usage = prev_cb
+                _ACTIVE_USAGE_CALLBACK.reset(token)
 
         t0 = time.perf_counter()
         result = await self._inner.complete_text(
@@ -266,16 +287,15 @@ class _ScopedUsageLLMClient:
         user_prompt: str,
         temperature: float | None = None,
     ) -> AsyncIterator[str]:
-        if hasattr(self._inner, "on_usage"):
-            prev_cb = self._inner.on_usage
-            self._inner.on_usage = self._chained_callback(prev_cb)
+        if self._uses_ctx_dispatch:
+            token = _ACTIVE_USAGE_CALLBACK.set(self._on_usage)
             try:
                 async for chunk in self._inner.stream_text(
                     system_prompt, user_prompt, temperature=temperature
                 ):
                     yield chunk
             finally:
-                self._inner.on_usage = prev_cb
+                _ACTIVE_USAGE_CALLBACK.reset(token)
             return
 
         t0 = time.perf_counter()
@@ -295,9 +315,8 @@ class _ScopedUsageLLMClient:
         temperature: float | None = None,
         max_retries: int = 2,
     ) -> T:
-        if hasattr(self._inner, "on_usage"):
-            prev_cb = self._inner.on_usage
-            self._inner.on_usage = self._chained_callback(prev_cb)
+        if self._uses_ctx_dispatch:
+            token = _ACTIVE_USAGE_CALLBACK.set(self._on_usage)
             try:
                 return await self._inner.complete_structured(
                     system_prompt,
@@ -307,7 +326,7 @@ class _ScopedUsageLLMClient:
                     max_retries=max_retries,
                 )
             finally:
-                self._inner.on_usage = prev_cb
+                _ACTIVE_USAGE_CALLBACK.reset(token)
 
         t0 = time.perf_counter()
         result = await self._inner.complete_structured(
@@ -464,7 +483,10 @@ class TripSessionRunner:
         self.checkpointer = checkpointer
         self._base_llm_client = llm_client
         self.map_service = map_service or MapService(settings=settings)
-        self.weather_service = weather_service or WeatherService(settings=settings)
+        self.weather_service = weather_service or WeatherService(
+            settings=settings,
+            map_service=self.map_service,
+        )
         self.search_service = search_service or SearchService(settings=settings)
 
     def _caches_map(self) -> dict[str, SQLiteCache]:
@@ -542,6 +564,31 @@ class TripSessionRunner:
         _, deps = self._build_run_deps("__inspect__", thread_id, event_sink=None)
         readonly_graph = build_trip_agent_graph(deps, checkpointer=self.checkpointer)
         return await readonly_graph.aget_state({"configurable": {"thread_id": thread_id}})
+
+    async def sync_origin_to_checkpoint(
+        self,
+        thread_id: str,
+        *,
+        updated_request: TripRequest | None = None,
+        updated_itinerary: TripItinerary | None = None,
+        logistics: LogisticsAdvice | None = None,
+    ) -> None:
+        """将出发城市更新同步写回 checkpoints.db，防止后续 partial_replan 回滚丢失。"""
+        _, deps = self._build_run_deps("__sync_origin__", thread_id, event_sink=None)
+        graph = build_trip_agent_graph(deps, checkpointer=self.checkpointer)
+        config = {"configurable": {"thread_id": thread_id}}
+        ckpt_state = await graph.aget_state(config)
+        if not ckpt_state or not ckpt_state.values:
+            return
+        patch_values: dict[str, Any] = {}
+        if updated_request is not None:
+            patch_values["trip_request"] = updated_request
+        if updated_itinerary is not None:
+            patch_values["current_itinerary"] = updated_itinerary
+        if logistics is not None:
+            patch_values["logistics_advice"] = logistics
+        if patch_values:
+            await graph.aupdate_state(config, patch_values)
 
     async def run_memory_extraction(
         self,
@@ -988,20 +1035,6 @@ class TripSessionRunner:
                 final_status: TripStatus = (
                     "waiting_hitl" if interrupt_type is not None else "completed"
                 )
-                if interrupt_type is not None:
-                    await tracer.emit_event(
-                        "hitl_interrupt",
-                        {
-                            "run_id": run_id,
-                            "thread_id": thread_id,
-                            "interrupt_type": interrupt_type,
-                            "payload": interrupt_payload,
-                            "validation_errors": list(
-                                (interrupt_payload or {}).get("validation_errors") or []
-                            ),
-                        },
-                    )
-
                 itinerary: TripItinerary | None = values.get("current_itinerary")
                 trip_req = values.get("trip_request")
                 intent: TripIntent | None = values.get("intent")
@@ -1014,6 +1047,22 @@ class TripSessionRunner:
                 response_text = str(
                     values.get("general_reply") or values.get("summary_markdown") or ""
                 )
+
+                clean_user_msg = original_message.strip()
+                if clean_user_msg:
+                    await self.app_db.append_trip_message(
+                        thread_id,
+                        "user",
+                        clean_user_msg,
+                        run_id=run_id,
+                    )
+                if interrupt_type is None and response_text.strip():
+                    await self.app_db.append_trip_message(
+                        thread_id,
+                        "assistant",
+                        response_text,
+                        run_id=run_id,
+                    )
 
                 trace_summary = await self._persist_trace_and_release_lock(
                     user_id=user_id,
@@ -1028,6 +1077,22 @@ class TripSessionRunner:
                     latest_itinerary=itinerary,
                 )
                 run_finalized = True
+
+                # 必须在数据库释放 active_run_id 锁之后再推送 hitl_interrupt，消除快速恢复 409 竞态
+                if interrupt_type is not None:
+                    await tracer.emit_event(
+                        "hitl_interrupt",
+                        {
+                            "run_id": run_id,
+                            "thread_id": thread_id,
+                            "interrupt_type": interrupt_type,
+                            "payload": interrupt_payload,
+                            "validation_errors": list(
+                                (interrupt_payload or {}).get("validation_errors") or []
+                            ),
+                        },
+                    )
+
                 await tracer.emit_event(
                     "trace_completed",
                     {

@@ -57,6 +57,18 @@ const TWEAK_CHIPS: ReadonlyArray<string> = [
 
 const draftMessage = ref<string>('')
 const scrollContainerRef = ref<HTMLElement | null>(null)
+const autoScrollPinned = ref<boolean>(true)
+const AUTO_SCROLL_THRESHOLD_PX = 80
+
+function isNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= AUTO_SCROLL_THRESHOLD_PX
+}
+
+function handleScrollContainerScroll(): void {
+  const el = scrollContainerRef.value
+  if (!el) return
+  autoScrollPinned.value = isNearBottom(el)
+}
 
 const hitl1Payload = computed<HITL1Payload | null>(() => {
   if (props.pendingInterrupt?.interrupt_type !== 'hitl1') {
@@ -111,10 +123,25 @@ function handleTextareaKeydown(event: KeyboardEvent): void {
 }
 
 watch(
-  () => [props.messages.length, props.streamingText, props.pendingInterrupt, props.nodeUpdates.length],
+  () => [props.messages.length, props.pendingInterrupt],
   async () => {
+    autoScrollPinned.value = true
     await nextTick()
     if (scrollContainerRef.value) {
+      scrollContainerRef.value.scrollTop = scrollContainerRef.value.scrollHeight
+    }
+  },
+)
+
+watch(
+  () => [props.streamingText, props.nodeUpdates.length],
+  async () => {
+    const el = scrollContainerRef.value
+    if (!el) return
+    // 仅当用户原本停留在底部附近时自动吸底，允许用户流式输出期间上滑阅读前文
+    const shouldFollow = autoScrollPinned.value && isNearBottom(el)
+    await nextTick()
+    if (shouldFollow && scrollContainerRef.value) {
       scrollContainerRef.value.scrollTop = scrollContainerRef.value.scrollHeight
     }
   },
@@ -127,7 +154,12 @@ watch(
     aria-label="旅行协同对话面板"
   >
     <!-- 消息与协同交互时间流 -->
-    <div ref="scrollContainerRef" class="flex-1 space-y-4 overflow-y-auto p-4">
+    <div
+      ref="scrollContainerRef"
+      data-testid="chat-scroll-container"
+      class="flex-1 space-y-4 overflow-y-auto p-4"
+      @scroll="handleScrollContainerScroll"
+    >
       <!-- 空状态开场引导与快捷芯片 -->
       <div
         v-if="messages.length === 0 && !isStreaming && !pendingInterrupt"

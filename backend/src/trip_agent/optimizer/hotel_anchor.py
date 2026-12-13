@@ -5,7 +5,7 @@ import logging
 
 import httpx
 
-from trip_agent.mcp_client import MapService
+from trip_agent.mcp_client import MapService, is_valid_hotel_poi
 from trip_agent.mcp_client.amap_mcp import AMapAPIError
 from trip_agent.schemas import BudgetScope, GeoPoint, GroundedPOI
 
@@ -111,7 +111,12 @@ def rank_hotels_by_centroid(
         rating = hotel.rating if hotel.rating is not None else 4.0
         rating_penalty = max(0.0, 5.0 - rating) * 0.8
         b_penalty = _budget_penalty(hotel.estimated_cost_cny, nightly_guideline)
-        total_cost = dist_km + rating_penalty + b_penalty
+        hotel_type = str((hotel.raw_metadata or {}).get("type") or "")
+        is_formal_hotel = any(w in hotel.name for w in ("酒店", "宾馆", "饭店")) or any(
+            k in hotel_type for k in ("宾馆酒店", "星级", "连锁")
+        )
+        formal_bonus = -0.6 if is_formal_hotel else 0.0
+        total_cost = dist_km + rating_penalty + b_penalty + formal_bonus
         sort_key = (total_cost, dist_km, -rating, hotel.estimated_cost_cny, hotel.poi_id)
         scored.append((sort_key, hotel))
 
@@ -130,7 +135,18 @@ async def select_or_enrich_hotels(
     traveler_count: int = 1,
 ) -> list[GroundedPOI]:
     """Rank hotels around the POI centroid, enriching via around-search if nearest > 6 km."""
-    deduped = _dedup_by_poi_id(candidate_hotels)
+    deduped_raw = _dedup_by_poi_id(candidate_hotels)
+    filtered_init = [
+        h
+        for h in deduped_raw
+        if is_valid_hotel_poi(
+            h.name,
+            str((h.raw_metadata or {}).get("type") or ""),
+            h.category,
+            h.raw_metadata,
+        )
+    ]
+    deduped = filtered_init if filtered_init else deduped_raw
     if not pois:
         ranked_no_pois, _ = rank_hotels_by_centroid(
             deduped,
@@ -199,7 +215,12 @@ async def select_or_enrich_hotels(
                     logger.warning("Unexpected hotel grounding error near %s: %s", city, grounded)
                     continue
                 raise grounded
-            if grounded is None or grounded.category != "hotel":
+            if grounded is None or not is_valid_hotel_poi(
+                grounded.name,
+                str((grounded.raw_metadata or {}).get("type") or ""),
+                grounded.category,
+                grounded.raw_metadata,
+            ):
                 continue
             if grounded.poi_id not in merged_by_id:
                 merged_by_id[grounded.poi_id] = grounded

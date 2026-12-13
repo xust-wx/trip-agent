@@ -36,8 +36,14 @@ def _collect_cache_stats(container: AppContainer) -> dict[str, dict[str, Any]]:
 async def health_check(
     container: ContainerDep,
 ) -> HealthResponse:
-    """服务健康检查、各外部数据源有效模式及缓存命中率统计。"""
+    """服务健康检查、各外部数据源有效模式、缓存命中率及前端公开配置。"""
     runner = container.runner
+    public_config: dict[str, str] = {}
+    if container.settings.amap_js_key.strip():
+        public_config["amap_js_key"] = container.settings.amap_js_key.strip()
+    if container.settings.amap_security_js_code.strip():
+        public_config["amap_security_js_code"] = container.settings.amap_security_js_code.strip()
+
     return HealthResponse(
         status="ok",
         modes={
@@ -48,6 +54,7 @@ async def health_check(
         },
         cache_stats=_collect_cache_stats(container),
         recovered_stale_runs=container.recovered_stale_runs,
+        public_config=public_config,
     )
 
 
@@ -72,10 +79,11 @@ async def put_preferences(
 
 
 @router.delete("/profile/preferences", response_model=UserPreferences)
+@router.post("/profile/preferences/reset", response_model=UserPreferences)
 async def delete_preferences(
     user_id: CurrentUserId,
     container: ContainerDep,
 ) -> UserPreferences:
-    """清空当前用户偏好并返回重置后的默认空画像。"""
+    """清空当前用户偏好并返回重置后的默认空画像（同时提供 POST 兼容路由以适配网关限制）。"""
     await container.app_db.delete_user_preferences(user_id)
     return await container.app_db.get_user_preferences(user_id)

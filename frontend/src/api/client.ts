@@ -97,6 +97,36 @@ export async function parseApiError(response: Response): Promise<ApiError> {
         if (typeof record.detail === 'string') {
           return new ApiError(status, `HTTP_${status}`, record.detail, record.detail)
         }
+
+        // 兼容云托管边缘网关（如 ModelScope Studio / 阿里云 WAF）返回的非业务 JSON 报错格式
+        const gatewayCode = record.Code ?? record.code
+        const gatewayMsg =
+          typeof record.Message === 'string'
+            ? record.Message
+            : typeof record.message === 'string'
+              ? record.message
+              : ''
+        if (gatewayCode != null || gatewayMsg) {
+          const normalizedCode = String(gatewayCode ?? `HTTP_${status}`)
+          if (
+            normalizedCode === 'AccessDenied' ||
+            /unauthorized method/i.test(gatewayMsg) ||
+            status === 403
+          ) {
+            return new ApiError(
+              status,
+              'GATEWAY_ACCESS_DENIED',
+              '请求被运行环境网关拦截，请刷新页面后重试或检查服务网关配置。',
+              gatewayMsg || rawText,
+            )
+          }
+          return new ApiError(
+            status,
+            normalizedCode,
+            gatewayMsg || `请求失败（HTTP ${status}）`,
+            rawText,
+          )
+        }
       }
     } catch {
       // 非 JSON 响应体，退回纯文本处理
@@ -160,9 +190,12 @@ export async function getTripDetail(threadId: string): Promise<TripDetailRespons
 }
 
 export async function deleteTrip(threadId: string): Promise<DeleteTripResponse> {
-  return apiJson<DeleteTripResponse>(`/api/v1/trips/${encodeURIComponent(threadId)}`, {
-    method: 'DELETE',
-  })
+  return apiJson<DeleteTripResponse>(
+    `/api/v1/trips/${encodeURIComponent(threadId)}/delete`,
+    {
+      method: 'POST',
+    },
+  )
 }
 
 export async function updateTripOrigin(
@@ -170,7 +203,7 @@ export async function updateTripOrigin(
   payload: UpdateOriginRequest,
 ): Promise<UpdateOriginResponse> {
   return apiJson<UpdateOriginResponse>(`/api/v1/trips/${encodeURIComponent(threadId)}/origin`, {
-    method: 'PATCH',
+    method: 'POST',
     body: JSON.stringify(payload),
   })
 }
@@ -209,7 +242,7 @@ export async function putPreferences(payload: UserPreferencesUpdate): Promise<Us
 }
 
 export async function deletePreferences(): Promise<UserPreferences> {
-  return apiJson<UserPreferences>('/api/v1/profile/preferences', {
-    method: 'DELETE',
+  return apiJson<UserPreferences>('/api/v1/profile/preferences/reset', {
+    method: 'POST',
   })
 }

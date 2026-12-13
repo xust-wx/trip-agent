@@ -39,6 +39,14 @@ class Settings(BaseSettings):
 
     # 高德地图 MCP 配置
     amap_api_key: str = Field(default="", description="高德开放平台 Web 服务 Key")
+    amap_js_key: str = Field(
+        default="",
+        description="可选：前端高德 JS SDK Key（运行时通过 /api/v1/health 下发给前端地图）",
+    )
+    amap_security_js_code: str = Field(
+        default="",
+        description="可选：前端高德 JS 安全密钥（配合 amap_js_key 使用）",
+    )
     amap_mcp_url: str = Field(
         default="https://mcp.amap.com/mcp",
         description="高德官方 Streamable HTTP MCP Endpoint",
@@ -67,7 +75,7 @@ class Settings(BaseSettings):
     )
     bocha_api_key: str = Field(default="", description="博查 Web Search API Key（国内直连优先）")
     tavily_api_key: str = Field(default="", description="Tavily Search API Key")
-    search_ddg_timeout_seconds: float = Field(default=3.0, gt=0.0, le=15.0)
+    search_ddg_timeout_seconds: float = Field(default=8.0, gt=0.0, le=20.0)
 
     # 存储与缓存配置
     cache_db_path: str = Field(default="./data/cache.db")
@@ -79,8 +87,13 @@ class Settings(BaseSettings):
     app_host: str = Field(default="127.0.0.1")
     app_port: int = Field(default=8000)
     log_level: str = Field(default="INFO")
+    enable_api_docs: bool = Field(
+        default=False,
+        description="是否开启 /docs、/redoc 与 /openapi.json（生产环境默认关闭）",
+    )
     sse_heartbeat_seconds: float = Field(default=15.0, gt=0.0, le=120.0)
     run_event_retention_seconds: int = Field(default=86400, ge=60)
+    run_event_cleanup_interval_seconds: float = Field(default=3600.0, gt=0.0)
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )

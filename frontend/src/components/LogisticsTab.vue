@@ -18,7 +18,7 @@ import type {
   PriceSource,
   TripItinerary,
 } from '../types/api'
-import { resolveHotelLinks, type HotelLinks } from '../utils/safeRender'
+import { formatHotelPrice, resolveHotelLinks, type HotelLinks } from '../utils/safeRender'
 
 const props = withDefaults(
   defineProps<{
@@ -81,11 +81,49 @@ const totalDaysCost = computed<number>(() => {
   return props.itinerary.days.reduce((sum, day) => sum + (day.estimated_cost_cny || 0), 0)
 })
 
+const hotelNights = computed<number>(() => {
+  if (!props.itinerary) return 0
+  const daysCount = props.itinerary.days.length || props.itinerary.request.days || 1
+  return Math.max(0, daysCount - 1)
+})
+
+const hotelRooms = computed<number>(() => {
+  const travelers = Math.max(1, props.itinerary?.request.traveler_count ?? 1)
+  return Math.max(1, Math.ceil(travelers / 2))
+})
+
+const hotelTotalCost = computed<number>(() => {
+  if (!props.itinerary) return 0
+  const fromMetrics = props.itinerary.metrics?.estimated_hotel_cost_cny
+  if (typeof fromMetrics === 'number' && Number.isFinite(fromMetrics) && fromMetrics > 0) {
+    return fromMetrics
+  }
+  const nightly = props.itinerary.hotel_anchor?.estimated_cost_cny ?? 0
+  if (nightly <= 0 || hotelNights.value <= 0) return 0
+  return nightly * hotelNights.value * hotelRooms.value
+})
+
+const landTotalCost = computed<number>(() => {
+  if (!props.itinerary) return 0
+  const fromMetrics = props.itinerary.metrics?.estimated_land_total_cny
+  if (typeof fromMetrics === 'number' && Number.isFinite(fromMetrics) && fromMetrics > 0) {
+    return fromMetrics
+  }
+  return totalDaysCost.value + hotelTotalCost.value
+})
+
 const intercityCost = computed<number>(
   () => props.itinerary?.logistics?.estimated_intercity_cost_cny ?? 0,
 )
 
-const estimatedGrandTotal = computed<number>(() => totalDaysCost.value + intercityCost.value)
+const estimatedGrandTotal = computed<number>(() => landTotalCost.value + intercityCost.value)
+
+const effectiveBudgetTotal = computed<number | null>(() => {
+  const budget = props.itinerary?.request.budget_cny
+  if (!budget || !Number.isFinite(budget) || budget <= 0) return null
+  const travelers = Math.max(1, props.itinerary?.request.traveler_count ?? 1)
+  return props.itinerary?.request.budget_scope === 'per_person' ? budget * travelers : budget
+})
 
 interface NormalizedIntercityOption {
   title: string
@@ -379,17 +417,11 @@ function handleOriginSubmit(): void {
 
           <div class="text-right">
             <p class="tabular-nums text-sm font-semibold text-[#0F172A]">
-              <template v-if="itinerary.hotel_anchor.estimated_cost_cny > 0">
-                {{ itinerary.hotel_anchor.price_confidence === 'low' ? '约 ' : '' }}¥{{ Math.round(itinerary.hotel_anchor.estimated_cost_cny) }}
-                <span class="text-xs font-normal text-[#475569]">/ 晚参考</span>
-              </template>
-              <template v-else>
-                待查实时价
-              </template>
+              {{ formatHotelPrice(itinerary.hotel_anchor).priceText }}
             </p>
             <div class="mt-1 flex items-center justify-end gap-1.5">
               <span class="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 text-[11px] text-[#475569]">
-                {{ getPriceSourceLabel(itinerary.hotel_anchor.price_source) }}
+                {{ formatHotelPrice(itinerary.hotel_anchor).sourceLabel }}
               </span>
               <span
                 class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
@@ -441,26 +473,81 @@ function handleOriginSubmit(): void {
             <span>费用预估与可信度明细</span>
           </div>
 
-          <div class="tabular-nums flex items-center gap-3 text-xs">
+          <div class="tabular-nums flex flex-wrap items-center gap-3 text-xs">
             <span class="text-[#475569]">
-              合计预估：<strong class="text-sm text-[#0F172A]">¥{{ Math.round(estimatedGrandTotal) }}</strong>
+              合计预估：<strong data-testid="logistics-grand-total" class="text-sm text-[#0F172A]">¥{{ Math.round(estimatedGrandTotal) }}</strong>
             </span>
             <span
-              v-if="itinerary.request.budget_cny"
+              v-if="itinerary.request.budget_cny && effectiveBudgetTotal != null"
+              data-testid="logistics-budget-badge"
               class="rounded-full border px-2 py-0.5 text-[11px] font-medium"
               :class="
-                estimatedGrandTotal <= itinerary.request.budget_cny
+                estimatedGrandTotal <= effectiveBudgetTotal
                   ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
                   : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
               "
             >
-              预算上限 ¥{{ Math.round(itinerary.request.budget_cny) }}
-              ({{ itinerary.request.budget_scope === 'per_person' ? '人均' : '总计' }})
+              <template
+                v-if="
+                  itinerary.request.budget_scope === 'per_person' &&
+                  itinerary.request.traveler_count > 1
+                "
+              >
+                预算上限 ¥{{ Math.round(effectiveBudgetTotal) }}（人均 ¥{{
+                  Math.round(itinerary.request.budget_cny)
+                }}
+                × {{ itinerary.request.traveler_count }} 人）
+              </template>
+              <template v-else>
+                预算上限 ¥{{ Math.round(effectiveBudgetTotal) }}
+                ({{ itinerary.request.budget_scope === 'per_person' ? '人均' : '总计' }})
+              </template>
             </span>
           </div>
         </div>
 
         <div class="space-y-2.5">
+          <!-- 住宿预估分项 -->
+          <div
+            v-if="itinerary.hotel_anchor && hotelTotalCost > 0"
+            data-testid="cost-hotel-row"
+            class="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF]/50 p-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#0F172A]">
+              <span class="inline-flex items-center gap-1.5">
+                <Hotel class="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+                <span>住宿预估（{{ hotelNights }} 晚 × {{ hotelRooms }} 间）</span>
+              </span>
+              <span class="tabular-nums text-[#1D4ED8]">¥{{ Math.round(hotelTotalCost) }}</span>
+            </div>
+            <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#334155]">
+              <span class="truncate">{{ itinerary.hotel_anchor.name }}</span>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <span class="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[11px] text-[#475569]">
+                  {{ formatHotelPrice(itinerary.hotel_anchor).sourceLabel }}
+                </span>
+                <span
+                  class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
+                  :class="getPriceConfidenceMeta(itinerary.hotel_anchor.price_confidence).badgeClass"
+                >
+                  {{ getPriceConfidenceMeta(itinerary.hotel_anchor.price_confidence).label }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 城际交通预估分项 -->
+          <div
+            v-if="intercityCost > 0"
+            data-testid="cost-intercity-row"
+            class="flex items-center justify-between rounded-lg border border-[#CCFBF1] bg-[#F0FDFA]/60 px-3 py-2 text-xs font-semibold text-[#0F172A]"
+          >
+            <span class="inline-flex items-center gap-1.5">
+              <Train class="h-3.5 w-3.5 text-[#0F766E]" aria-hidden="true" />
+              <span>城际往返交通预估（{{ itinerary.request.traveler_count }} 人）</span>
+            </span>
+            <span class="tabular-nums text-[#0F766E]">¥{{ Math.round(intercityCost) }}</span>
+          </div>
           <div
             v-for="day in itinerary.days"
             :key="`cost-${day.day_index}`"

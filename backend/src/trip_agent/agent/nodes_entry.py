@@ -86,8 +86,50 @@ def _dedupe_strs(*groups: list[str]) -> list[str]:
     return out
 
 
+_DOMESTIC_HINT_CITIES: tuple[str, ...] = (
+    "北京",
+    "上海",
+    "杭州",
+    "成都",
+    "西安",
+    "厦门",
+    "广州",
+    "深圳",
+    "南京",
+    "苏州",
+    "重庆",
+    "武汉",
+    "长沙",
+    "青岛",
+    "三亚",
+    "大理",
+    "丽江",
+    "桂林",
+    "国内",
+)
+_COMPARISON_OR_NEGATION_CUES: tuple[str, ...] = ("还是", "或者", "不去", "不想去", "不考虑", "对比")
+
+
 def _contains_foreign_keyword(text: str) -> bool:
-    return bool(text) and any(kw in text for kw in _FOREIGN_KEYWORDS)
+    if not text:
+        return False
+    return any(kw in text for kw in _FOREIGN_KEYWORDS)
+
+
+def _should_block_foreign_message(
+    user_message: str,
+    dest_text: str,
+    *,
+    is_supported_domestic_dest: bool,
+) -> bool:
+    """结合已识别国内目的地与对比/否定语境判断是否属于明确境外规划请求。"""
+    if dest_text:
+        return _contains_foreign_keyword(dest_text)
+    if is_supported_domestic_dest or not _contains_foreign_keyword(user_message):
+        return False
+    has_domestic_alternative = any(c in user_message for c in _DOMESTIC_HINT_CITIES)
+    has_comparison_or_negation = any(c in user_message for c in _COMPARISON_OR_NEGATION_CUES)
+    return not (has_domestic_alternative and has_comparison_or_negation)
 
 
 def _clean_destination(dest: str | None) -> str | None:
@@ -237,15 +279,26 @@ async def load_memory_and_route(
             intent = merge_preferences_into_intent(intent, prefs, raw_user_text=user_message)
 
         dest_text = (intent.destination or "").strip()
-        if route in ("new_trip", "restart_trip"):
-            if dest_text:
-                supported, support_msg = deps.map_service.check_city_support(dest_text)
-                if not supported and "境外" in support_msg:
-                    route = "unsupported_region"
-                    general_reply = general_reply or support_msg
-            elif _contains_foreign_keyword(user_message):
+        is_supported_dest = False
+        if dest_text:
+            supported, support_msg = deps.map_service.check_city_support(dest_text)
+            is_supported_dest = supported
+            if route in ("new_trip", "restart_trip") and not supported and "境外" in support_msg:
                 route = "unsupported_region"
-        elif route != "general_qa" and _contains_foreign_keyword(dest_text or user_message):
+                general_reply = general_reply or support_msg
+
+        if route in ("new_trip", "restart_trip"):
+            if not dest_text and _should_block_foreign_message(
+                user_message,
+                dest_text,
+                is_supported_domestic_dest=is_supported_dest,
+            ):
+                route = "unsupported_region"
+        elif route != "general_qa" and _should_block_foreign_message(
+            user_message,
+            dest_text,
+            is_supported_domestic_dest=is_supported_dest,
+        ):
             route = "unsupported_region"
 
         if route == "partial_replan" and current_itinerary is None:
@@ -424,10 +477,15 @@ async def destination_weather_advisor(
                 fallback_cities = _supported_domestic_cities(deps) or list(
                     _DEFAULT_CITY_FALLBACK_ORDER
                 )
+                is_mock_map = deps.map_service.mode == "mock"
                 fallback_opts = [
                     DestinationOption(
                         city=city,
-                        reason=f"当前离线 Mock 模式内置真值城市：{city}",
+                        reason=(
+                            f"当前离线演示模式内置真值城市：{city}"
+                            if is_mock_map
+                            else f"国内热门精选推荐目的地：{city}"
+                        ),
                         highlights=[f"{city}核心景点", f"{city}酒店与餐饮"],
                     )
                     for city in fallback_cities[:6]
@@ -554,7 +612,12 @@ async def destination_weather_advisor(
         top_forecast: list[WeatherDay] = []
         for idx, (opt, (forecast_days, windows)) in enumerate(zip(raw_options, city_results)):
             enriched_options.append(
-                opt.model_copy(update={"best_window": windows[0] if windows else None})
+                opt.model_copy(
+                    update={
+                        "best_window": windows[0] if windows else None,
+                        "date_windows": list(windows),
+                    }
+                )
             )
             if idx == 0:
                 top_forecast = forecast_days

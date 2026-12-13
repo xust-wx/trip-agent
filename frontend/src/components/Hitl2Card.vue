@@ -13,7 +13,7 @@ import {
   Utensils,
 } from 'lucide-vue-next'
 import type { GroundedPOI, HITL2Payload, POICategory, ResumeStreamRequest } from '../types/api'
-import { getPriceSourceShortLabel, resolveHotelLinks, type HotelLinks } from '../utils/safeRender'
+import { formatHotelPrice, resolveHotelLinks, type HotelLinks } from '../utils/safeRender'
 
 const props = withDefaults(
   defineProps<{
@@ -51,12 +51,25 @@ const reviseMessage = ref<string>('')
 
 watch(
   () => props.payload,
-  (next) => {
-    selectedPoiIds.value = (next.pois ?? []).map((p) => p.poi_id)
-    selectedHotelId.value = next.default_hotel_id ?? next.hotels?.[0]?.poi_id ?? ''
-    if (!next.validation_errors || next.validation_errors.length === 0) {
-      customPoisText.value = ''
-      customHotel.value = ''
+  (next, prev) => {
+    const isValidationRetry = Boolean(
+      prev && next.validation_errors && next.validation_errors.length > 0,
+    )
+    if (!isValidationRetry) {
+      selectedPoiIds.value = (next.pois ?? []).map((p) => p.poi_id)
+      selectedHotelId.value = next.default_hotel_id ?? next.hotels?.[0]?.poi_id ?? ''
+      selectedDietary.value = Array.from(
+        new Set((next.dietary_options ?? []).map((item) => item.trim()).filter(Boolean)),
+      )
+      extraDietaryTags.value = []
+      customDietaryInput.value = ''
+      if (!next.validation_errors || next.validation_errors.length === 0) {
+        customPoisText.value = ''
+        customHotel.value = ''
+      }
+    } else {
+      const validPoiIds = new Set((next.pois ?? []).map((p) => p.poi_id))
+      selectedPoiIds.value = selectedPoiIds.value.filter((id) => validPoiIds.has(id))
     }
     reviseMessage.value = ''
   },
@@ -109,8 +122,12 @@ function parseCustomPois(): string[] {
     .filter(Boolean)
 }
 
+const hasAnySelectedPoi = computed<boolean>(
+  () => selectedPoiIds.value.length > 0 || parseCustomPois().length > 0,
+)
+
 function handleConfirm(): void {
-  if (props.disabled) return
+  if (props.disabled || !hasAnySelectedPoi.value) return
   const req: ResumeStreamRequest = {
     action: 'confirm',
     selected_poi_ids: [...selectedPoiIds.value],
@@ -288,12 +305,12 @@ function handleRevise(): void {
                     data-testid="hitl2-hotel-price"
                     class="tabular-nums font-semibold text-[#0F172A]"
                   >
-                    {{ hotel.estimated_cost_cny > 0 ? `约 ¥${Math.round(hotel.estimated_cost_cny)}/晚` : '待查实时价' }}
+                    {{ formatHotelPrice(hotel).priceText }}
                   </span>
                   <span
                     class="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[10px] text-[#475569]"
                   >
-                    {{ getPriceSourceShortLabel(hotel.price_source) }}
+                    {{ formatHotelPrice(hotel).sourceLabel }}
                   </span>
                 </div>
               </div>
@@ -399,11 +416,19 @@ function handleRevise(): void {
     </div>
 
     <!-- 确认提交 -->
-    <div class="flex flex-wrap items-center justify-end gap-2 border-b border-[#E2E8F0] pb-3">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3">
+      <p
+        v-if="!hasAnySelectedPoi"
+        data-testid="hitl2-empty-poi-hint"
+        class="text-xs font-medium text-[#B91C1C]"
+      >
+        请至少保留 1 个推荐景点或填写 1 个自定义景点
+      </p>
+      <span v-else />
       <button
         type="button"
         data-testid="hitl2-confirm-btn"
-        :disabled="disabled"
+        :disabled="disabled || !hasAnySelectedPoi"
         class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#115E59] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
         @click="handleConfirm"
       >

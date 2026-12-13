@@ -1297,4 +1297,113 @@ describe('useTripWorkspace composable', () => {
     expect(ws.selectedDayIndex.value).toBe(0)
     expect(ws.selectedPoiId.value).toBeNull()
   })
+
+  it('test_bug017_restart_trip_clears_old_city_messages_and_failed_send_rolls_back_bubble', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+
+    // 1. 先产生旧城市会话记录
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'r-hz',
+        thread_id: 'T-HZ',
+        parent_thread_id: null,
+      })
+      handlers.onEvent({
+        type: 'token_delta',
+        seq: 2,
+        run_id: 'r-hz',
+        thread_id: 'T-HZ',
+        delta: '杭州旧方案',
+      })
+      handlers.onEvent({
+        type: 'trace_completed',
+        seq: 3,
+        run_id: 'r-hz',
+        thread_id: 'T-HZ',
+        status: 'completed',
+        trace: {
+          run_id: 'r-hz',
+          thread_id: 'T-HZ',
+          total_elapsed_ms: 100,
+          llm_calls: 1,
+          prompt_tokens: 10,
+          completion_tokens: 10,
+          total_tokens: 20,
+          worker_wall_ms: 0,
+          worker_sum_ms: 0,
+          parallel_speedup: 1,
+          cache_hits_delta: 0,
+          cache_misses_delta: 0,
+          cache_hit_rate: 0,
+          map_api_calls: 0,
+          repair_rounds: 0,
+          data_sources: {},
+          spans: [],
+        },
+      })
+    })
+    await ws.sendMessage('杭州 3 天游')
+    expect(ws.messages.value).toHaveLength(2)
+
+    // 2. restart_trip 切换到子线程 T-CD：清空旧杭州对话，只保留本次重开的用户消息和成都回复
+    vi.mocked(sseClient.streamChat).mockImplementationOnce(async (_req, handlers) => {
+      handlers.onEvent({
+        type: 'run_started',
+        seq: 1,
+        run_id: 'r-cd',
+        thread_id: 'T-CD',
+        parent_thread_id: 'T-HZ',
+      })
+      handlers.onEvent({
+        type: 'token_delta',
+        seq: 2,
+        run_id: 'r-cd',
+        thread_id: 'T-CD',
+        delta: '成都新方案',
+      })
+      handlers.onEvent({
+        type: 'trace_completed',
+        seq: 3,
+        run_id: 'r-cd',
+        thread_id: 'T-CD',
+        status: 'completed',
+        trace: {
+          run_id: 'r-cd',
+          thread_id: 'T-CD',
+          total_elapsed_ms: 100,
+          llm_calls: 1,
+          prompt_tokens: 10,
+          completion_tokens: 10,
+          total_tokens: 20,
+          worker_wall_ms: 0,
+          worker_sum_ms: 0,
+          parallel_speedup: 1,
+          cache_hits_delta: 0,
+          cache_misses_delta: 0,
+          cache_hit_rate: 0,
+          map_api_calls: 0,
+          repair_rounds: 0,
+          data_sources: {},
+          spans: [],
+        },
+      })
+    })
+    await ws.sendMessage('改去成都玩 3 天')
+    expect(ws.activeThreadId.value).toBe('T-CD')
+    expect(ws.messages.value).toEqual([
+      { role: 'user', content: '改去成都玩 3 天' },
+      { role: 'assistant', content: '成都新方案' },
+    ])
+
+    // 3. sendMessage 遇到 422/网络失败时自动回滚乐观插入的用户消息气泡
+    vi.mocked(sseClient.streamChat).mockRejectedValueOnce(
+      new ApiError(422, 'VALIDATION_ERROR', 'message too long'),
+    )
+    await ws.sendMessage('超长失败消息')
+    expect(ws.streamError.value).toContain('请求参数有误')
+    expect(ws.messages.value).toHaveLength(2)
+    expect(ws.messages.value.some((m) => m.content === '超长失败消息')).toBe(false)
+  })
 })

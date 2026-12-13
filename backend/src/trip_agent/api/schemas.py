@@ -26,11 +26,26 @@ class ErrorResponse(BaseModel):
     detail: str = ""
 
 
+def _validate_str_list_items(
+    values: list[str] | None, *, max_item_len: int = 128
+) -> list[str] | None:
+    if values is None:
+        return None
+    cleaned: list[str] = []
+    for raw in values:
+        item = str(raw).strip()
+        if len(item) > max_item_len:
+            raise ValueError(f"list item length must be <= {max_item_len}")
+        if item:
+            cleaned.append(item)
+    return cleaned
+
+
 class ChatStreamRequest(BaseModel):
     """发起新对话或续聊的 SSE 请求体。"""
 
-    message: str = Field(..., min_length=1)
-    thread_id: str | None = None
+    message: str = Field(..., min_length=1, max_length=4000)
+    thread_id: str | None = Field(default=None, max_length=128)
 
     @field_validator("message")
     @classmethod
@@ -46,16 +61,21 @@ class ResumeStreamRequest(BaseModel):
     """HITL #1 / #2 恢复请求体，兼容结构化确认与自然语言修订。"""
 
     action: Literal["confirm", "revise"] = "confirm"
-    destination: str | None = None
-    start_date: str | None = None
+    destination: str | None = Field(default=None, max_length=64)
+    start_date: str | None = Field(default=None, max_length=32)
     days: int | None = Field(default=None, ge=1, le=14)
-    origin_city: str | None = None
-    selected_poi_ids: list[str] = Field(default_factory=list)
-    custom_pois: list[str] = Field(default_factory=list)
-    selected_hotel_id: str | None = None
-    custom_hotel: str | None = None
-    dietary_restrictions: list[str] = Field(default_factory=list)
-    message: str | None = None
+    origin_city: str | None = Field(default=None, max_length=64)
+    selected_poi_ids: list[str] | None = Field(default=None, max_length=50)
+    custom_pois: list[str] = Field(default_factory=list, max_length=20)
+    selected_hotel_id: str | None = Field(default=None, max_length=128)
+    custom_hotel: str | None = Field(default=None, max_length=128)
+    dietary_restrictions: list[str] | None = Field(default=None, max_length=20)
+    message: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("selected_poi_ids", "custom_pois", "dietary_restrictions")
+    @classmethod
+    def validate_resume_lists(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_str_list_items(value, max_item_len=128)
 
     def to_resume_payload(self) -> dict[str, Any]:
         """转换为 LangGraph Command(resume=...) 所需字典载荷。"""
@@ -140,7 +160,7 @@ class DeleteTripResponse(BaseModel):
 class UpdateOriginRequest(BaseModel):
     """更新行程出发城市并重算城际大交通请求体。"""
 
-    origin_city: str = Field(..., min_length=1)
+    origin_city: str = Field(..., min_length=1, max_length=64)
     save_to_preferences: bool = True
 
     @field_validator("origin_city")
@@ -165,15 +185,21 @@ class UpdateOriginResponse(BaseModel):
 class UserPreferencesUpdate(BaseModel):
     """用户长期偏好更新载荷（严禁包含可伪造的 user_id）。"""
 
-    origin_city: str | None = None
-    travelers: str | None = None
+    origin_city: str | None = Field(default=None, max_length=64)
+    travelers: str | None = Field(default=None, max_length=64)
     pace: PaceMode | None = None
-    budget_cny: float | None = Field(default=None, gt=0)
+    budget_cny: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False)
     budget_scope: BudgetScope = "total"
-    dietary_restrictions: list[str] = Field(default_factory=list)
-    preferences: list[str] = Field(default_factory=list)
-    avoid: list[str] = Field(default_factory=list)
+    dietary_restrictions: list[str] = Field(default_factory=list, max_length=30)
+    preferences: list[str] = Field(default_factory=list, max_length=30)
+    avoid: list[str] = Field(default_factory=list, max_length=30)
     transport_mode: TransportMode | None = None
+
+    @field_validator("dietary_restrictions", "preferences", "avoid")
+    @classmethod
+    def validate_preference_lists(cls, value: list[str]) -> list[str]:
+        res = _validate_str_list_items(value, max_item_len=64)
+        return res if res is not None else []
 
     def to_user_preferences(self, user_id: str) -> UserPreferences:
         """强制绑定鉴权后的 user_id 构造持久化偏好对象。"""
@@ -244,9 +270,10 @@ class TripTracesResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """健康检查、有效运行模式与缓存命中统计响应。"""
+    """健康检查、有效运行模式、缓存命中统计与前端公开配置响应。"""
 
     status: Literal["ok"] = "ok"
     modes: dict[str, str] = Field(default_factory=dict)
     cache_stats: dict[str, dict[str, Any]] = Field(default_factory=dict)
     recovered_stale_runs: int = 0
+    public_config: dict[str, str] = Field(default_factory=dict)

@@ -186,6 +186,10 @@ class RunManager:
             await self._cancel_execution_handle(exec_handle)
         elif trip.active_run_id == run_id:
             await self.runner.cancel_run_state(user_id, thread_id, run_id)
+        else:
+            has_run = await self.runner.app_db.has_run_for_thread(thread_id, run_id, user_id)
+            if not has_run:
+                raise RunNotFoundError(f"Run '{run_id}' not found for trip '{thread_id}'")
 
         updated = await self.runner.app_db.get_trip_for_user(thread_id, user_id)
         return {

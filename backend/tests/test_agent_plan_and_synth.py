@@ -414,6 +414,6 @@ def test_synthesizer_prompt_includes_hotel_confidence_and_dual_links() -> None:
         days=[],
     )
     prompt = _build_synthesizer_prompt(itinerary, None, [])
-    assert "约 ¥420/晚（档位参考估价，以实时预订页为准）" in prompt
+    assert "参考区间 ¥340-¥520/晚（未获取实时挂牌价，请以携程实时查价为准）" in prompt
     assert "[高德地图详情](https://ditu.amap.com/place/B0FFHPZQLT)" in prompt
     assert "[携程查实时房价](https://hotels.ctrip.com/hotels/list?keyword=" in prompt

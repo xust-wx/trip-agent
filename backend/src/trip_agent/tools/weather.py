@@ -288,18 +288,30 @@ class MockWeatherProvider(WeatherProvider):
 
 
 class AMapWeatherProvider(WeatherProvider):
-    """通过 MapService 获取高德 3~4 天天气预报（供 WEATHER_MODE=amap 及中间降级使用）。"""
+    """通过 MapService 获取高德 3~4 天天气预报（支持复用共享实例或调用后回收连接）。"""
 
     provider_name = "amap"
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        map_service: Any | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
+        self._map_service = map_service
 
     async def get_forecast(self, city: str, location: GeoPoint, days: int = 16) -> list[WeatherDay]:
         from trip_agent.mcp_client import MapService
 
-        map_svc = MapService(settings=self.settings)
-        raw_days = await map_svc.get_weather(city=city)
+        owns_service = self._map_service is None
+        map_svc = self._map_service or MapService(settings=self.settings)
+        try:
+            raw_days = await map_svc.get_weather(city=city)
+        finally:
+            if owns_service:
+                aclose = getattr(getattr(map_svc, "provider", None), "aclose", None)
+                if callable(aclose):
+                    await aclose()
         for d in raw_days:
             d.suitability_score = score_weather_day(d)
         return raw_days
@@ -315,6 +327,7 @@ class WeatherService:
         settings: Settings | None = None,
         provider: WeatherProvider | None = None,
         cache: SQLiteCache | None = None,
+        map_service: Any | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         mode = self.settings.effective_weather_mode
@@ -323,13 +336,13 @@ class WeatherService:
         elif mode == "open_meteo":
             self.provider = OpenMeteoProvider()
         elif mode == "amap":
-            self.provider = AMapWeatherProvider(settings=self.settings)
+            self.provider = AMapWeatherProvider(settings=self.settings, map_service=map_service)
         else:
             self.provider = MockWeatherProvider()
 
         is_open_meteo = self.provider.provider_name == "open_meteo"
         self._amap_fallback: WeatherProvider | None = (
-            AMapWeatherProvider(settings=self.settings)
+            AMapWeatherProvider(settings=self.settings, map_service=map_service)
             if (is_open_meteo and self.settings.effective_amap_mode == "mcp")
             else None
         )
@@ -345,6 +358,7 @@ class WeatherService:
             "city": city.strip(),
             "coord": f"{location.lng:.3f},{location.lat:.3f}",
             "days": days,
+            "date": shanghai_today().isoformat(),
         }
         cached = await self.cache.get("weather_v2", payload)
         if cached:

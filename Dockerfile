@@ -29,7 +29,7 @@ ARG PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     APP_HOST=0.0.0.0 \
-    APP_PORT=7860 \
+    PORT=7860 \
     FRONTEND_DIST_DIR=/app/static \
     CACHE_DB_PATH=/app/data/cache.db \
     APP_DB_PATH=/app/data/app.db \
@@ -46,10 +46,14 @@ RUN if [ -n "$PIP_INDEX_URL" ]; then \
     else \
         pip install --no-cache-dir .; \
     fi \
-    && mkdir -p /app/data \
-    && chmod -R 777 /app/data
+    && addgroup --system appgroup \
+    && adduser --system --ingroup appgroup --no-create-home appuser \
+    && mkdir -p /app/data /app/static \
+    && chown -R appuser:appgroup /app
 
-COPY --from=frontend-builder /frontend/dist /app/static
+COPY --from=frontend-builder --chown=appuser:appgroup /frontend/dist /app/static
+
+USER appuser
 
 EXPOSE 7860
 

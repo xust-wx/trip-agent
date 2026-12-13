@@ -16,7 +16,7 @@ from trip_agent.agent.state import (
     ReviseScopeDecision,
     TripGraphState,
 )
-from trip_agent.mcp_client import AMapAPIError, MapService
+from trip_agent.mcp_client import AMapAPIError, MapService, is_valid_hotel_poi
 from trip_agent.optimizer import filter_restaurants_by_dietary, select_or_enrich_hotels
 from trip_agent.schemas import (
     GroundedPOI,
@@ -120,6 +120,23 @@ def _dedupe_pois(pois: list[GroundedPOI]) -> list[GroundedPOI]:
     return out
 
 
+def _detect_source_platform(url: str, title: str = "") -> str:
+    low_url = (url or "").lower()
+    if "xiaohongshu.com" in low_url or "xhslink.com" in low_url or "小红书" in (title or ""):
+        return "xiaohongshu"
+    if "douyin.com" in low_url or "iesdouyin.com" in low_url or "抖音" in (title or ""):
+        return "douyin"
+    return "web"
+
+
+def _platform_sort_rank(platform: str) -> int:
+    if platform == "xiaohongshu":
+        return 0
+    if platform == "douyin":
+        return 1
+    return 2
+
+
 def _sources_from_search(results: list[SearchResult]) -> list[dict[str, str]]:
     seen_urls: set[str] = set()
     sources: list[dict[str, str]] = []
@@ -128,15 +145,19 @@ def _sources_from_search(results: list[SearchResult]) -> list[dict[str, str]]:
         if not url or url in seen_urls:
             continue
         seen_urls.add(url)
+        title = item.title.strip()
+        platform = _detect_source_platform(url, title)
         entry = {
-            "title": item.title.strip(),
+            "title": title,
             "url": url,
             "provider": item.source_provider,
+            "platform": platform,
         }
         snippet = item.snippet.strip()
         if snippet:
             entry["snippet"] = snippet[:240]
         sources.append(entry)
+    sources.sort(key=lambda s: _platform_sort_rank(s.get("platform", "web")))
     return sources
 
 
@@ -149,7 +170,11 @@ def _merge_sources(*groups: list[dict[str, str]]) -> list[dict[str, str]]:
             if not url or url in seen_urls:
                 continue
             seen_urls.add(url)
-            merged.append(dict(src))
+            copied = dict(src)
+            if not copied.get("platform"):
+                copied["platform"] = _detect_source_platform(url, str(copied.get("title") or ""))
+            merged.append(copied)
+    merged.sort(key=lambda s: _platform_sort_rank(str(s.get("platform") or "web")))
     return merged
 
 
@@ -201,6 +226,65 @@ def _normalize_hitl2_resume(raw_resume: Any) -> HITL2ResumeInput:
     return HITL2ResumeInput(action="revise", message=str(raw_resume))
 
 
+_STATION_EXCLUDE_CUES: tuple[str, ...] = (
+    "停车场",
+    "地铁",
+    "公交",
+    "售票处",
+    "出入口",
+    "进站口",
+    "出站口",
+    "出租车",
+)
+_AIRPORT_EXCLUDE_CUES: tuple[str, ...] = (
+    "城市候机楼",
+    "候机楼",
+    "候机厅",
+    "机场大巴",
+    "机场巴士",
+    "机场快线",
+    "机场高速",
+    "机场路",
+    "机场酒店",
+    "机场宾馆",
+    "停车场",
+    "航站楼",
+    "通用机场",
+    "直升机场",
+    "模型",
+    "驾校",
+    "地铁",
+    "公交",
+    "货运",
+    "售票",
+    "出入口",
+    "出发",
+    "到达",
+    "T1",
+    "T2",
+    "T3",
+    "T4",
+)
+_AIRPORT_NON_TRANSPORT_TYPE_CUES: tuple[str, ...] = (
+    "住宿",
+    "酒店",
+    "餐饮",
+    "停车场",
+    "地铁",
+    "公交",
+    "10",
+    "05",
+    "1509",
+    "1507",
+    "1505",
+    "12",
+)
+
+
+def _normalize_city_name(city: str) -> str:
+    return (city or "").strip().removesuffix("市").removesuffix("特别行政区")
+
+
 async def _find_city_hub_name(city: str, map_or_deps: MapService | GraphDependencies) -> str:
     map_service = (
         map_or_deps.map_service if isinstance(map_or_deps, GraphDependencies) else map_or_deps
@@ -210,11 +294,55 @@ async def _find_city_hub_name(city: str, map_or_deps: MapService | GraphDependen
     except _MAP_TRANSIENT_ERRORS as exc:
         logger.warning("_find_city_hub_name search_poi failed (%s): %s", city, exc)
         hits = []
-    if hits:
-        name = str(hits[0].get("name") or "").strip()
-        if name:
+    fallback_name: str | None = None
+    for item in hits[:8]:
+        name = str(item.get("name") or "").strip()
+        if not name or any(cue in name for cue in _STATION_EXCLUDE_CUES):
+            continue
+        type_str = str(item.get("type") or "")
+        if any(cue in type_str for cue in ("停车场", "1509", "地铁", "1505", "公交", "1507")):
+            continue
+        if name.endswith("站") or "火车站" in type_str or "1502" in type_str:
             return name
+        if fallback_name is None:
+            fallback_name = name
+    if fallback_name:
+        return fallback_name
     return f"{city}站/机场"
+
+
+async def _find_city_airport_name(
+    city: str,
+    map_or_deps: MapService | GraphDependencies,
+) -> str | None:
+    """探测目的地本市是否存在真实民用客运机场；不存在时返回 None，避免虚构机场。"""
+    map_service = (
+        map_or_deps.map_service if isinstance(map_or_deps, GraphDependencies) else map_or_deps
+    )
+    try:
+        hits = await map_service.search_poi(keywords="机场", city=city)
+    except _MAP_TRANSIENT_ERRORS as exc:
+        logger.warning("_find_city_airport_name search_poi failed (%s): %s", city, exc)
+        return None
+
+    target_city = _normalize_city_name(city)
+    for item in hits[:8]:
+        name = str(item.get("name") or "").strip()
+        if not name or "机场" not in name:
+            continue
+        if any(cue in name for cue in _AIRPORT_EXCLUDE_CUES):
+            continue
+        type_str = str(item.get("type") or "").strip()
+        if type_str:
+            if any(cue in type_str for cue in _AIRPORT_NON_TRANSPORT_TYPE_CUES):
+                continue
+            if not any(k in type_str for k in ("飞机场", "机场", "150104", "1501")):
+                continue
+        item_city = _normalize_city_name(str(item.get("city") or item.get("cityname") or ""))
+        if item_city and target_city and item_city != target_city:
+            continue
+        return name
+    return None
 
 
 async def _safe_ground_candidate(
@@ -236,39 +364,73 @@ async def build_logistics_advice(
     traveler_count: int,
     map_service: MapService,
 ) -> LogisticsAdvice:
-    """根据目的地、出发城市、人数与地图服务生成城际交通与枢纽接驳建议。"""
+    """根据目的地、出发城市、人数与真实交通枢纽生成城际交通与接驳建议。"""
+    clean_origin = origin_city.strip() if origin_city and origin_city.strip() else None
+    if clean_origin is not None and _normalize_city_name(clean_origin) == _normalize_city_name(
+        city
+    ):
+        return LogisticsAdvice(
+            origin_city=clean_origin,
+            intercity_options=[],
+            hub_transfer_tips=(
+                f"出发城市与目的地均为{city}（同城出行），无需预订城际高铁或航班，"
+                "建议直接搭乘市内地铁、公交或网约车前往首站或酒店。"
+            ),
+            estimated_intercity_cost_cny=0.0,
+        )
+
     hub_name = await _find_city_hub_name(city, map_service)
-    clean_origin = (origin_city or "").strip() or None
+    airport_name = await _find_city_airport_name(city, map_service)
     if clean_origin is None:
+        if airport_name:
+            no_origin_tips = (
+                f"未指定出发城市；若乘高铁抵达{hub_name}或乘航班抵达{airport_name}，"
+                "建议优先搭乘地铁或网约车前往市区酒店办理入住（预留 40-60 分钟接驳时间）。"
+            )
+        else:
+            no_origin_tips = (
+                f"未指定出发城市；{city}本地暂无民用机场，建议乘高铁/动车抵达{hub_name}"
+                "（若需乘飞机，可飞抵邻近枢纽机场后再换乘高铁或城际接驳）；"
+                "出站后搭乘地铁或网约车前往市区酒店。"
+            )
         return LogisticsAdvice(
             origin_city=None,
             intercity_options=[],
-            hub_transfer_tips=(
-                f"未指定出发城市；若乘高铁抵达{hub_name}或飞机抵达{city}机场，"
-                "建议优先搭乘地铁或网约车前往市区酒店办理入住（预留 40-60 分钟接驳时间）。"
-            ),
+            hub_transfer_tips=no_origin_tips,
             estimated_intercity_cost_cny=0.0,
         )
 
     per_person_est = 450.0
     total_est = round(per_person_est * max(1, traveler_count), 2)
-    return LogisticsAdvice(
-        origin_city=clean_origin,
-        intercity_options=[
-            {
-                "mode": "高铁",
-                "from": clean_origin,
-                "to": hub_name,
-                "advice": f"优先预订{clean_origin}直达{hub_name}早班高铁，减少市内往返耗时。",
-            },
+    options: list[dict[str, str]] = [
+        {
+            "mode": "高铁",
+            "from": clean_origin,
+            "to": hub_name,
+            "advice": f"优先预订{clean_origin}直达{hub_name}早班高铁，减少市内往返耗时。",
+        }
+    ]
+    if airport_name:
+        options.append(
             {
                 "mode": "航班",
                 "from": clean_origin,
-                "to": f"{city}机场",
-                "advice": f"长距离出行可对比{clean_origin}至{city}航班，并结合机场大巴或地铁接驳。",
-            },
-        ],
-        hub_transfer_tips=(f"抵达{hub_name}或{city}机场后，可换乘地铁或打车直达核心住宿商圈。"),
+                "to": airport_name,
+                "advice": (
+                    f"长距离出行可对比{clean_origin}至{airport_name}航班，并结合机场大巴或地铁接驳。"
+                ),
+            }
+        )
+        hub_tips = f"抵达{hub_name}或{airport_name}后，可换乘地铁或打车直达核心住宿商圈。"
+    else:
+        hub_tips = (
+            f"{city}本地暂无民用机场，建议优先乘高铁/动车抵达{hub_name}"
+            "（如需乘飞机，可先飞往邻近枢纽机场再换乘高铁或城际交通）；出站后可乘地铁或打车直达核心商圈。"
+        )
+    return LogisticsAdvice(
+        origin_city=clean_origin,
+        intercity_options=options,
+        hub_transfer_tips=hub_tips,
         estimated_intercity_cost_cny=total_est,
     )
 
@@ -439,7 +601,12 @@ async def worker_hotels(state: TripGraphState, deps: GraphDependencies) -> dict[
                     duration_min=30,
                     priority=5,
                 )
-                if grounded is not None and grounded.category == "hotel":
+                if grounded is not None and is_valid_hotel_poi(
+                    grounded.name,
+                    str((grounded.raw_metadata or {}).get("type") or ""),
+                    grounded.category,
+                    grounded.raw_metadata,
+                ):
                     collected.append(grounded)
 
         if hotel_keyword and hotel_keyword != preferred_name:
@@ -617,13 +784,13 @@ def _infer_structured_revise_scope(
     if decision is None:
         return ReviseScopeDecision(revise_scope="all")
 
-    dietary = [d.strip() for d in decision.dietary_restrictions if d and d.strip()]
+    dietary = [d.strip() for d in (decision.dietary_restrictions or []) if d and d.strip()]
     custom_hotel = (decision.custom_hotel or "").strip() or None
     state_hotel_kw = (state.get("hotel_keyword") or "").strip() or None
     hotel_kw = custom_hotel or (state_hotel_kw if decision.selected_hotel_id else None)
     has_hotel = bool(custom_hotel or (decision.selected_hotel_id or "").strip())
     custom_pois = [p.strip() for p in decision.custom_pois if p and p.strip()]
-    has_pois = bool(custom_pois or decision.selected_poi_ids)
+    has_pois = bool(custom_pois or (decision.selected_poi_ids or []))
 
     hits: list[Literal["restaurants", "hotels", "pois"]] = []
     if dietary:
@@ -662,7 +829,11 @@ async def revise_router(state: TripGraphState, deps: GraphDependencies) -> dict[
         restriction_notes = [n for n in scope_decision.dietary_notes if _is_restriction_note(n)]
         flavor_prefs = [n for n in scope_decision.dietary_notes if not _is_restriction_note(n)]
 
-        extra_restrictions = list(decision.dietary_restrictions) if decision is not None else []
+        extra_restrictions = (
+            list(decision.dietary_restrictions)
+            if decision is not None and decision.dietary_restrictions is not None
+            else []
+        )
         updated_restrictions = _dedupe_strs(
             list(req.dietary_restrictions),
             restriction_notes,
@@ -746,6 +917,14 @@ async def validate_custom_pois(
                     "请核对名称后重试。"
                 )
 
+        if (
+            decision.selected_poi_ids is not None
+            and len(decision.selected_poi_ids) == 0
+            and not valid_custom_pois
+            and not decision.custom_pois
+        ):
+            errors.append("请至少勾选 1 个推荐景点或填写 1 个自定义景点后再确认。")
+
         if errors:
             updated_payload = (
                 payload.model_copy(update={"validation_errors": errors})
@@ -760,12 +939,12 @@ async def validate_custom_pois(
 
         poi_pool = list(state.get("poi_pool") or [])
         poi_by_id = {p.poi_id: p for p in poi_pool}
-        if decision.selected_poi_ids:
+        if decision.selected_poi_ids is None:
+            selected_base = list(poi_pool)
+        else:
             selected_base = [
                 poi_by_id[pid] for pid in decision.selected_poi_ids if pid in poi_by_id
             ]
-        else:
-            selected_base = list(poi_pool)
 
         confirmed_pois = _dedupe_pois([*selected_base, *valid_custom_pois])
 
@@ -780,12 +959,9 @@ async def validate_custom_pois(
             selected_hotel = hotel_pool[0]
 
         updated_req = req
-        if decision.dietary_restrictions:
-            merged_dietary = _dedupe_strs(
-                list(req.dietary_restrictions),
-                list(decision.dietary_restrictions),
-            )
-            updated_req = req.model_copy(update={"dietary_restrictions": merged_dietary})
+        if decision.dietary_restrictions is not None:
+            updated_dietary = _dedupe_strs(list(decision.dietary_restrictions))
+            updated_req = req.model_copy(update={"dietary_restrictions": updated_dietary})
 
         updated_payload = (
             payload.model_copy(update={"validation_errors": []}) if payload is not None else None

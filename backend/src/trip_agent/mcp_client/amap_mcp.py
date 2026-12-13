@@ -12,6 +12,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from trip_agent.mcp_client.base import MapProvider
+from trip_agent.mcp_client.mock_provider import _estimate_leg
 from trip_agent.schemas import GeoPoint, TransitLeg, TransportMode, WeatherDay
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,7 @@ class AMapMCPProvider(MapProvider):
         self,
         endpoint_url: str,
         max_concurrency: int = 5,
+        call_timeout_seconds: float = 15.0,
         transport_factory: TransportFactory | None = None,
         session_cls: type[Any] = ClientSession,
     ) -> None:
@@ -108,10 +110,12 @@ class AMapMCPProvider(MapProvider):
             raise ValueError("AMap MCP endpoint requires a valid AMAP_API_KEY.")
         self.endpoint_url = endpoint_url
         self._max_concurrency = max_concurrency
+        self._call_timeout_seconds = max(0.5, float(call_timeout_seconds))
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._transport_factory: TransportFactory = transport_factory or streamable_http_client
         self._session_cls = session_cls
         self._session_lock = asyncio.Lock()
+        self._session_generation: int = 0
         self._queue: asyncio.Queue[_SessionRequest | None] | None = None
         self._owner_task: asyncio.Task[None] | None = None
         self._ready_event: asyncio.Event | None = None
@@ -124,15 +128,17 @@ class AMapMCPProvider(MapProvider):
     async def __aexit__(self, *args: object) -> None:
         await self.aclose()
 
-    async def _ensure_session(self) -> asyncio.Queue[_SessionRequest | None]:
+    async def _ensure_session(self) -> tuple[asyncio.Queue[_SessionRequest | None], int]:
         async with self._session_lock:
             if (
                 self._owner_task is not None
                 and not self._owner_task.done()
                 and self._queue is not None
             ):
-                return self._queue
+                return self._queue, self._session_generation
 
+            self._session_generation += 1
+            gen = self._session_generation
             self._queue = asyncio.Queue()
             self._ready_event = asyncio.Event()
             self._startup_error = None
@@ -142,9 +148,19 @@ class AMapMCPProvider(MapProvider):
             await self._ready_event.wait()
             if self._startup_error is not None:
                 err = self._startup_error
-                await self.aclose()
+                task = self._owner_task
+                queue = self._queue
+                self._owner_task = None
+                self._queue = None
+                if queue is not None:
+                    await queue.put(None)
+                if task is not None:
+                    try:
+                        await task
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("MCP session startup cleanup error: %s", exc)
                 raise err
-            return self._queue
+            return self._queue, gen
 
     async def _run_session_owner(
         self,
@@ -168,11 +184,15 @@ class AMapMCPProvider(MapProvider):
                     try:
                         async with self._semaphore:
                             if req.op == "list_tools":
-                                resp = await session.list_tools()
+                                resp = await asyncio.wait_for(
+                                    session.list_tools(),
+                                    timeout=self._call_timeout_seconds,
+                                )
                                 res: Any = [tool.name for tool in resp.tools]
                             else:
-                                raw_res = await session.call_tool(
-                                    req.tool_name, arguments=req.arguments
+                                raw_res = await asyncio.wait_for(
+                                    session.call_tool(req.tool_name, arguments=req.arguments),
+                                    timeout=self._call_timeout_seconds,
                                 )
                                 res = _parse_mcp_result(raw_res)
                         if not req.future.done():
@@ -204,13 +224,16 @@ class AMapMCPProvider(MapProvider):
                     t.cancel()
                 await asyncio.gather(*in_flight, return_exceptions=True)
 
-    async def aclose(self) -> None:
-        task = self._owner_task
-        queue = self._queue
-        self._owner_task = None
-        self._queue = None
-        if queue is not None:
-            await queue.put(None)
+    async def aclose(self, *, expected_generation: int | None = None) -> None:
+        async with self._session_lock:
+            if expected_generation is not None and expected_generation != self._session_generation:
+                return
+            task = self._owner_task
+            queue = self._queue
+            self._owner_task = None
+            self._queue = None
+            if queue is not None:
+                await queue.put(None)
         if task is not None:
             try:
                 await task
@@ -219,18 +242,18 @@ class AMapMCPProvider(MapProvider):
 
     async def _execute_via_session(self, op: str, tool_name: str, arguments: dict[str, Any]) -> Any:
         for attempt in range(2):
-            queue = await self._ensure_session()
+            queue, generation = await self._ensure_session()
             loop = asyncio.get_running_loop()
             fut: asyncio.Future[Any] = loop.create_future()
             await queue.put(
                 _SessionRequest(op=op, tool_name=tool_name, arguments=arguments, future=fut)
             )
             try:
-                return await fut
+                return await asyncio.wait_for(fut, timeout=self._call_timeout_seconds + 2.0)
             except AMapAPIError:
                 raise
             except Exception:
-                await self.aclose()
+                await self.aclose(expected_generation=generation)
                 if attempt == 1:
                     raise
         raise RuntimeError("Unreachable MCP execution state")
@@ -378,6 +401,18 @@ class AMapMCPProvider(MapProvider):
             )
             duration_s = _safe_int(transit.get("duration"), 0)
             polyline = []
+
+        if duration_s <= 0 and origin.haversine_km(destination) >= 0.05:
+            est_dist_m, est_dur_min = _estimate_leg(origin, destination, mode)
+            return TransitLeg(
+                from_poi_id=origin_s,
+                to_poi_id=dest_s,
+                mode=mode,
+                distance_m=distance_m if distance_m > 0 else est_dist_m,
+                duration_min=est_dur_min,
+                polyline=polyline or [origin, destination],
+                source="haversine_fallback",
+            )
 
         return TransitLeg(
             from_poi_id=origin_s,

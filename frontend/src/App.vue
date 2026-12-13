@@ -24,7 +24,18 @@ const preferencesOpen = ref<boolean>(false)
 const tracesOpen = ref<boolean>(false)
 const tracesLoading = ref<boolean>(false)
 const actionError = ref<string | null>(null)
+const historyError = ref<string | null>(null)
 const preferencesError = ref<string | null>(null)
+
+const runtimeAmapJsKey = computed<string | undefined>(() => {
+  const key = workspace.health.value?.public_config?.amap_js_key?.trim()
+  return key || undefined
+})
+
+const runtimeAmapSecurityCode = computed<string | undefined>(() => {
+  const code = workspace.health.value?.public_config?.amap_security_js_code?.trim()
+  return code || undefined
+})
 
 const DETAIL_TABS: ReadonlyArray<{ key: DetailTabKey; label: string }> = [
   { key: 'timeline', label: '每日时间轴' },
@@ -61,8 +72,14 @@ onMounted(() => {
 
 function handleOpenHistory(): void {
   actionError.value = null
+  historyError.value = null
   historyOpen.value = true
   void workspace.loadTrips({ silent: true })
+}
+
+function handleCloseHistory(): void {
+  historyError.value = null
+  historyOpen.value = false
 }
 
 function handleOpenPreferences(): void {
@@ -95,6 +112,7 @@ function handleOpenTraces(): void {
 
 function handleNewTrip(): void {
   actionError.value = null
+  historyError.value = null
   historyOpen.value = false
   mobilePane.value = 'copilot'
   workspace.startNewTripSession()
@@ -102,16 +120,18 @@ function handleNewTrip(): void {
 
 async function handleSelectTrip(threadId: string): Promise<void> {
   actionError.value = null
+  historyError.value = null
   historyOpen.value = false
   await workspace.selectTrip(threadId)
 }
 
 async function handleDeleteTrip(threadId: string): Promise<void> {
   actionError.value = null
+  historyError.value = null
   try {
     await workspace.removeTrip(threadId)
   } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '删除历史行程失败'
+    historyError.value = err instanceof Error ? err.message : '删除历史行程失败'
   }
 }
 
@@ -225,6 +245,8 @@ async function handleResetPreferences(): Promise<void> {
             :itinerary="workspace.itinerary.value"
             :selected-day-index="workspace.selectedDayIndex.value"
             :selected-poi-id="workspace.selectedPoiId.value"
+            :amap-js-key="runtimeAmapJsKey"
+            :amap-security-js-code="runtimeAmapSecurityCode"
             @select-poi="workspace.focusPoi"
             @select-day="workspace.selectDay"
           />
@@ -296,7 +318,8 @@ async function handleResetPreferences(): Promise<void> {
       :trips="workspace.trips.value"
       :active-thread-id="workspace.activeThreadId.value"
       :loading="workspace.historyLoading.value"
-      @close="historyOpen = false"
+      :error="historyError"
+      @close="handleCloseHistory"
       @select-trip="handleSelectTrip"
       @delete-trip="handleDeleteTrip"
       @new-trip="handleNewTrip"

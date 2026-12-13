@@ -135,6 +135,28 @@ _INDOOR_POI_KEYWORDS: tuple[str, ...] = (
 
 def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICategory:
     t = type_str or ""
+    if any(
+        kw in t
+        for kw in (
+            "商务住宅",
+            "住宅",
+            "小区",
+            "楼宇",
+            "写字楼",
+            "公司",
+            "企业",
+            "政府",
+            "交通设施",
+            "停车场",
+            "地名地址",
+            "售票处",
+            "游客中心",
+            "出入口",
+            "公交",
+            "地铁",
+        )
+    ):
+        return "other"
     if "住宿" in t or "酒店" in t or "宾馆" in t:
         return "hotel"
     if "餐饮" in t or "餐厅" in t or "小吃" in t or "火锅" in t:
@@ -161,6 +183,10 @@ def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICatego
         clean_code = code.strip()
         if not clean_code or not clean_code.isdigit():
             continue
+        if clean_code.startswith(
+            ("12", "15", "17", "19", "07", "01", "02", "03", "09", "13", "16")
+        ):
+            return "other"
         if clean_code.startswith("10"):
             return "hotel"
         if clean_code.startswith("05"):
@@ -171,6 +197,195 @@ def infer_category(type_str: str, fallback: POICategory = "scenic") -> POICatego
             return "shopping"
 
     return fallback
+
+
+_NON_HOTEL_TYPE_CUES: tuple[str, ...] = (
+    "住宅",
+    "小区",
+    "商务住宅",
+    "写字楼",
+    "商住",
+    "停车场",
+    "地名地址",
+    "公交",
+    "地铁",
+)
+_HOTEL_NOISE_NAME_CUES: tuple[str, ...] = (
+    "小区",
+    "社区",
+    "家园",
+    "家属院",
+    "宿舍",
+    "物业",
+    "售楼",
+    "写字楼",
+    "停车场",
+    "售票处",
+    "游客中心",
+    "出入口",
+)
+_TRANSIT_STATION_NAME_CUES: tuple[str, ...] = (
+    "公交站",
+    "地铁站",
+)
+_HOTEL_SUBBUILDING_RE = re.compile(
+    r"(?:\d+号楼|[-－—][A-Za-z0-9东西南北]+座|[-－—].*(?:楼|阁|厅|院|馆|停车场|入口|出口))$"
+)
+_FORMAL_HOTEL_WORDS: tuple[str, ...] = (
+    "酒店",
+    "宾馆",
+    "饭店",
+    "民宿",
+    "客栈",
+    "旅馆",
+    "青旅",
+    "招待所",
+    "度假村",
+    "山庄",
+    "驿站",
+    "会馆",
+    "行馆",
+    "酒店式公寓",
+)
+_RESIDENTIAL_AMB_WORDS: tuple[str, ...] = (
+    "美寓",
+    "公寓",
+    "花园",
+    "公馆",
+    "新村",
+    "大厦",
+    "苑",
+    "居",
+)
+
+
+def is_valid_hotel_poi(
+    name: str,
+    type_str: str,
+    category: POICategory,
+    raw_metadata: dict[str, Any] | None = None,
+) -> bool:
+    """校验 POI 是否为真实可预订住宿酒店，拦截小区、住宅公寓及内部楼栋子 POI。"""
+    if category != "hotel":
+        return False
+
+    clean_name = (name or "").strip()
+    if not clean_name:
+        return False
+
+    meta_type = str((raw_metadata or {}).get("type") or "")
+    combined_type = " ".join(part for part in (type_str or "", meta_type) if part).strip()
+
+    if any(cue in combined_type for cue in _NON_HOTEL_TYPE_CUES):
+        return False
+
+    digit_codes = [c.strip() for c in re.split(r"[|;,]", combined_type) if c.strip().isdigit()]
+    if digit_codes and not any(c.startswith("10") for c in digit_codes):
+        return False
+
+    if any(cue in clean_name for cue in _HOTEL_NOISE_NAME_CUES):
+        return False
+
+    main_name = _PARENS_RE.sub("", clean_name).strip()
+    has_formal_word = any(word in clean_name for word in _FORMAL_HOTEL_WORDS)
+    if any(cue in main_name for cue in _TRANSIT_STATION_NAME_CUES) and not has_formal_word:
+        return False
+
+    if _HOTEL_SUBBUILDING_RE.search(clean_name):
+        return False
+
+    if not has_formal_word:
+        if any(word in clean_name for word in _RESIDENTIAL_AMB_WORDS):
+            return False
+        if (
+            not combined_type
+            or "住宿服务相关" in combined_type
+            or not any(k in combined_type for k in ("宾馆酒店", "旅馆", "1001"))
+        ):
+            return False
+
+    return True
+
+
+_SCENIC_FACILITY_NAME_CUES: tuple[str, ...] = (
+    "停车场",
+    "停车库",
+    "停车楼",
+    "停车位",
+    "出入口",
+    "进站口",
+    "出站口",
+    "检票处",
+    "检票口",
+    "售票处",
+    "售票点",
+    "售票厅",
+    "游客中心",
+    "游客服务中心",
+    "卫生间",
+    "洗手间",
+    "公厕",
+    "厕所",
+    "快递",
+    "驿站",
+    "服务站",
+    "加油站",
+    "充电站",
+    "公交站",
+    "地铁站",
+    "自动取款机",
+    "ATM",
+    "物业",
+    "售楼处",
+    "住宅小区",
+)
+_SCENIC_FACILITY_TYPE_CUES: tuple[str, ...] = (
+    "停车场",
+    "公交站",
+    "地铁站",
+    "交通设施",
+    "售票处",
+    "游客中心",
+    "公共厕所",
+    "商务住宅",
+    "住宅区",
+    "住宅小区",
+)
+_SCENIC_FACILITY_TYPECODES: tuple[str, ...] = (
+    "1509",
+    "1507",
+    "1505",
+    "070201",
+    "0703",
+    "2003",
+    "12",
+)
+
+
+def is_valid_scenic_poi(
+    name: str,
+    type_str: str,
+    category: POICategory,
+    raw_metadata: dict[str, Any] | None = None,
+) -> bool:
+    """校验 POI 是否为真实可游览景点，拦截停车场、售票处、出入口、公厕与交通站等附属设施。"""
+    if category in ("hotel", "food"):
+        return False
+
+    clean_name = (name or "").strip()
+    if not clean_name:
+        return False
+
+    if any(cue in clean_name for cue in _SCENIC_FACILITY_NAME_CUES):
+        return False
+
+    meta_type = str((raw_metadata or {}).get("type") or "")
+    combined_type = " ".join(part for part in (type_str or "", meta_type) if part).strip()
+    if any(cue in combined_type for cue in _SCENIC_FACILITY_TYPE_CUES):
+        return False
+
+    digit_codes = [c.strip() for c in re.split(r"[|;,]", combined_type) if c.strip().isdigit()]
+    return not (digit_codes and all(c.startswith(_SCENIC_FACILITY_TYPECODES) for c in digit_codes))
 
 
 def _infer_indoor(
@@ -261,21 +476,57 @@ def _extract_verified_cost(
         except (TypeError, ValueError):
             continue
         if category == "hotel":
-            if val > 0:
+            if val >= 50.0:
                 return val
         elif val >= 0:
             return val
     return None
 
 
-_LUXURY_HOTEL_CUES: tuple[str, ...] = (
-    "五星",
-    "奢华",
-    "豪华",
+_TIER1_HOT_CITIES: tuple[str, ...] = (
+    "北京",
+    "上海",
+    "深圳",
+    "广州",
+    "杭州",
+    "三亚",
+    "香港",
+    "澳门",
+)
+_TIER2_TOURIST_CITIES: tuple[str, ...] = (
+    "成都",
+    "重庆",
+    "西安",
+    "南京",
+    "苏州",
+    "厦门",
+    "青岛",
+    "武汉",
+    "长沙",
+    "昆明",
+    "丽江",
+    "大理",
+    "珠海",
+    "宁波",
+    "无锡",
+)
+_TOP_LUXURY_HOTEL_CUES: tuple[str, ...] = (
+    "国宾馆",
+    "钓鱼台",
+    "安缦",
+    "宝格丽",
     "柏悦",
+    "悦榕庄",
     "四季",
     "丽思",
-    "宝格丽",
+    "瑞吉",
+    "华尔道夫",
+    "文华东方",
+    "半岛",
+)
+_HIGH_LUXURY_HOTEL_CUES: tuple[str, ...] = (
+    "五星",
+    "豪华",
     "君悦",
     "香格里拉",
     "万豪",
@@ -283,11 +534,14 @@ _LUXURY_HOTEL_CUES: tuple[str, ...] = (
     "洲际",
     "凯宾斯基",
     "威斯汀",
-    "瑞吉",
+    "凯悦",
+    "喜来登",
+    "温德姆",
+    "索菲特",
+    "皇冠假日",
+    "西子宾馆",
+    "度假村",
     "艾迪逊",
-    "悦榕庄",
-    "安缦",
-    "华尔道夫",
 )
 _MIDSCALE_HOTEL_CUES: tuple[str, ...] = (
     "四星",
@@ -297,7 +551,6 @@ _MIDSCALE_HOTEL_CUES: tuple[str, ...] = (
     "桔子水晶",
     "美居",
     "假日",
-    "皇冠",
     "开元",
     "维也纳国际",
     "漫心",
@@ -305,9 +558,13 @@ _MIDSCALE_HOTEL_CUES: tuple[str, ...] = (
     "智选假日",
     "万枫",
     "希尔顿欢朋",
+    "麗枫",
+    "丽枫",
+    "希岸",
 )
 _ECONOMY_HOTEL_CUES: tuple[str, ...] = (
     "三星",
+    "经济型连锁",
     "经济",
     "快捷",
     "如家",
@@ -316,30 +573,58 @@ _ECONOMY_HOTEL_CUES: tuple[str, ...] = (
     "七天",
     "锦江之星",
     "格林豪泰",
+    "宜必思",
     "布丁",
+    "速8",
+    "轻住",
+    "都市118",
+    "海友",
+    "民宿",
+    "客栈",
+)
+_HOSTEL_HOTEL_CUES: tuple[str, ...] = (
     "青旅",
+    "青年旅舍",
     "招待所",
     "旅馆",
-    "公寓",
 )
 
 
+def _city_hotel_price_factor(city: str) -> float:
+    clean = (city or "").strip().removesuffix("市").removesuffix("特别行政区")
+    if not clean:
+        return 1.0
+    if any(c in clean for c in _TIER1_HOT_CITIES):
+        return 1.15
+    if any(c in clean for c in _TIER2_TOURIST_CITIES):
+        return 1.0
+    return 0.78
+
+
 def _estimate_hotel_fallback_cost(
-    name: str, type_str: str, star: str, rating: float | None
+    name: str, type_str: str, star: str, rating: float | None, city: str = ""
 ) -> float:
-    """当高德未返回酒店最低价时，按星级/品牌/高德分类/评分给出保守参考每晚估价。"""
+    """当高德未返回酒店最低价时，按城市层级、档位与评分给出保守参考每晚估价。"""
     text = f"{name} {type_str} {star}".lower()
-    if any(cue in text for cue in _LUXURY_HOTEL_CUES):
-        return 850.0
-    if any(cue in text for cue in _MIDSCALE_HOTEL_CUES):
-        return 420.0
-    if any(cue in text for cue in _ECONOMY_HOTEL_CUES):
-        return 220.0
-    if rating is not None and rating >= 4.7:
-        return 450.0
-    if rating is not None and rating >= 4.4:
-        return 350.0
-    return 280.0
+    if any(cue in text for cue in _TOP_LUXURY_HOTEL_CUES):
+        base = 1200.0
+    elif any(cue in text for cue in _HIGH_LUXURY_HOTEL_CUES):
+        base = 720.0
+    elif any(cue in text for cue in _MIDSCALE_HOTEL_CUES):
+        base = 360.0
+    elif any(cue in text for cue in _ECONOMY_HOTEL_CUES):
+        base = 190.0
+    elif any(cue in text for cue in _HOSTEL_HOTEL_CUES):
+        base = 120.0
+    elif rating is not None and rating >= 4.8:
+        base = 380.0
+    elif rating is not None and rating >= 4.5:
+        base = 300.0
+    else:
+        base = 220.0
+
+    scaled = base * _city_hotel_price_factor(city)
+    return float(max(80, int(round(scaled / 10.0) * 10)))
 
 
 def _sanitize_http_url(raw_url: Any) -> str:
@@ -597,7 +882,7 @@ class MapService:
             p_conf = "medium"
         elif category == "hotel":
             cost_cny = _estimate_hotel_fallback_cost(
-                poi_name, type_str, str(merged.get("star") or ""), rating
+                poi_name, type_str, str(merged.get("star") or ""), rating, city=poi_city
             )
             p_source = "default_heuristic"
             p_conf = "low"
@@ -695,8 +980,17 @@ class MapService:
         best_score = -1.0
         for item in hits[:5]:
             raw_name = str(item.get("name") or "")
-            target_cat = infer_category(str(item.get("type") or ""), fallback=candidate.category)
+            raw_type = str(item.get("type") or "")
+            target_cat = infer_category(raw_type, fallback=candidate.category)
             if not _is_category_compatible(candidate.category, target_cat):
+                continue
+            if candidate.category == "hotel" and not is_valid_hotel_poi(
+                raw_name, raw_type, target_cat, item
+            ):
+                continue
+            if candidate.category not in ("hotel", "food") and not is_valid_scenic_poi(
+                raw_name, raw_type, target_cat, item
+            ):
                 continue
             sim = _poi_name_similarity(candidate.name, raw_name, city=city)
             if sim < _POI_SIMILARITY_THRESHOLD:
@@ -714,7 +1008,7 @@ class MapService:
             )
             return None
 
-        return await self._raw_to_grounded(
+        grounded_res = await self._raw_to_grounded(
             raw_item=best_item,
             city=city,
             fallback_category=candidate.category,
@@ -722,6 +1016,29 @@ class MapService:
             fallback_cost=candidate.estimated_cost_cny,
             priority=candidate.priority,
         )
+        if (
+            grounded_res is not None
+            and candidate.category == "hotel"
+            and not is_valid_hotel_poi(
+                grounded_res.name,
+                str((grounded_res.raw_metadata or {}).get("type") or ""),
+                grounded_res.category,
+                grounded_res.raw_metadata,
+            )
+        ):
+            return None
+        if (
+            grounded_res is not None
+            and candidate.category not in ("hotel", "food")
+            and not is_valid_scenic_poi(
+                grounded_res.name,
+                str((grounded_res.raw_metadata or {}).get("type") or ""),
+                grounded_res.category,
+                grounded_res.raw_metadata,
+            )
+        ):
+            return None
+        return grounded_res
 
     async def search_category_pois(
         self,
@@ -751,11 +1068,21 @@ class MapService:
             )
             if grounded is None or grounded.poi_id in seen:
                 continue
-            if category == "hotel" and grounded.category != "hotel":
+            if category == "hotel" and not is_valid_hotel_poi(
+                grounded.name,
+                str((grounded.raw_metadata or {}).get("type") or ""),
+                grounded.category,
+                grounded.raw_metadata,
+            ):
                 continue
             if category == "food" and grounded.category != "food":
                 continue
-            if category == "scenic" and grounded.category in ("hotel", "food"):
+            if category == "scenic" and not is_valid_scenic_poi(
+                grounded.name,
+                str((grounded.raw_metadata or {}).get("type") or ""),
+                grounded.category,
+                grounded.raw_metadata,
+            ):
                 continue
             seen.add(grounded.poi_id)
             out.append(grounded)

@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import ItineraryMap from '../ItineraryMap.vue'
-import { loadAMapSdk, resetAMapLoaderForTest } from '../../utils/amapLoader'
+import {
+  loadAMapSdk,
+  resetAMapLoaderForTest,
+  setRuntimeAMapConfig,
+} from '../../utils/amapLoader'
 import type {
   TripItinerary,
   GroundedPOI,
@@ -557,5 +561,51 @@ describe('amapLoader & ItineraryMap', () => {
     await wrapper.setProps({ itinerary: null })
     await flushPromises()
     expect(mapInstance.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('test_bug012_and_bug023_amap_loader_runtime_config_and_timeout_fallback', async () => {
+    vi.useFakeTimers()
+    try {
+      setRuntimeAMapConfig({ key: 'runtime-injected-key', securityJsCode: 'runtime-sec' })
+
+      const origAppend = document.head.appendChild.bind(document.head)
+      vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+        // 模拟脚本永远挂起，不触发 onload / onerror
+        return origAppend(node)
+      })
+
+      const promise = loadAMapSdk(undefined, undefined, 200)
+      await vi.advanceTimersByTimeAsync(250)
+      const sdk = await promise
+
+      expect(sdk).toBeNull()
+      expect((window as unknown as Record<string, unknown>)._AMapSecurityConfig).toEqual({
+        securityJsCode: 'runtime-sec',
+      })
+      expect(document.head.querySelectorAll('script[src*="webapi.amap.com"]')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('test_bug011_and_bug019_clicking_hotel_preserves_single_day_view_and_header_wraps', async () => {
+    const itinerary = makeSampleItinerary()
+    const wrapper = mount(ItineraryMap, {
+      props: {
+        itinerary,
+        selectedDayIndex: 1,
+        selectedPoiId: null,
+        amapJsKey: '',
+      },
+    })
+    await flushPromises()
+
+    // BUG-011: 移动端防重叠 header 与 footer 均带 flex-wrap
+    expect(wrapper.find('header').classes()).toContain('flex-wrap')
+    expect(wrapper.find('footer').classes()).toContain('flex-wrap')
+
+    // BUG-019: 单日视角下点击酒店锚点保持 selectedDayIndex=1，不跳回 0
+    await wrapper.get('[data-testid="map-hotel-marker"]').trigger('click')
+    expect(wrapper.emitted('select-poi')?.[0]).toEqual(['hotel-1', 1])
   })
 })

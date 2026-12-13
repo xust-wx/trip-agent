@@ -190,8 +190,8 @@ class DuckDuckGoSearchProvider(SearchProvider):
 
     def __init__(
         self,
-        timeout_seconds: float = 3.0,
-        cooldown_seconds: float = 300.0,
+        timeout_seconds: float = 8.0,
+        cooldown_seconds: float = 90.0,
         search_fn: DdgSearchFn | None = None,
     ) -> None:
         self.timeout_seconds = timeout_seconds
@@ -322,7 +322,7 @@ class MockSearchProvider(SearchProvider):
 
 
 class SearchService:
-    """多源联网搜索门面：在线失败返回空结果与 degraded=True，不伪造来源 URL。"""
+    """多源联网搜索门面：auto 模式构建 Bocha->Tavily->DuckDuckGo 降级链，失败不伪造来源。"""
 
     CACHE_TTL_SECONDS = 21600
 
@@ -334,55 +334,82 @@ class SearchService:
     ) -> None:
         self.settings = settings or get_settings()
         if provider is not None:
-            self.provider = provider
+            self._providers: list[SearchProvider] = [provider]
+        elif self.settings.search_mode == "auto":
+            chain: list[SearchProvider] = []
+            if self.settings.bocha_api_key.strip() not in ("", "your_api_key_here"):
+                chain.append(BochaSearchProvider(api_key=self.settings.bocha_api_key))
+            if self.settings.tavily_api_key.strip() not in ("", "your_api_key_here"):
+                chain.append(TavilySearchProvider(api_key=self.settings.tavily_api_key))
+            chain.append(
+                DuckDuckGoSearchProvider(timeout_seconds=self.settings.search_ddg_timeout_seconds)
+            )
+            self._providers = chain
         else:
             mode = self.settings.effective_search_mode
             if mode == "bocha":
-                self.provider = BochaSearchProvider(api_key=self.settings.bocha_api_key)
+                self._providers = [BochaSearchProvider(api_key=self.settings.bocha_api_key)]
             elif mode == "tavily":
-                self.provider = TavilySearchProvider(api_key=self.settings.tavily_api_key)
+                self._providers = [TavilySearchProvider(api_key=self.settings.tavily_api_key)]
             elif mode == "duckduckgo":
-                self.provider = DuckDuckGoSearchProvider(
-                    timeout_seconds=self.settings.search_ddg_timeout_seconds
-                )
+                self._providers = [
+                    DuckDuckGoSearchProvider(
+                        timeout_seconds=self.settings.search_ddg_timeout_seconds
+                    )
+                ]
             else:
-                self.provider = MockSearchProvider()
+                self._providers = [MockSearchProvider()]
 
+        self.provider: SearchProvider = self._providers[0]
         self.cache = cache or SQLiteCache(
             db_path=self.settings.resolved_cache_db_path,
             default_ttl=self.CACHE_TTL_SECONDS,
         )
 
     async def search(self, query: str, max_results: int = 5) -> SearchResponse:
-        p_name = self.provider.provider_name
-        payload = {
-            "provider": p_name,
-            "query": query.strip(),
-            "max_results": max_results,
-        }
-        cached = await self.cache.get("web_search", payload)
-        if cached:
-            return SearchResponse(
-                results=[SearchResult.model_validate(item) for item in cached],
-                provider=p_name,
-                degraded=False,
-            )
+        clean_query = query.strip()
+        last_reason = ""
+        last_provider = self.provider.provider_name
 
-        try:
-            hits = await self.provider.search(query=query, max_results=max_results)
-            if hits:
-                await self.cache.set(
-                    "web_search",
-                    payload,
-                    [h.model_dump() for h in hits],
-                    ttl=self.CACHE_TTL_SECONDS,
+        for idx, current in enumerate(self._providers):
+            p_name = current.provider_name
+            last_provider = p_name
+            payload = {
+                "provider": p_name,
+                "query": clean_query,
+                "max_results": max_results,
+            }
+            cached = await self.cache.get("web_search", payload)
+            if cached:
+                return SearchResponse(
+                    results=[SearchResult.model_validate(item) for item in cached],
+                    provider=p_name,
+                    degraded=idx > 0,
+                    degrade_reason=last_reason if idx > 0 else "",
                 )
-            return SearchResponse(results=hits, provider=p_name, degraded=False)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Search provider %s failed for query '%s': %s", p_name, query, exc)
-            return SearchResponse(
-                results=[],
-                provider=p_name,
-                degraded=True,
-                degrade_reason=str(exc),
-            )
+
+            try:
+                hits = await current.search(query=clean_query, max_results=max_results)
+                if hits:
+                    await self.cache.set(
+                        "web_search",
+                        payload,
+                        [h.model_dump() for h in hits],
+                        ttl=self.CACHE_TTL_SECONDS,
+                    )
+                return SearchResponse(
+                    results=hits,
+                    provider=p_name,
+                    degraded=idx > 0,
+                    degrade_reason=last_reason if idx > 0 else "",
+                )
+            except Exception as exc:  # noqa: BLE001
+                last_reason = str(exc)
+                logger.warning("Search provider %s failed for query '%s': %s", p_name, query, exc)
+
+        return SearchResponse(
+            results=[],
+            provider=last_provider,
+            degraded=True,
+            degrade_reason=last_reason,
+        )

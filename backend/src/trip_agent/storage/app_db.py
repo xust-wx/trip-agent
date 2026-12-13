@@ -71,6 +71,17 @@ class RunTraceRecord(BaseModel):
     created_at: float = Field(default_factory=time.time)
 
 
+class TripMessageRecord(BaseModel):
+    """app.db 中 trip_messages 表的单条持久化对话消息记录。"""
+
+    id: int | None = None
+    thread_id: str
+    run_id: str | None = None
+    role: str
+    content: str
+    created_at: float = Field(default_factory=time.time)
+
+
 _TRIP_SELECT_COLUMNS = """
     thread_id,
     parent_thread_id,
@@ -203,6 +214,24 @@ class AppDatabase:
                     """
                     CREATE INDEX IF NOT EXISTS idx_run_traces_thread_created
                     ON run_traces(thread_id, created_at DESC)
+                    """
+                )
+                await db.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS trip_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        thread_id TEXT NOT NULL,
+                        run_id TEXT,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        created_at REAL NOT NULL
+                    )
+                    """
+                )
+                await db.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_trip_messages_thread_id
+                    ON trip_messages(thread_id, id)
                     """
                 )
                 await db.execute(
@@ -684,12 +713,76 @@ class AppDatabase:
             ) as cursor:
                 return await cursor.fetchone() is not None
 
+    async def append_trip_message(
+        self,
+        thread_id: str,
+        role: str,
+        content: str,
+        *,
+        run_id: str | None = None,
+    ) -> TripMessageRecord:
+        """按时序持久化一条行程对话消息（支持 user/assistant/system 全路由记录）。"""
+        await self.initialize()
+        clean = content.strip()
+        now = time.time()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO trip_messages (thread_id, run_id, role, content, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (thread_id, run_id, role, clean, now),
+            )
+            await db.commit()
+            msg_id = int(cursor.lastrowid or 0)
+        return TripMessageRecord(
+            id=msg_id,
+            thread_id=thread_id,
+            run_id=run_id,
+            role=role,
+            content=clean,
+            created_at=now,
+        )
+
+    async def list_trip_messages(
+        self,
+        thread_id: str,
+        user_id: str,
+    ) -> list[TripMessageRecord]:
+        """校验归属后按写入顺序查询指定行程的完整对话历史。"""
+        await self.get_trip_for_user(thread_id, user_id)
+        async with (
+            self._connect() as db,
+            db.execute(
+                """
+                SELECT id, thread_id, run_id, role, content, created_at
+                FROM trip_messages
+                WHERE thread_id = ?
+                ORDER BY id ASC
+                """,
+                (thread_id,),
+            ) as cursor,
+        ):
+            rows = await cursor.fetchall()
+        return [
+            TripMessageRecord(
+                id=row["id"],
+                thread_id=row["thread_id"],
+                run_id=row["run_id"],
+                role=row["role"],
+                content=row["content"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
     async def delete_trip_records(self, thread_id: str, user_id: str) -> None:
         """校验归属后在单事务内清除 app.db 中该行程关联的所有记录。"""
         await self.get_trip_for_user(thread_id, user_id)
         async with self._connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
+                await db.execute("DELETE FROM trip_messages WHERE thread_id = ?", (thread_id,))
                 await db.execute("DELETE FROM run_events WHERE thread_id = ?", (thread_id,))
                 await db.execute("DELETE FROM run_traces WHERE thread_id = ?", (thread_id,))
                 await db.execute(

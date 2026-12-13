@@ -91,11 +91,11 @@ class HITL2ResumeInput(BaseModel):
     """HITL #2 恢复入参契约（确认勾选景点、锚定酒店、忌口或提交改域要求）。"""
 
     action: Literal["confirm", "revise"] = "confirm"
-    selected_poi_ids: list[str] = Field(default_factory=list)
+    selected_poi_ids: list[str] | None = None
     custom_pois: list[str] = Field(default_factory=list)
     selected_hotel_id: str | None = None
     custom_hotel: str | None = None
-    dietary_restrictions: list[str] = Field(default_factory=list)
+    dietary_restrictions: list[str] | None = None
     message: str | None = None
 
 

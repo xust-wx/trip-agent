@@ -315,6 +315,7 @@ class DestinationOption(BaseModel):
     city: str
     reason: str
     best_window: DateWindowOption | None = None
+    date_windows: list[DateWindowOption] = Field(default_factory=list)
     estimated_budget_cny: float | None = None
     highlights: list[str] = Field(default_factory=list)
 
@@ -392,11 +393,17 @@ class ItineraryMetrics(BaseModel):
     poi_grounded_rate: float = 0.0
     itinerary_grounded_rate: float = 1.0
     total_transit_min: int = 0
+    core_transit_min: int | None = None
     avg_transit_per_stop_min: float = 0.0
     total_distance_km: float = 0.0
     violation_count: int = 0
     baseline_transit_min: int | None = None
     transit_saved_percent: float | None = None
+    estimated_hotel_cost_cny: float = 0.0
+    estimated_ticket_cost_cny: float = 0.0
+    estimated_meal_cost_cny: float = 0.0
+    estimated_transit_cost_cny: float = 0.0
+    estimated_land_total_cny: float = 0.0
     baselines: list[BaselineMetrics] = Field(default_factory=list)
 
 

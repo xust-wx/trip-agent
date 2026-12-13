@@ -309,6 +309,41 @@ describe('TabsAndDrawers', () => {
     expect(text).toContain('危险DataURI')
   })
 
+  it('test_timeline_tab_renders_xiaohongshu_douyin_badges_and_snippets', () => {
+    const itinerary = makeItinerary()
+    itinerary.sources = [
+      {
+        title: '杭州两天一夜宝藏线路 - 小红书',
+        url: 'https://www.xiaohongshu.com/explore/hz-999',
+        platform: 'xiaohongshu',
+        snippet: '必去西湖曲院风荷与小河直街，晚饭推荐福缘居酒楼。',
+      },
+      {
+        title: '抖音杭州街头必吃老字号合集',
+        url: 'https://www.douyin.com/video/dy-888',
+        platform: 'douyin',
+        snippet: '河坊街片儿川与葱包桧值得一试，XSS <script>alert(1)</script> 仅纯文本。',
+      },
+    ]
+
+    const wrapper = mount(TimelineTab, {
+      props: {
+        itinerary,
+        selectedDayIndex: 0,
+        selectedPoiId: null,
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('小红书 / 抖音与攻略推荐摘要')
+    expect(text).toContain('小红书')
+    expect(text).toContain('抖音')
+    expect(text).toContain('必去西湖曲院风荷与小河直街')
+    expect(wrapper.findAll('[data-testid="source-platform-badge"]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="source-snippet"]')).toHaveLength(2)
+    expect(wrapper.html()).not.toContain('<script>')
+  })
+
   it('test_logistics_tab_quick_origin_fill_emits_patch_payload', async () => {
     const itinerary = makeItinerary()
     itinerary.request.origin_city = null
@@ -436,6 +471,8 @@ describe('TabsAndDrawers', () => {
     expect(amapLink.attributes('rel')).toBe('noopener noreferrer')
     expect(bookingLink.attributes('href')).toBe('https://hotels.ctrip.com/hotels/list?keyword=test')
     expect(wrapper.text()).toContain('具体房态与实时挂牌价以预订页为准')
+    expect(wrapper.text()).toContain('参考区间(非实时)')
+    expect(wrapper.text()).toContain('参考 ¥')
 
     // 即便未改城市名（同城重新提交），updating: true -> false 后也应自动收起表单
     await wrapper.find('[data-testid="edit-origin-btn"]').trigger('click')
@@ -818,5 +855,68 @@ describe('App workbench integration', () => {
     expect(wrapper.find('[role="dialog"][aria-label="运行观测抽屉"]').exists()).toBe(true)
 
     wrapper.unmount()
+  })
+
+  it('test_bug003_logistics_tab_includes_hotel_cost_and_scales_per_person_budget', () => {
+    const itinerary = makeItinerary()
+    itinerary.request.days = 3
+    itinerary.request.traveler_count = 3
+    itinerary.request.budget_cny = 1000
+    itinerary.request.budget_scope = 'per_person' // 有效总预算 = 1000 * 3 = 3000
+    itinerary.hotel_anchor!.estimated_cost_cny = 400
+    // 2 晚（days=2 in fixture）× ceil(3/2)=2 间 = 1600，或者由后端 metrics 下发
+    itinerary.metrics.estimated_hotel_cost_cny = 1600
+    itinerary.metrics.estimated_land_total_cny = 1835 // 含酒店 + 门票餐饮市内交通
+    itinerary.logistics!.estimated_intercity_cost_cny = 300 // 合计 2135 <= 3000
+
+    const wrapper = mount(LogisticsTab, {
+      props: { itinerary, updating: false },
+    })
+
+    expect(wrapper.get('[data-testid="cost-hotel-row"]').text()).toContain('¥1600')
+    expect(wrapper.get('[data-testid="logistics-grand-total"]').text()).toBe('¥2135')
+    const badge = wrapper.get('[data-testid="logistics-budget-badge"]')
+    expect(badge.text()).toContain('¥3000')
+    expect(badge.text()).toContain('人均 ¥1000')
+    expect(badge.classes().join(' ')).toContain('bg-[#ECFDF5]')
+  })
+
+  it('test_bug010_optimization_tab_uses_core_transit_min_consistently_with_baselines', () => {
+    const itinerary = makeItinerary()
+    itinerary.metrics.total_transit_min = 205
+    itinerary.metrics.core_transit_min = 123
+    itinerary.metrics.baseline_transit_min = 123
+    itinerary.metrics.transit_saved_percent = 0
+    itinerary.metrics.baselines = [
+      {
+        baseline_name: 'greedy_nearest_neighbor',
+        total_transit_min: 123,
+        avg_transit_per_stop_min: 41,
+        violation_count: 0,
+        grounded_rate: 1,
+      },
+    ]
+
+    const wrapper = mount(OptimizationTab, {
+      props: { itinerary, baselines: itinerary.metrics.baselines },
+    })
+
+    expect(wrapper.get('[data-testid="opt-current-core-transit"]').text()).toContain('123 分钟')
+    expect(wrapper.get('[data-testid="opt-meal-transit-note"]').text()).toContain('205 分钟')
+  })
+
+  it('test_bug011_timeline_tab_beautifies_amap_map_source_and_hides_empty_mock_placeholder', () => {
+    const itinerary = makeItinerary()
+    itinerary.sources = [
+      { type: 'map', provider: 'mock' },
+      { type: 'map', provider: 'amap_mcp' },
+    ]
+    const wrapper = mount(TimelineTab, {
+      props: { itinerary, selectedDayIndex: 0, selectedPoiId: null },
+    })
+    const text = wrapper.text()
+    expect(text).not.toContain('参考来源 1')
+    expect(text).not.toContain('纯文本来源')
+    expect(text).toContain('高德地图开放平台 POI 与路径规划数据')
   })
 })

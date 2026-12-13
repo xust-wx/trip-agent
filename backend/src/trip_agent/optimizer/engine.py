@@ -1239,6 +1239,22 @@ def compute_baselines(
     ]
 
 
+def _default_map_source(mode: str) -> dict[str, str]:
+    if mode == "amap_mcp":
+        return {
+            "type": "map",
+            "provider": mode,
+            "title": "高德地图开放平台 POI 与路径规划数据",
+            "url": "https://lbs.amap.com/",
+        }
+    return {
+        "type": "map",
+        "provider": mode,
+        "title": "TripAgent 内置国内 6 城真值地理与路网演示数据",
+        "url": "",
+    }
+
+
 def _compute_metrics(
     days: list[DayPlan],
     violations: list[ConstraintViolation],
@@ -1246,6 +1262,8 @@ def _compute_metrics(
     grounded_count: int,
     total_candidates: int | None,
     attraction_transit_min: int | None = None,
+    request: TripRequest | None = None,
+    hotel_anchor: GroundedPOI | None = None,
 ) -> ItineraryMetrics:
     eff_total_cand = total_candidates if total_candidates is not None else grounded_count
     eff_total_cand = max(eff_total_cand, grounded_count)
@@ -1273,17 +1291,36 @@ def _compute_metrics(
     else:
         saved_pct = None
 
+    hotel_cost = 0.0
+    ticket_cost = 0.0
+    meal_cost = 0.0
+    transit_cost = 0.0
+    land_total = 0.0
+    if request is not None:
+        breakdown = estimate_trip_cost(request, days, hotel_anchor=hotel_anchor)
+        hotel_cost = breakdown.hotel_cost_cny
+        ticket_cost = breakdown.ticket_cost_cny
+        meal_cost = breakdown.meal_cost_cny
+        transit_cost = breakdown.transit_cost_cny
+        land_total = breakdown.land_cost_cny
+
     return ItineraryMetrics(
         total_candidates=eff_total_cand,
         grounded_count=grounded_count,
         poi_grounded_rate=poi_grounded_rate,
         itinerary_grounded_rate=itinerary_grounded,
         total_transit_min=total_transit,
+        core_transit_min=core_transit,
         avg_transit_per_stop_min=avg_transit,
         total_distance_km=total_dist_km,
         violation_count=len(violations),
         baseline_transit_min=base_transit,
         transit_saved_percent=saved_pct,
+        estimated_hotel_cost_cny=hotel_cost,
+        estimated_ticket_cost_cny=ticket_cost,
+        estimated_meal_cost_cny=meal_cost,
+        estimated_transit_cost_cny=transit_cost,
+        estimated_land_total_cny=land_total,
         baselines=baselines,
     )
 
@@ -1643,6 +1680,8 @@ async def optimize_itinerary(
         grounded_count=len(active_pois),
         total_candidates=total_candidates,
         attraction_transit_min=attraction_transit_min,
+        request=request,
+        hotel_anchor=current_hotel,
     )
     itinerary = TripItinerary(
         request=request,
@@ -1651,7 +1690,7 @@ async def optimize_itinerary(
         weather=weather_days,
         violations=violations,
         metrics=metrics,
-        sources=[{"type": "map", "provider": map_service.mode}],
+        sources=[_default_map_source(map_service.mode)],
         summary_markdown=_build_summary_markdown(
             request, current_hotel, days, violations, meal_warnings
         ),
@@ -1711,68 +1750,106 @@ async def _retime_day_with_anchors(
             update={"from_poi_id": day.stops[-1].poi.poi_id, "to_poi_id": end_anchor.poi_id}
         )
 
-    cur_time = request.day_start_minute
-    total_transit = 0
-    total_dist = 0
-    new_stops: list[ScheduledStop] = []
+    base_visit_durs: list[int] = []
+    for orig in day.stops:
+        dur = orig.departure_minute - orig.arrival_minute - orig.wait_minute
+        if dur <= 0:
+            dur = orig.poi.suggested_duration_min
+        base_visit_durs.append(max(30, dur))
 
-    for idx, orig in enumerate(day.stops):
-        if idx == 0:
-            leg = first_leg
-            leg_dur = leg.duration_min if leg is not None else 0
-            leg_dist = leg.distance_m if leg is not None else 0
-        else:
-            leg = orig.transit_from_prev
-            if leg is not None:
-                leg_dur = leg.duration_min
-                leg_dist = leg.distance_m
+    def _simulate_stops(visit_durs: list[int]) -> tuple[list[ScheduledStop], int, int]:
+        cur_time = request.day_start_minute
+        total_transit = 0
+        total_dist = 0
+        stops_out: list[ScheduledStop] = []
+
+        for idx, orig in enumerate(day.stops):
+            if idx == 0:
+                leg = first_leg
+                leg_dur = leg.duration_min if leg is not None else 0
+                leg_dist = leg.distance_m if leg is not None else 0
             else:
-                leg_dur = max(0, orig.arrival_minute - day.stops[idx - 1].departure_minute)
-                leg_dist = 0
+                leg = orig.transit_from_prev
+                if leg is not None:
+                    leg_dur = leg.duration_min
+                    leg_dist = leg.distance_m
+                else:
+                    leg_dur = max(0, orig.arrival_minute - day.stops[idx - 1].departure_minute)
+                    leg_dist = 0
 
-        raw_arr = cur_time + leg_dur
-        open_min = orig.poi.open_window.open_minute
-        if orig.meal_slot == "lunch":
-            open_min = max(open_min, LUNCH_WINDOW[0])
-        elif orig.meal_slot == "dinner":
-            open_min = max(open_min, DINNER_WINDOW[0])
+            raw_arr = cur_time + leg_dur
+            open_min = orig.poi.open_window.open_minute
+            if orig.meal_slot == "lunch":
+                open_min = max(open_min, LUNCH_WINDOW[0])
+            elif orig.meal_slot == "dinner":
+                open_min = max(open_min, DINNER_WINDOW[0])
 
-        wait = max(0, open_min - raw_arr)
-        visit_dur = orig.departure_minute - orig.arrival_minute - orig.wait_minute
-        if visit_dur <= 0:
-            visit_dur = orig.poi.suggested_duration_min
-        raw_dep = raw_arr + wait + visit_dur
+            wait = max(0, open_min - raw_arr)
+            visit_dur = visit_durs[idx]
+            raw_dep = raw_arr + wait + visit_dur
 
-        close_min = orig.poi.open_window.close_minute
-        if orig.meal_slot == "lunch":
-            close_min = min(close_min, LUNCH_WINDOW[1])
-        elif orig.meal_slot == "dinner":
-            close_min = min(close_min, DINNER_WINDOW[1])
-        service_start = raw_arr + wait
-        min_reasonable_visit = max(45, int(visit_dur * 0.6))
-        if raw_dep > close_min and (close_min - service_start) >= min_reasonable_visit:
-            raw_dep = close_min
+            close_min = orig.poi.open_window.close_minute
+            if orig.meal_slot == "lunch":
+                close_min = min(close_min, LUNCH_WINDOW[1])
+            elif orig.meal_slot == "dinner":
+                close_min = min(close_min, DINNER_WINDOW[1])
+            service_start = raw_arr + wait
+            min_reasonable_visit = max(45, int(visit_dur * 0.6))
+            if raw_dep > close_min and (close_min - service_start) >= min_reasonable_visit:
+                raw_dep = close_min
 
-        arr = min(_MAX_DAY_MINUTE, max(0, raw_arr))
-        dep = min(_MAX_DAY_MINUTE, max(arr, raw_dep))
-        new_stops.append(
-            ScheduledStop(
-                poi=orig.poi.model_copy(deep=True),
-                arrival_minute=arr,
-                departure_minute=dep,
-                wait_minute=wait,
-                transit_from_prev=leg.model_copy(deep=True) if leg is not None else None,
-                meal_slot=orig.meal_slot,
-                notes=orig.notes,
+            arr = min(_MAX_DAY_MINUTE, max(0, raw_arr))
+            dep = min(_MAX_DAY_MINUTE, max(arr, raw_dep))
+            stops_out.append(
+                ScheduledStop(
+                    poi=orig.poi.model_copy(deep=True),
+                    arrival_minute=arr,
+                    departure_minute=dep,
+                    wait_minute=wait,
+                    transit_from_prev=leg.model_copy(deep=True) if leg is not None else None,
+                    meal_slot=orig.meal_slot,
+                    notes=orig.notes,
+                )
             )
-        )
-        cur_time = dep
-        total_transit += leg_dur
-        total_dist += leg_dist
+            cur_time = dep
+            total_transit += leg_dur
+            total_dist += leg_dist
 
-    if last_leg is not None:
-        total_transit += last_leg.duration_min
-        total_dist += last_leg.distance_m
+        if last_leg is not None:
+            total_transit += last_leg.duration_min
+            total_dist += last_leg.distance_m
+        return stops_out, total_transit, total_dist
+
+    working_durs = list(base_visit_durs)
+    new_stops, total_transit, total_dist = _simulate_stops(working_durs)
+
+    # 更换酒店锚点导致末段返程轻微超时时，在不删站点、不改顺序的前提下温和压缩停留时长
+    day_end_limit = _day_effective_end(request, day.day_index)
+    return_dur = last_leg.duration_min if last_leg is not None else 0
+    for _ in range(3):
+        if not new_stops:
+            break
+        overtime = (new_stops[-1].departure_minute + return_dur) - day_end_limit
+        if overtime <= 0:
+            break
+        trimmed_any = False
+        for idx in range(len(day.stops) - 1, -1, -1):
+            if overtime <= 0:
+                break
+            stop_orig = day.stops[idx]
+            min_floor = (
+                45 if stop_orig.meal_slot is not None else max(60, int(base_visit_durs[idx] * 0.7))
+            )
+            slack = max(0, working_durs[idx] - min_floor)
+            if slack <= 0:
+                continue
+            cut = min(slack, overtime)
+            working_durs[idx] -= cut
+            overtime -= cut
+            trimmed_any = True
+        if not trimmed_any:
+            break
+        new_stops, total_transit, total_dist = _simulate_stops(working_durs)
 
     updated = DayPlan(
         day_index=day.day_index,
@@ -1976,6 +2053,8 @@ def _finalize_replan_result(
         grounded_count=len(all_attractions),
         total_candidates=max(orig_itinerary.metrics.total_candidates, len(all_attractions)),
         attraction_transit_min=attraction_transit_min,
+        request=req,
+        hotel_anchor=hotel_anchor,
     )
     updated_itinerary = TripItinerary(
         request=req,
@@ -1985,7 +2064,7 @@ def _finalize_replan_result(
         weather=list(orig_itinerary.weather),
         violations=violations,
         metrics=metrics,
-        sources=list(orig_itinerary.sources) or [{"type": "map", "provider": map_service.mode}],
+        sources=list(orig_itinerary.sources) or [_default_map_source(map_service.mode)],
         summary_markdown=_build_summary_markdown(
             req, hotel_anchor, days, violations, meal_warnings
         ),

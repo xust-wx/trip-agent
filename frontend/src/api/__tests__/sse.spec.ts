@@ -1,6 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { consumeSseResponse, streamChat } from '../sse'
-import { ApiError, fetchHealth, getPreferences, listTrips } from '../client'
+import {
+  ApiError,
+  deletePreferences,
+  deleteTrip,
+  fetchHealth,
+  getPreferences,
+  listTrips,
+  parseApiError,
+  updateTripOrigin,
+} from '../client'
 import { USER_ID_STORAGE_KEY, getOrCreateUserId } from '../../utils/userId'
 import { parseSafeMarkdownLines, sanitizeExternalUrl } from '../../utils/safeRender'
 import type { SseEvent } from '../../types/api'
@@ -294,5 +303,77 @@ describe('SSE client, API client & safe renderer', () => {
       const e = err as ApiError
       return e.status === 500 && e.code === 'INVALID_SSE_FRAME'
     })
+  })
+
+  it('test_bug001_post_compat_routes_and_gateway_json_error_mapping', async () => {
+    const calls: Array<{ url: string; method: string }> = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+      calls.push({ url, method: init?.method ?? 'GET' })
+      return new Response(JSON.stringify({ deleted: true, thread_id: 'thr-1', origin_city: '南京', logistics: { origin_city: '南京', intercity_options: [], hub_transfer_tips: '', estimated_intercity_cost_cny: 0 }, itinerary: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    await deleteTrip('thr-1')
+    await updateTripOrigin('thr-1', { origin_city: '南京', save_to_preferences: true })
+    await deletePreferences()
+
+    expect(calls[0]).toEqual({ url: '/api/v1/trips/thr-1/delete', method: 'POST' })
+    expect(calls[1]).toEqual({ url: '/api/v1/trips/thr-1/origin', method: 'POST' })
+    expect(calls[2]).toEqual({ url: '/api/v1/profile/preferences/reset', method: 'POST' })
+
+    // 网关返回非业务 JSON（ModelScope AccessDenied）时应映射为清晰中文，不直接吐原始 JSON
+    const gatewayResp = new Response(
+      JSON.stringify({
+        RequestId: 'abc-123',
+        Code: 'AccessDenied',
+        Message: "unauthorized method 'DELETE'",
+      }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } },
+    )
+    const parsedErr = await parseApiError(gatewayResp)
+    expect(parsedErr.code).toBe('GATEWAY_ACCESS_DENIED')
+    expect(parsedErr.message).toContain('网关拦截')
+    expect(parsedErr.message).not.toContain('RequestId')
+  })
+
+  it('test_bug009_safe_markdown_parses_h4_hr_blockquote_table_code_italic_and_bold_links', () => {
+    const md = [
+      '#### 09:00-11:30 西湖漫步',
+      '---',
+      '> 说明：严格依据确定性排程生成，支持 `transit` 与 *慢游*。',
+      '| 日期 | 主题 | 参考花费 |',
+      '|---|---|---|',
+      '| Day 1 | **西湖环线** | **[携程查实时房价](https://hotels.ctrip.com/hotels/list?keyword=hz)** |',
+      '包含 **[危险脚本](javascript:alert(1))** 时不生成链接',
+    ].join('\n')
+
+    const lines = parseSafeMarkdownLines(md)
+    expect(lines.map((l) => l.kind)).toEqual(['h4', 'hr', 'blockquote', 'table', 'paragraph'])
+    expect(lines[2].segments.some((s) => s.type === 'code' && s.text === 'transit')).toBe(true)
+    expect(lines[2].segments.some((s) => s.type === 'italic' && s.text === '慢游')).toBe(true)
+
+    const tableLine = lines[3]
+    expect(tableLine.tableHeaders).toHaveLength(3)
+    expect(tableLine.tableRows).toHaveLength(1)
+    const boldLinkCell = tableLine.tableRows![0][2][0]
+    expect(boldLinkCell.type).toBe('bold')
+    if (boldLinkCell.type === 'bold') {
+      expect(boldLinkCell.children?.[0]).toEqual({
+        type: 'link',
+        text: '携程查实时房价',
+        href: 'https://hotels.ctrip.com/hotels/list?keyword=hz',
+      })
+    }
+
+    // 危险协议的加粗链接被清洗为纯文本，不含 link 节点
+    const dangerBold = lines[4].segments.find((s) => s.type === 'bold')
+    expect(dangerBold).toBeTruthy()
+    if (dangerBold && dangerBold.type === 'bold') {
+      expect(dangerBold.children?.some((c) => c.type === 'link')).toBe(false)
+      expect(dangerBold.text).toBe('危险脚本')
+    }
   })
 })

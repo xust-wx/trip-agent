@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   Calendar,
   Check,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-vue-next'
 import type {
   DateWindowOption,
+  DestinationOption,
   HITL1Payload,
   ResumeStreamRequest,
   WeatherConfidence,
@@ -33,28 +34,58 @@ const emit = defineEmits<{
 
 const selectedDestination = ref<string>('')
 const selectedStartDate = ref<string>('')
+const selectedDaysInput = ref<string | number>('')
 const originCity = ref<string>('')
 const reviseMessage = ref<string>('')
+
+const selectedDestinationOption = computed<DestinationOption | null>(() => {
+  const dests = props.payload.destinations ?? []
+  if (dests.length === 0) return null
+  return dests.find((opt) => opt.city === selectedDestination.value) ?? dests[0]
+})
+
+const activeDateWindows = computed<DateWindowOption[]>(() => {
+  const opt = selectedDestinationOption.value
+  if (opt?.date_windows && opt.date_windows.length > 0) {
+    return opt.date_windows
+  }
+  const fallbackWindows = props.payload.date_windows ?? []
+  if (opt?.best_window && props.payload.destinations.length > 1) {
+    const existsInFallback = fallbackWindows.some(
+      (w) => w.start_date === opt.best_window!.start_date && w.end_date === opt.best_window!.end_date,
+    )
+    if (!existsInFallback) {
+      return [opt.best_window]
+    }
+  }
+  return fallbackWindows
+})
 
 watch(
   () => props.payload,
   (next) => {
-    selectedDestination.value = next.destinations?.[0]?.city ?? ''
+    const firstOpt = next.destinations?.[0]
+    selectedDestination.value = firstOpt?.city ?? ''
     selectedStartDate.value =
+      firstOpt?.date_windows?.[0]?.start_date ??
       next.date_windows?.[0]?.start_date ??
-      next.destinations?.[0]?.best_window?.start_date ??
+      firstOpt?.best_window?.start_date ??
       ''
+    selectedDaysInput.value = ''
     originCity.value = next.suggested_origin_city ?? ''
     reviseMessage.value = ''
   },
   { immediate: true },
 )
 
-function selectDestination(city: string, bestWindow: DateWindowOption | null): void {
+function selectDestination(opt: DestinationOption): void {
   if (props.disabled) return
-  selectedDestination.value = city
-  if (bestWindow?.start_date && props.payload.destinations.length > 1) {
-    selectedStartDate.value = bestWindow.start_date
+  selectedDestination.value = opt.city
+  const preferredStart =
+    opt.date_windows?.[0]?.start_date ??
+    (props.payload.destinations.length > 1 ? opt.best_window?.start_date : undefined)
+  if (preferredStart) {
+    selectedStartDate.value = preferredStart
   }
 }
 
@@ -90,6 +121,10 @@ function handleConfirm(): void {
   }
   if (selectedStartDate.value.trim()) {
     req.start_date = selectedStartDate.value.trim()
+  }
+  const parsedDays = Number.parseInt(String(selectedDaysInput.value ?? '').trim(), 10)
+  if (Number.isFinite(parsedDays) && parsedDays >= 1 && parsedDays <= 14) {
+    req.days = parsedDays
   }
   if (originCity.value.trim()) {
     req.origin_city = originCity.value.trim()
@@ -146,7 +181,7 @@ function handleRevise(): void {
               ? 'border-[#0F766E] bg-[#F0FDFA]'
               : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#CBD5E1] hover:bg-white'
           "
-          @click="selectDestination(opt.city, opt.best_window)"
+          @click="selectDestination(opt)"
         >
           <div class="flex items-center justify-between gap-2">
             <span class="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F172A]">
@@ -192,14 +227,20 @@ function handleRevise(): void {
       </div>
     </div>
 
-    <!-- 日期窗口单选 -->
-    <div v-if="payload.date_windows.length > 0" class="mb-4 space-y-2">
-      <p class="text-xs font-semibold text-[#334155]">出行日期窗口</p>
+    <!-- 日期窗口单选（多城切换时自动联动当前城市的窗口列表） -->
+    <div v-if="activeDateWindows.length > 0" class="mb-4 space-y-2">
+      <p class="text-xs font-semibold text-[#334155]">
+        {{
+          selectedDestination && payload.destinations.length > 1
+            ? `${selectedDestination} · 出行日期窗口`
+            : '出行日期窗口'
+        }}
+      </p>
 
       <div class="space-y-2">
         <label
-          v-for="win in payload.date_windows"
-          :key="`${win.start_date}-${win.end_date}`"
+          v-for="win in activeDateWindows"
+          :key="`${selectedDestination}-${win.start_date}-${win.end_date}`"
           class="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition-colors"
           :class="
             selectedStartDate === win.start_date
@@ -253,21 +294,41 @@ function handleRevise(): void {
       </div>
     </div>
 
-    <!-- 出发城市（可选） -->
-    <div class="mb-4">
-      <label for="hitl1-origin" class="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[#334155]">
-        <Info class="h-3.5 w-3.5 text-[#475569]" aria-hidden="true" />
-        <span>出发城市（可选，用于计算高铁/航班接驳建议）</span>
-      </label>
-      <input
-        id="hitl1-origin"
-        v-model="originCity"
-        data-testid="hitl1-origin-input"
-        type="text"
-        :disabled="disabled"
-        placeholder="如：上海、杭州、北京"
-        class="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus-visible:border-[#0F766E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30 disabled:cursor-not-allowed disabled:bg-[#F1F5F9]"
-      />
+    <!-- 游玩天数与出发城市 -->
+    <div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div>
+        <label for="hitl1-days" class="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[#334155]">
+          <Calendar class="h-3.5 w-3.5 text-[#0F766E]" aria-hidden="true" />
+          <span>游玩天数（1-14天）</span>
+        </label>
+        <input
+          id="hitl1-days"
+          v-model="selectedDaysInput"
+          data-testid="hitl1-days-input"
+          type="number"
+          min="1"
+          max="14"
+          :disabled="disabled"
+          placeholder="默认按窗口"
+          class="tabular-nums w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus-visible:border-[#0F766E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30 disabled:cursor-not-allowed disabled:bg-[#F1F5F9]"
+        />
+      </div>
+
+      <div class="sm:col-span-2">
+        <label for="hitl1-origin" class="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[#334155]">
+          <Info class="h-3.5 w-3.5 text-[#475569]" aria-hidden="true" />
+          <span>出发城市（可选，用于计算高铁/航班接驳建议）</span>
+        </label>
+        <input
+          id="hitl1-origin"
+          v-model="originCity"
+          data-testid="hitl1-origin-input"
+          type="text"
+          :disabled="disabled"
+          placeholder="如：上海、杭州、北京"
+          class="w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus-visible:border-[#0F766E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/30 disabled:cursor-not-allowed disabled:bg-[#F1F5F9]"
+        />
+      </div>
     </div>
 
     <!-- 确认按钮 -->

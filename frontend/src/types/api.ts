@@ -40,6 +40,7 @@ export interface HealthResponse {
   }
   cache_stats: Record<string, CacheServiceStats>
   recovered_stale_runs: number
+  public_config?: Record<string, string>
 }
 
 export interface GeoPoint {
@@ -142,6 +143,7 @@ export interface DestinationOption {
   city: string
   reason: string
   best_window: DateWindowOption | null
+  date_windows?: DateWindowOption[]
   estimated_budget_cny: number | null
   highlights: string[]
 }
@@ -167,12 +169,18 @@ export interface ItineraryMetrics {
   poi_grounded_rate: number
   itinerary_grounded_rate: number
   total_transit_min: number
+  core_transit_min?: number | null
   avg_transit_per_stop_min: number
   total_distance_km: number
   violation_count: number
   baseline_transit_min: number | null
   transit_saved_percent: number | null
   baselines: BaselineMetrics[]
+  estimated_hotel_cost_cny?: number
+  estimated_ticket_cost_cny?: number
+  estimated_meal_cost_cny?: number
+  estimated_transit_cost_cny?: number
+  estimated_land_total_cny?: number
 }
 
 export interface TripRequest {

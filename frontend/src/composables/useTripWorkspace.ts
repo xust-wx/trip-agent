@@ -18,6 +18,7 @@ import {
   streamResume,
   type SseStreamHandlers,
 } from '../api/sse'
+import { setRuntimeAMapConfig } from '../utils/amapLoader'
 import type {
   BaselineMetrics,
   HealthResponse,
@@ -241,6 +242,9 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
         pendingInterrupt.value = null
         streamError.value = null
         if (isThreadSwitch) {
+          // restart_trip 切换到新子线程时清空旧城市消息残影，仅保留触发重开的当前用户消息
+          const lastMsg = messages.value[messages.value.length - 1]
+          messages.value = lastMsg && lastMsg.role === 'user' ? [lastMsg] : []
           nodeUpdates.value = []
           streamingText.value = ''
           latestTrace.value = null
@@ -688,6 +692,13 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
 
     if (healthResult.status === 'fulfilled') {
       health.value = healthResult.value
+      const pubCfg = healthResult.value.public_config
+      if (pubCfg && (pubCfg.amap_js_key || pubCfg.amap_security_js_code)) {
+        setRuntimeAMapConfig({
+          key: pubCfg.amap_js_key ?? '',
+          securityJsCode: pubCfg.amap_security_js_code ?? '',
+        })
+      }
     }
 
     const loadedTrips = tripsResult.status === 'fulfilled' ? tripsResult.value : trips.value
@@ -708,15 +719,17 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       return
     }
 
-    workspaceEpoch++
+    const myEpoch = ++workspaceEpoch
+    const previousMessages = [...messages.value]
     streamError.value = null
     nodeUpdates.value = []
     streamingText.value = ''
     latestTrace.value = null
     lastSeq.value = 0
     lastSeqRunId = null
-    messages.value = [...messages.value, { role: 'user', content: trimmed }]
+    messages.value = [...previousMessages, { role: 'user', content: trimmed }]
 
+    let receivedBackendEvent = false
     const targetThreadId = activeThreadId.value
     await runStreamLifecycle(
       (handlers) =>
@@ -725,10 +738,28 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
             message: trimmed,
             ...(targetThreadId ? { thread_id: targetThreadId } : {}),
           },
-          handlers,
+          {
+            ...handlers,
+            onEvent: (ev) => {
+              if (ev.type !== 'error') {
+                receivedBackendEvent = true
+              }
+              handlers.onEvent(ev)
+            },
+          },
         ),
       'primary',
     )
+
+    // 请求失败且未实际进入后端执行（如 409/422/网络异常）时，回滚乐观插入的用户消息气泡
+    if (
+      myEpoch === workspaceEpoch &&
+      !receivedBackendEvent &&
+      streamError.value !== null &&
+      messages.value.length === previousMessages.length + 1
+    ) {
+      messages.value = previousMessages
+    }
   }
 
   async function submitHitlResume(payload: ResumeStreamRequest): Promise<void> {
