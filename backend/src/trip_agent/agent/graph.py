@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import copy
+import datetime as dt
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -43,6 +44,7 @@ from trip_agent.agent.nodes_plan_synth import (
     synthesizer,
 )
 from trip_agent.agent.nodes_workers import (
+    _prefetch_fingerprint,
     dispatch_workers,
     dispatch_workers_node,
     hitl2_wait,
@@ -55,7 +57,7 @@ from trip_agent.agent.nodes_workers import (
     worker_pois,
     worker_restaurants,
 )
-from trip_agent.agent.state import GraphDependencies, TripGraphState
+from trip_agent.agent.state import GraphDependencies, HITL1PrefetchStore, TripGraphState
 from trip_agent.core.cache import SQLiteCache
 from trip_agent.core.config import Settings
 from trip_agent.llm import (
@@ -64,6 +66,7 @@ from trip_agent.llm import (
     LLMUsage,
     MockLLMClient,
     UsageCallback,
+    create_fast_llm_client,
     create_llm_client,
 )
 from trip_agent.mcp_client import MapService
@@ -78,7 +81,7 @@ from trip_agent.schemas import (
     UserPreferences,
 )
 from trip_agent.storage import AppDatabase, RunEventRecord, RunTraceRecord
-from trip_agent.tools import SearchService, WeatherService
+from trip_agent.tools import SearchService, WeatherService, parse_date_expression, shanghai_today
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -504,6 +507,7 @@ class TripSessionRunner:
         app_db: AppDatabase,
         checkpointer: AsyncSqliteSaver,
         llm_client: LLMClientProtocol | None = None,
+        fast_llm_client: LLMClientProtocol | None = None,
         map_service: MapService | None = None,
         weather_service: WeatherService | None = None,
         search_service: SearchService | None = None,
@@ -512,12 +516,25 @@ class TripSessionRunner:
         self.app_db = app_db
         self.checkpointer = checkpointer
         self._base_llm_client = llm_client
+        self._base_fast_llm_client = fast_llm_client
         self.map_service = map_service or MapService(settings=settings)
         self.weather_service = weather_service or WeatherService(
             settings=settings,
             map_service=self.map_service,
         )
         self.search_service = search_service or SearchService(settings=settings)
+        self._prefetch_store = HITL1PrefetchStore()
+        self._prefetch_tasks: set[asyncio.Task[Any]] = set()
+
+    async def aclose(self) -> None:
+        """取消并等待全部 HITL #1 后台预取任务退出，释放内存缓存。"""
+        tasks = [t for t in self._prefetch_tasks if not t.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._prefetch_tasks.clear()
+        self._prefetch_store.clear()
 
     def _caches_map(self) -> dict[str, SQLiteCache]:
         caches: dict[str, SQLiteCache] = {}
@@ -578,6 +595,18 @@ class TripSessionRunner:
             self.settings,
             on_usage=tracer.record_llm_usage,
         )
+        fast_base = self._base_fast_llm_client
+        if fast_base is None and self.settings.llm_fast_model.strip():
+            fast_base = create_fast_llm_client(self.settings)
+        scoped_fast = (
+            _bind_llm_for_run(
+                fast_base,
+                self.settings,
+                on_usage=tracer.record_llm_usage,
+            )
+            if fast_base is not None
+            else None
+        )
         deps = GraphDependencies(
             settings=self.settings,
             llm_client=scoped_llm,
@@ -586,8 +615,162 @@ class TripSessionRunner:
             search_service=self.search_service,
             app_db=self.app_db,
             tracer=tracer,
+            fast_llm_client=scoped_fast,
+            prefetch_store=self._prefetch_store,
         )
         return tracer, deps
+
+    def _maybe_schedule_hitl1_prefetch(
+        self,
+        *,
+        thread_id: str,
+        values: dict[str, Any],
+        interrupt_payload: dict[str, Any] | None,
+        run_id: str,
+    ) -> None:
+        intent = values.get("intent")
+        payload_dict = interrupt_payload or {}
+        destinations = list(payload_dict.get("destinations") or [])
+        dest_opts = list(values.get("destination_options") or [])
+        raw_dest = ""
+        if destinations and isinstance(destinations[0], dict):
+            raw_dest = str(destinations[0].get("city") or "")
+        if not raw_dest and dest_opts:
+            raw_dest = str(getattr(dest_opts[0], "city", "") or "")
+        if not raw_dest and isinstance(intent, TripIntent):
+            raw_dest = str(intent.destination or "")
+        dest = raw_dest.strip().removesuffix("市").removesuffix("特别行政区")
+        if not dest:
+            return
+        supported, _ = self.map_service.check_city_support(dest)
+        if not supported:
+            return
+
+        days = intent.days if isinstance(intent, TripIntent) and intent.days else 3
+        best_win_start = ""
+        if destinations and isinstance(destinations[0], dict):
+            bw = destinations[0].get("best_window")
+            if isinstance(bw, dict):
+                best_win_start = str(bw.get("start_date") or "")
+        payload_windows = list(payload_dict.get("date_windows") or [])
+        first_win_start = (
+            str(payload_windows[0].get("start_date") or "")
+            if payload_windows and isinstance(payload_windows[0], dict)
+            else ""
+        )
+        intent_start = (
+            str(intent.start_date or "")
+            if isinstance(intent, TripIntent)
+            and (intent.destination or "").strip().removesuffix("市") == dest
+            else ""
+        )
+        raw_start = (
+            best_win_start.strip()
+            or first_win_start.strip()
+            or intent_start.strip()
+            or (shanghai_today() + dt.timedelta(days=1)).isoformat()
+        )
+        try:
+            final_start = dt.date.fromisoformat(raw_start).isoformat()
+        except ValueError:
+            final_start = parse_date_expression(raw_start, days=days).window_start.isoformat()
+
+        pref_intent = intent if isinstance(intent, TripIntent) else TripIntent()
+        prefetch_req = TripRequest(
+            destination=dest,
+            origin_city=pref_intent.origin_city,
+            start_date=final_start,
+            days=days,
+            travelers=pref_intent.travelers,
+            traveler_count=pref_intent.traveler_count,
+            budget_cny=pref_intent.budget_cny,
+            budget_scope=pref_intent.budget_scope,
+            pace=pref_intent.pace,
+            must_visit=list(pref_intent.must_visit),
+            avoid=list(pref_intent.avoid),
+            preferences=list(pref_intent.preferences),
+            dietary_restrictions=list(pref_intent.dietary_restrictions),
+            hotel_name=pref_intent.hotel_name,
+            transport_mode=pref_intent.transport_mode,
+        )
+        weather_days = list(values.get("weather_days") or [])
+        fingerprint = _prefetch_fingerprint(prefetch_req)
+
+        async def _prefetch_job() -> None:
+            try:
+
+                async def _noop_emit(_evt: str, _payload: dict[str, Any]) -> None:
+                    return None
+
+                prefetch_tracer = TraceCollector(
+                    run_id=f"prefetch_{run_id}",
+                    thread_id=thread_id,
+                    caches=self._caches_map(),
+                    event_sink=_noop_emit,
+                )
+                scoped_llm = _bind_llm_for_run(
+                    self._base_llm_client,
+                    self.settings,
+                    on_usage=prefetch_tracer.record_llm_usage,
+                )
+                fast_base = self._base_fast_llm_client
+                if fast_base is None and self.settings.llm_fast_model.strip():
+                    fast_base = create_fast_llm_client(self.settings)
+                scoped_fast = (
+                    _bind_llm_for_run(
+                        fast_base,
+                        self.settings,
+                        on_usage=prefetch_tracer.record_llm_usage,
+                    )
+                    if fast_base is not None
+                    else None
+                )
+                # prefetch_store 传 None 防止内部 worker 递归等待自己 task
+                prefetch_deps = GraphDependencies(
+                    settings=self.settings,
+                    llm_client=scoped_llm,
+                    map_service=self.map_service,
+                    weather_service=self.weather_service,
+                    search_service=self.search_service,
+                    app_db=None,
+                    tracer=prefetch_tracer,
+                    fast_llm_client=scoped_fast,
+                    prefetch_store=None,
+                )
+                prefetch_state: TripGraphState = {
+                    "thread_id": thread_id,
+                    "trip_request": prefetch_req,
+                    "weather_days": weather_days,
+                }
+                poi_out, hotel_out, rest_out = await asyncio.gather(
+                    worker_pois(prefetch_state, prefetch_deps),
+                    worker_hotels(prefetch_state, prefetch_deps),
+                    worker_restaurants(prefetch_state, prefetch_deps),
+                )
+                self._prefetch_store.put(
+                    thread_id,
+                    dest,
+                    fingerprint=fingerprint,
+                    payloads={
+                        "worker_pois": poi_out,
+                        "worker_hotels": hotel_out,
+                        "worker_restaurants": rest_out,
+                    },
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "HITL1 background prefetch skipped (%s/%s): %s",
+                    thread_id,
+                    dest,
+                    exc,
+                )
+
+        task = asyncio.create_task(_prefetch_job())
+        self._prefetch_tasks.add(task)
+        task.add_done_callback(self._prefetch_tasks.discard)
+        self._prefetch_store.register_task(thread_id, dest, task)
 
     async def _get_thread_state(self, thread_id: str) -> Any:
         """构造只读图读取指定线程的 Checkpoint 状态快照。"""
@@ -1138,6 +1321,14 @@ class TripSessionRunner:
                         "trace": trace_summary.model_dump(),
                     },
                 )
+
+                if interrupt_type == "hitl1" and self.settings.enable_hitl1_prefetch:
+                    self._maybe_schedule_hitl1_prefetch(
+                        thread_id=thread_id,
+                        values=values,
+                        interrupt_payload=interrupt_payload,
+                        run_id=run_id,
+                    )
 
                 if final_status == "completed" and itinerary is not None and run_background_memory:
                     committed_msgs = list(values.get("committed_user_messages") or [])

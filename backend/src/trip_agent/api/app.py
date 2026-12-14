@@ -215,9 +215,18 @@ def create_app(
                 recovered_stale_runs=recovered_stale_runs,
             )
             cleanup_task = asyncio.create_task(_periodic_event_cleanup())
+            warmup_task = (
+                asyncio.create_task(effective_map.warmup_popular_cities())
+                if effective_settings.enable_cache_warmup
+                else None
+            )
             try:
                 yield
             finally:
+                if warmup_task is not None:
+                    warmup_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await warmup_task
                 cleanup_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await cleanup_task

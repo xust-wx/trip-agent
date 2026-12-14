@@ -420,6 +420,23 @@ class ItineraryMetrics(BaseModel):
     baselines: list[BaselineMetrics] = Field(default_factory=list)
 
 
+UnscheduledReason = Literal[
+    "capacity_limit",
+    "time_window",
+    "closed_day",
+    "return_buffer",
+    "other",
+]
+
+
+class UnscheduledPOI(BaseModel):
+    """因节奏容量、时间窗、闭馆日或返程缓冲未能排入正日程的备选景点。"""
+
+    poi: GroundedPOI
+    reason: UnscheduledReason = "other"
+    reason_detail: str = ""
+
+
 class TripItinerary(BaseModel):
     """最终输出的完整旅游规划方案。"""
 
@@ -427,6 +444,7 @@ class TripItinerary(BaseModel):
     hotel_anchor: GroundedPOI | None = None
     logistics: LogisticsAdvice | None = None
     days: list[DayPlan] = Field(default_factory=list)
+    unscheduled_pois: list[UnscheduledPOI] = Field(default_factory=list)
     weather: list[WeatherDay] = Field(default_factory=list)
     violations: list[ConstraintViolation] = Field(default_factory=list)
     metrics: ItineraryMetrics = Field(default_factory=ItineraryMetrics)

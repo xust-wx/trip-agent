@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 import time
 from typing import Any, Literal
 
@@ -16,6 +17,7 @@ from trip_agent.mcp_client.mock_provider import MockMapProvider, _estimate_leg
 from trip_agent.optimizer.clustering import (
     PACE_CAPACITY_MIN,
     DayContext,
+    _day_capacity_minutes,
     cluster_pois_into_days,
 )
 from trip_agent.optimizer.critic import (
@@ -38,12 +40,15 @@ from trip_agent.schemas import (
     GeoPoint,
     GroundedPOI,
     ItineraryMetrics,
+    PaceMode,
     POICandidate,
     ScheduledStop,
     TransitLeg,
     TransportMode,
     TripItinerary,
     TripRequest,
+    UnscheduledPOI,
+    UnscheduledReason,
     WeatherDay,
 )
 
@@ -77,6 +82,9 @@ class RepairStepOutcome(BaseModel):
     banned_restaurant_ids: list[str] = Field(default_factory=list)
 
 
+_PARENS_RE = re.compile(r"[（(]([^）)]+)[）)]")
+
+
 def _normalize_token(text: str) -> str:
     return "".join(text.split()).lower()
 
@@ -84,13 +92,27 @@ def _normalize_token(text: str) -> str:
 def _poi_matches_token(poi: GroundedPOI, norm_token: str) -> bool:
     if not norm_token:
         return False
-    poi_name = _normalize_token(poi.name)
-    poi_id = _normalize_token(poi.poi_id)
-    if norm_token == poi_id or norm_token == poi_name:
-        return True
-    return len(norm_token) >= 2 and (
-        norm_token in poi_name or (len(poi_name) >= 2 and poi_name in norm_token)
-    )
+    norm_no_parens = _normalize_token(_PARENS_RE.sub("", norm_token))
+    meta = poi.raw_metadata or {}
+    candidates = [
+        _normalize_token(poi.poi_id),
+        _normalize_token(poi.name),
+        _normalize_token(_PARENS_RE.sub("", poi.name)),
+        _normalize_token(str(meta.get("must_visit_alias") or "")),
+        _normalize_token(str(meta.get("rewritten_from") or "")),
+    ]
+    for cand in candidates:
+        if not cand:
+            continue
+        if norm_token == cand or (norm_no_parens and norm_no_parens == cand):
+            return True
+        if len(norm_token) >= 2 and (norm_token in cand or (len(cand) >= 2 and cand in norm_token)):
+            return True
+        if len(norm_no_parens) >= 2 and (
+            norm_no_parens in cand or (len(cand) >= 2 and cand in norm_no_parens)
+        ):
+            return True
+    return False
 
 
 def _is_must_visit(poi: GroundedPOI, must_tokens: list[str]) -> bool:
@@ -812,14 +834,16 @@ def _backfill_empty_buckets(
     day_contexts: list[DayContext],
     must_tokens: list[str],
     day_start_minute: int,
+    pace: PaceMode | None = None,
 ) -> bool:
-    """当存在空天且有合适景点或多余天站点时进行补位，防止无故生成空天。"""
+    """当存在空天且有合适景点或多余天站点时进行补位，防止无故生成空天并遵守容量上限。"""
     changed = False
     present_ids = {p.poi_id for bucket in buckets for p in bucket}
 
     for idx, ctx in enumerate(day_contexts):
         if buckets[idx] or (ctx.day_end_minute - day_start_minute) < 60:
             continue
+        day_cap = _day_capacity_minutes(ctx, pace) if pace is not None else 10**6
 
         unused_cands = [
             p
@@ -833,6 +857,7 @@ def _backfill_empty_buckets(
         if unused_cands:
             unused_cands.sort(
                 key=lambda p: (
+                    0 if p.suggested_duration_min <= day_cap else 1,
                     0 if (not ctx.is_rainy or p.indoor) else 1,
                     -p.priority,
                     -(p.rating or 0.0),
@@ -867,6 +892,7 @@ def _backfill_empty_buckets(
                 continue
             movable.sort(
                 key=lambda p: (
+                    0 if p.suggested_duration_min <= day_cap else 1,
                     0 if (not ctx.is_rainy or p.indoor) else 1,
                     1 if _is_must_visit(p, must_tokens) else 0,
                     p.priority,
@@ -895,20 +921,21 @@ def _backfill_empty_buckets(
     return changed
 
 
-def _enforce_relaxed_day_capacity(
+def _enforce_pace_day_capacity(
     buckets: list[list[GroundedPOI]],
     day_contexts: list[DayContext],
+    pace: PaceMode,
     must_tokens: list[str],
     day_start_minute: int,
-) -> bool:
-    """在慢节奏（relaxed）模式下确保每日景点累计时长不超过容量上限且不清空天数。"""
-    cap = PACE_CAPACITY_MIN["relaxed"]
-    changed = False
+) -> list[UnscheduledPOI]:
+    """按节奏档位强制执行每日景点时长上限：先跨天均衡迁移，放不下则移入未安排备选池。"""
+    dropped: list[UnscheduledPOI] = []
 
     for src_idx in range(len(buckets)):
+        day_cap = _day_capacity_minutes(day_contexts[src_idx], pace)
         while len(buckets[src_idx]) > 1:
             total_min = sum(p.suggested_duration_min for p in buckets[src_idx])
-            if total_min <= cap:
+            if total_min <= day_cap:
                 break
             optional = [p for p in buckets[src_idx] if not _is_must_visit(p, must_tokens)]
             if not optional:
@@ -928,8 +955,9 @@ def _enforce_relaxed_day_capacity(
                     continue
                 if not _poi_fits_day_window(victim, dst_ctx, day_start_minute):
                     continue
+                dst_cap = _day_capacity_minutes(dst_ctx, pace)
                 dst_load = sum(p.suggested_duration_min for p in buckets[dst_idx])
-                if dst_load + victim.suggested_duration_min > cap:
+                if dst_load + victim.suggested_duration_min > dst_cap:
                     continue
                 cand_key = (len(buckets[dst_idx]), dst_load, dst_idx)
                 if best_load is None or cand_key < best_load:
@@ -939,9 +967,39 @@ def _enforce_relaxed_day_capacity(
             buckets[src_idx].remove(victim)
             if target_idx is not None:
                 buckets[target_idx].append(victim)
-            changed = True
+            else:
+                dropped.append(
+                    UnscheduledPOI(
+                        poi=victim,
+                        reason="capacity_limit",
+                        reason_detail=(
+                            f"第 {day_contexts[src_idx].day_index} 天节奏容量上限为 "
+                            f"{day_cap} 分钟，未能并入其余天次，暂移入备选池"
+                        ),
+                    )
+                )
 
-    return changed
+    return dropped
+
+
+def _classify_tsptw_dropped(
+    poi: GroundedPOI,
+    day_contexts: list[DayContext],
+    request: TripRequest,
+) -> tuple[UnscheduledReason, str]:
+    available_days = [
+        ctx for ctx in day_contexts if (ctx.day_end_minute - request.day_start_minute) >= 60
+    ]
+    if available_days and all(ctx.weekday in poi.closed_weekdays for ctx in available_days):
+        return "closed_day", "行程所选日期均为该景点闭馆日，暂无法排入"
+    last_ctx = next((ctx for ctx in day_contexts if ctx.day_index == request.days), None)
+    if (
+        request.return_departure_minute is not None
+        and last_ctx is not None
+        and not _poi_fits_day_window(poi, last_ctx, request.day_start_minute)
+    ):
+        return "return_buffer", "受返程交通 90 分钟缓冲与当日营业时间窗限制未能排入"
+    return "time_window", "因当日游览总时长或开放时间窗约束未能排入正日程"
 
 
 def _repair_missing_must_visit(
@@ -1445,14 +1503,17 @@ def compute_single_repair_step(
             day_contexts,
             must_tokens,
             request.day_start_minute,
+            pace=request.pace,
         )
-    if request.pace == "relaxed":
-        directional_fix |= _enforce_relaxed_day_capacity(
-            buckets,
-            day_contexts,
-            must_tokens,
-            request.day_start_minute,
-        )
+    cap_dropped = _enforce_pace_day_capacity(
+        buckets,
+        day_contexts,
+        request.pace,
+        must_tokens,
+        request.day_start_minute,
+    )
+    if cap_dropped:
+        directional_fix = True
 
     new_sig = _buckets_signature(resolved_hotel, banned_set, buckets)
     if new_sig == prev_sig:
@@ -1504,6 +1565,7 @@ async def optimize_itinerary(
     max_repair_rounds: int = 2,
     initial_buckets: list[list[GroundedPOI]] | None = None,
     banned_restaurant_ids: set[str] | None = None,
+    recall_order_pois: list[GroundedPOI] | None = None,
 ) -> OptimizationResult:
     """Orchestrate hotel anchoring, clustering, TSPTW, meals, critic, and bounded repair."""
     t0 = time.perf_counter()
@@ -1534,6 +1596,7 @@ async def optimize_itinerary(
         matrix_is_estimated=is_estimated,
     )
     must_tokens = [_normalize_token(m) for m in request.must_visit if m.strip()]
+    capacity_dropped: list[UnscheduledPOI] = []
     if initial_buckets is not None:
         buckets = [list(bucket) for bucket in initial_buckets[: request.days]]
         if len(buckets) < request.days:
@@ -1549,17 +1612,23 @@ async def optimize_itinerary(
         )
         if active_pois and any(not b for b in buckets):
             _backfill_empty_buckets(
-                buckets, active_pois, day_contexts, must_tokens, request.day_start_minute
+                buckets,
+                active_pois,
+                day_contexts,
+                must_tokens,
+                request.day_start_minute,
+                pace=request.pace,
             )
-        if request.pace == "relaxed":
-            _enforce_relaxed_day_capacity(
-                buckets, day_contexts, must_tokens, request.day_start_minute
+        capacity_dropped.extend(
+            _enforce_pace_day_capacity(
+                buckets, day_contexts, request.pace, must_tokens, request.day_start_minute
             )
+        )
     distance_fn = _make_distance_fn(dist_m, dur_m, index_map, request.transport_mode)
 
     banned_restaurants: set[str] = set(banned_restaurant_ids or ())
     initial_restaurants = [r for r in candidate_restaurants if r.poi_id not in banned_restaurants]
-    days, _, meal_warnings, attraction_transit_min = await _build_all_days(
+    days, dropped_all, meal_warnings, attraction_transit_min = await _build_all_days(
         request=request,
         day_contexts=day_contexts,
         buckets=buckets,
@@ -1583,10 +1652,24 @@ async def optimize_itinerary(
         and any(not b for b in working_buckets)
         and not any(v.severity == "error" for v in violations)
         and _backfill_empty_buckets(
-            working_buckets, active_pois, day_contexts, must_tokens, request.day_start_minute
+            working_buckets,
+            active_pois,
+            day_contexts,
+            must_tokens,
+            request.day_start_minute,
+            pace=request.pace,
         )
     ):
-        days, _, meal_warnings, attraction_transit_min = await _build_all_days(
+        capacity_dropped.extend(
+            _enforce_pace_day_capacity(
+                working_buckets,
+                day_contexts,
+                request.pace,
+                must_tokens,
+                request.day_start_minute,
+            )
+        )
+        days, dropped_all, meal_warnings, attraction_transit_min = await _build_all_days(
             request=request,
             day_contexts=day_contexts,
             buckets=working_buckets,
@@ -1623,6 +1706,16 @@ async def optimize_itinerary(
         current_hotel = step.new_hotel
         working_buckets = step.working_buckets
         banned_restaurants = set(step.banned_restaurant_ids)
+        if initial_buckets is None:
+            capacity_dropped.extend(
+                _enforce_pace_day_capacity(
+                    working_buckets,
+                    day_contexts,
+                    request.pace,
+                    must_tokens,
+                    request.day_start_minute,
+                )
+            )
 
         if current_hotel is not None and current_hotel.poi_id not in index_map:
             core_pois, dist_m, dur_m, index_map, leg_source, est_flag = await _build_core_matrix(
@@ -1646,7 +1739,7 @@ async def optimize_itinerary(
         filtered_restaurants = [
             r for r in candidate_restaurants if r.poi_id not in banned_restaurants
         ]
-        days, _, meal_warnings, attraction_transit_min = await _build_all_days(
+        days, dropped_all, meal_warnings, attraction_transit_min = await _build_all_days(
             request=request,
             day_contexts=day_contexts,
             buckets=working_buckets,
@@ -1664,9 +1757,17 @@ async def optimize_itinerary(
     scheduled_attractions = _dedup_pois(
         [p for bucket in _extract_scenic_buckets(days) for p in bucket]
     )
+    scheduled_ids = {p.poi_id for p in scheduled_attractions}
+    recall_source = recall_order_pois if recall_order_pois is not None else active_pois
+    recall_ordered_scheduled = _dedup_pois(
+        [
+            *[p for p in recall_source if p.poi_id in scheduled_ids],
+            *scheduled_attractions,
+        ]
+    )
     baselines = compute_baselines(
         request=request,
-        pois=scheduled_attractions,
+        pois=recall_ordered_scheduled,
         dist_matrix=dist_m,
         dur_matrix=dur_m,
         index_map=index_map,
@@ -1683,10 +1784,26 @@ async def optimize_itinerary(
         request=request,
         hotel_anchor=current_hotel,
     )
+    unscheduled_pois: list[UnscheduledPOI] = []
+    seen_unscheduled_ids: set[str] = set()
+    for p in dropped_all:
+        if p.poi_id in scheduled_ids or p.poi_id in seen_unscheduled_ids:
+            continue
+        reason, reason_detail = _classify_tsptw_dropped(p, day_contexts, request)
+        unscheduled_pois.append(UnscheduledPOI(poi=p, reason=reason, reason_detail=reason_detail))
+        seen_unscheduled_ids.add(p.poi_id)
+    for item in capacity_dropped:
+        pid = item.poi.poi_id
+        if pid in scheduled_ids or pid in seen_unscheduled_ids:
+            continue
+        unscheduled_pois.append(item)
+        seen_unscheduled_ids.add(pid)
+
     itinerary = TripItinerary(
         request=request,
         hotel_anchor=current_hotel,
         days=days,
+        unscheduled_pois=unscheduled_pois,
         weather=weather_days,
         violations=violations,
         metrics=metrics,
@@ -2041,6 +2158,7 @@ def _finalize_replan_result(
     meal_warnings: list[str],
     map_service: MapService,
     t0: float,
+    unscheduled_pois: list[UnscheduledPOI] | None = None,
 ) -> OptimizationResult:
     violations = evaluate_itinerary(req, days, orig_itinerary.weather, hotel_anchor=hotel_anchor)
     baselines = compute_baselines(
@@ -2061,6 +2179,7 @@ def _finalize_replan_result(
         hotel_anchor=hotel_anchor,
         logistics=orig_itinerary.logistics,
         days=days,
+        unscheduled_pois=list(unscheduled_pois or []),
         weather=list(orig_itinerary.weather),
         violations=violations,
         metrics=metrics,
@@ -2301,6 +2420,7 @@ async def apply_partial_replan(
     must_visit_ids = _resolve_must_visit_ids(all_attractions, req.must_visit)
 
     rebuilt_days: dict[int, DayPlan] = {}
+    dropped_replan: list[GroundedPOI] = []
     meal_warnings: list[str] = []
     attraction_transit_min = 0
     for idx, fd in frozen_days.items():
@@ -2311,7 +2431,7 @@ async def apply_partial_replan(
             distance_fn=distance_fn,
         )
     for idx in sorted_affected:
-        day_plan, _, warns, core_transit = await _build_single_day_plan(
+        day_plan, dropped_day, warns, core_transit = await _build_single_day_plan(
             request=req,
             day_ctx=ctx_by_idx[idx],
             bucket=affected_buckets[idx],
@@ -2326,6 +2446,7 @@ async def apply_partial_replan(
             meal_preference=patch.meal_preference_override,
         )
         rebuilt_days[idx] = day_plan
+        dropped_replan.extend(dropped_day)
         meal_warnings.extend(warns)
         attraction_transit_min += core_transit
 
@@ -2333,6 +2454,16 @@ async def apply_partial_replan(
         rebuilt_days[idx] if idx in rebuilt_days else frozen_days[idx]
         for idx in range(1, req.days + 1)
     ]
+    final_scheduled_ids = {s.poi.poi_id for d in final_days for s in d.stops if s.meal_slot is None}
+    unscheduled_replan: list[UnscheduledPOI] = []
+    seen_unscheduled: set[str] = set()
+    for p in dropped_replan:
+        if p.poi_id in final_scheduled_ids or p.poi_id in seen_unscheduled:
+            continue
+        reason, reason_detail = _classify_tsptw_dropped(p, day_contexts, req)
+        unscheduled_replan.append(UnscheduledPOI(poi=p, reason=reason, reason_detail=reason_detail))
+        seen_unscheduled.add(p.poi_id)
+
     return _finalize_replan_result(
         orig_itinerary=itinerary,
         req=req,
@@ -2347,4 +2478,5 @@ async def apply_partial_replan(
         meal_warnings=meal_warnings,
         map_service=map_service,
         t0=t0,
+        unscheduled_pois=unscheduled_replan,
     )

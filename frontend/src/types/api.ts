@@ -205,11 +205,25 @@ export interface TripRequest {
   return_hub: string | null
 }
 
+export type UnscheduledReason =
+  | 'capacity_limit'
+  | 'time_window'
+  | 'closed_day'
+  | 'return_buffer'
+  | 'other'
+
+export interface UnscheduledPOI {
+  poi: GroundedPOI
+  reason: UnscheduledReason
+  reason_detail?: string
+}
+
 export interface TripItinerary {
   request: TripRequest
   hotel_anchor: GroundedPOI | null
   logistics: LogisticsAdvice | null
   days: DayPlan[]
+  unscheduled_pois?: UnscheduledPOI[]
   weather: WeatherDay[]
   violations: ConstraintViolation[]
   metrics: ItineraryMetrics

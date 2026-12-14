@@ -30,11 +30,31 @@ class Settings(BaseSettings):
         description="OpenAI 兼容接口 Base URL",
     )
     llm_model: str = Field(default="deepseek-chat", description="默认对话/规划模型名")
+    llm_fast_model: str = Field(
+        default="",
+        description="可选：结构化候选提取与别名改写专用的快速低价模型名（留空复用 llm_model）",
+    )
+    llm_fast_base_url: str = Field(
+        default="",
+        description="可选：快模型 Base URL（留空复用 llm_base_url）",
+    )
+    llm_fast_api_key: str = Field(
+        default="",
+        description="可选：快模型 API Key（留空复用 llm_api_key）",
+    )
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_mode: Literal["auto", "live", "mock"] = Field(
         default="auto",
         description="auto=有有效Key走真实LLM否则Mock; live=强制真实LLM; mock=强制离线Mock",
+    )
+    enable_hitl1_prefetch: bool = Field(
+        default=True,
+        description="是否在 HITL #1 等待用户确认期间后台预取首选城市候选池",
+    )
+    enable_cache_warmup: bool = Field(
+        default=False,
+        description="是否在服务端启动时后台预热热门城市地图与推荐缓存",
     )
 
     # 高德地图 MCP 配置

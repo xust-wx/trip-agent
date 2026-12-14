@@ -216,11 +216,14 @@ def _merge_sources(*groups: list[dict[str, str]]) -> list[dict[str, str]]:
 def _matches_tokens(poi: GroundedPOI, tokens: list[str]) -> bool:
     if not tokens:
         return False
+    meta = poi.raw_metadata or {}
     haystack = " ".join(
         [
             poi.name.lower(),
             poi.category.lower(),
-            str((poi.raw_metadata or {}).get("type", "")).lower(),
+            str(meta.get("type", "")).lower(),
+            str(meta.get("must_visit_alias", "")).lower(),
+            str(meta.get("rewritten_from", "")).lower(),
         ]
     )
     poi_name_low = poi.name.lower()
@@ -555,11 +558,51 @@ async def _ground_with_diag_compat(
     return grounded, attempts
 
 
+def _prefetch_fingerprint(req: TripRequest) -> tuple[Any, ...]:
+    return (
+        (req.start_date or "").strip(),
+        req.days,
+        req.pace,
+        req.budget_cny,
+        req.budget_scope,
+        (req.origin_city or "").strip(),
+        tuple(s.strip().lower() for s in req.must_visit if s.strip()),
+        tuple(s.strip().lower() for s in req.avoid if s.strip()),
+        (req.hotel_name or "").strip().lower(),
+        tuple(s.strip().lower() for s in req.dietary_restrictions if s.strip()),
+        tuple(s.strip().lower() for s in req.preferences if s.strip()),
+    )
+
+
+def _can_reuse_prefetch(state: TripGraphState) -> bool:
+    if state.get("revise_scope", "all") != "all":
+        return False
+    if state.get("hitl_revise_messages"):
+        return False
+    if state.get("poi_keywords") or state.get("hotel_keyword"):
+        return False
+    return int(state.get("pool_merge_count") or 0) <= 0
+
+
 async def worker_pois(state: TripGraphState, deps: GraphDependencies) -> dict[str, Any]:
     """Worker A：小红书/抖音等联网攻略召回 + 高德实体对齐 + 雨天室内与缺额补齐。"""
     async with _maybe_span(deps, "worker_pois", worker_id="worker_pois") as span_ctx:
         req = _require_trip_request(state)
         city = req.destination
+        thread_id = str(state.get("thread_id") or "")
+        if deps.prefetch_store is not None and thread_id and _can_reuse_prefetch(state):
+            prefetched = await deps.prefetch_store.get_for_worker(
+                thread_id,
+                city,
+                "worker_pois",
+                fingerprint=_prefetch_fingerprint(req),
+            )
+            if prefetched is not None:
+                span_ctx["summary"] = (
+                    f"city={city}, pois={len(prefetched.get('poi_pool', []))}, prefetch_hit=True"
+                )
+                return prefetched
+
         poi_keywords = list(state.get("poi_keywords") or [])
         hint_tokens = _dedupe_strs(poi_keywords, req.must_visit, req.preferences)
         weather_days = list(state.get("weather_days") or [])
@@ -620,22 +663,51 @@ async def worker_pois(state: TripGraphState, deps: GraphDependencies) -> dict[st
             f"{rain_hint}"
             f"{search_block}"
         )
-        cand_res = await deps.llm_client.complete_structured(
+        cand_res = await deps.structured_llm.complete_structured(
             _POI_RECALL_SYSTEM_PROMPT,
             user_prompt,
             CandidatePOIList,
         )
 
-        candidates = list(cand_res.candidates)
-        existing_names = {c.name.strip() for c in candidates}
-        for kw in _dedupe_strs(req.must_visit, poi_keywords):
-            if kw not in existing_names:
+        # 必去景点独立锚定通道（别名词典 -> 括号/后缀归一化 -> 近似核心匹配）
+        must_visit_names = _dedupe_strs(req.must_visit)
+        must_grounded_list: list[GroundedPOI] = []
+        must_failed_attempts: list[GroundingAttempt] = []
+        for mv in must_visit_names:
+            if hasattr(deps.map_service, "ground_must_visit_poi"):
+                mv_attempt = await deps.map_service.ground_must_visit_poi(mv, city)
+            else:
+                _, mv_attempts = await _ground_with_diag_compat(
+                    deps.map_service,
+                    [POICandidate(name=mv, category="scenic", priority=5)],
+                    city,
+                )
+                mv_attempt = mv_attempts[0]
+            if mv_attempt.grounded is not None:
+                must_grounded_list.append(mv_attempt.grounded)
+            else:
+                must_failed_attempts.append(mv_attempt)
+
+        must_matched_lower = {
+            mv.strip().lower()
+            for mv in must_visit_names
+            if _apply_avoid_and_must_visit(must_grounded_list, [mv], [])
+            and any(_matches_tokens(g, [mv.strip().lower()]) for g in must_grounded_list)
+        }
+        candidates = [
+            c for c in cand_res.candidates if c.name.strip().lower() not in must_matched_lower
+        ]
+        existing_names = {c.name.strip() for c in candidates} | {
+            g.name.strip() for g in must_grounded_list
+        }
+        for kw in _dedupe_strs(poi_keywords):
+            if kw not in existing_names and kw.lower() not in must_matched_lower:
                 candidates.append(POICandidate(name=kw, category="scenic", priority=5))
                 existing_names.add(kw)
 
         grounded_raw, attempts = await _ground_with_diag_compat(deps.map_service, candidates, city)
         cand_by_name = {c.name.strip().lower(): c for c in candidates if c.name.strip()}
-        grounded: list[GroundedPOI] = []
+        grounded: list[GroundedPOI] = list(must_grounded_list)
         for p in grounded_raw:
             matched_cand = cand_by_name.get(p.name.strip().lower())
             if matched_cand is None:
@@ -644,12 +716,13 @@ async def worker_pois(state: TripGraphState, deps: GraphDependencies) -> dict[st
                         matched_cand = cobj
                         break
             grounded.append(_inject_poi_candidate_meta(p, matched_cand))
+        grounded = _dedupe_pois(grounded)
 
-        # 自主改写重试微型工具循环（最多 2 轮）：仅针对核心候选/必去景点未命中项触发
+        # 自主改写重试微型工具循环（最多 2 轮）：优先包含独立通道未命中的必去景点与核心候选
         core_names = {s.strip().lower() for s in _dedupe_strs(req.must_visit, poi_keywords)}
         failed_core: list[GroundingAttempt] = []
         seen_failed_names: set[str] = set()
-        for att in attempts:
+        for att in [*must_failed_attempts, *attempts]:
             cname = att.candidate.name.strip()
             if att.grounded is not None or not cname:
                 continue
@@ -659,7 +732,10 @@ async def worker_pois(state: TripGraphState, deps: GraphDependencies) -> dict[st
                 failed_core.append(att)
         failed_core = failed_core[:5]
 
-        tried_names = {c.name.strip().lower() for c in candidates if c.name.strip()}
+        tried_names = {
+            *(c.name.strip().lower() for c in candidates if c.name.strip()),
+            *(mv.strip().lower() for mv in must_visit_names),
+        }
         for retry_round in range(2):
             if not failed_core:
                 break
@@ -677,7 +753,7 @@ async def worker_pois(state: TripGraphState, deps: GraphDependencies) -> dict[st
                 f"{search_block}"
             )
             try:
-                rewrite_batch = await deps.llm_client.complete_structured(
+                rewrite_batch = await deps.structured_llm.complete_structured(
                     _POI_REWRITE_SYSTEM_PROMPT,
                     rewrite_prompt,
                     POIRewriteBatch,
@@ -782,13 +858,22 @@ async def worker_pois(state: TripGraphState, deps: GraphDependencies) -> dict[st
                 extra_scenic = await deps.map_service.search_category_pois(city, "scenic", limit=10)
                 grounded = _dedupe_pois([*grounded, *extra_scenic])
 
-        total_candidates = max(len(candidates), len(grounded))
+        total_candidates = max(len(candidates) + len(must_visit_names), len(grounded))
         poi_pool = _apply_avoid_and_must_visit(grounded, req.must_visit, req.avoid)
+
+        must_visit_warnings: list[str] = []
+        for mv in must_visit_names:
+            if not any(_matches_tokens(p, [mv.strip().lower()]) for p in poi_pool):
+                must_visit_warnings.append(
+                    f"必去景点「{mv}」在高德地图暂未匹配到开放景区，请在下方修订或补充更准确的官方名称。"
+                )
+
         span_ctx["summary"] = f"city={city}, pois={len(poi_pool)}/{total_candidates}"
         return {
             "poi_pool": poi_pool,
             "total_candidates": total_candidates,
             "poi_sources": poi_sources,
+            "must_visit_warnings": must_visit_warnings,
         }
 
 
@@ -797,6 +882,21 @@ async def worker_hotels(state: TripGraphState, deps: GraphDependencies) -> dict[
     async with _maybe_span(deps, "worker_hotels", worker_id="worker_hotels") as span_ctx:
         req = _require_trip_request(state)
         city = req.destination
+        thread_id = str(state.get("thread_id") or "")
+        if deps.prefetch_store is not None and thread_id and _can_reuse_prefetch(state):
+            prefetched = await deps.prefetch_store.get_for_worker(
+                thread_id,
+                city,
+                "worker_hotels",
+                fingerprint=_prefetch_fingerprint(req),
+            )
+            if prefetched is not None:
+                span_ctx["summary"] = (
+                    f"city={city}, hotels={len(prefetched.get('hotel_pool', []))}, "
+                    "prefetch_hit=True"
+                )
+                return prefetched
+
         hotel_keyword = (state.get("hotel_keyword") or "").strip() or None
         preferred_name = (req.hotel_name or "").strip() or None
 
@@ -870,7 +970,7 @@ async def worker_hotels(state: TripGraphState, deps: GraphDependencies) -> dict[
                     f"{fail_reason} | 高德近似命中: {nearby_str or '暂无'}"
                 )
                 try:
-                    h_rewrite = await deps.llm_client.complete_structured(
+                    h_rewrite = await deps.structured_llm.complete_structured(
                         _POI_REWRITE_SYSTEM_PROMPT,
                         hotel_rewrite_prompt,
                         POIRewriteBatch,
@@ -950,7 +1050,7 @@ async def worker_hotels(state: TripGraphState, deps: GraphDependencies) -> dict[
             f"{search_block}"
         )
         try:
-            hotel_res = await deps.llm_client.complete_structured(
+            hotel_res = await deps.structured_llm.complete_structured(
                 _HOTEL_RECALL_SYSTEM_PROMPT,
                 hotel_prompt,
                 CandidateHotelList,
@@ -1063,6 +1163,20 @@ async def worker_restaurants(
     async with _maybe_span(deps, "worker_restaurants", worker_id="worker_restaurants") as span_ctx:
         req = _require_trip_request(state)
         city = req.destination
+        thread_id = str(state.get("thread_id") or "")
+        if deps.prefetch_store is not None and thread_id and _can_reuse_prefetch(state):
+            prefetched = await deps.prefetch_store.get_for_worker(
+                thread_id,
+                city,
+                "worker_restaurants",
+                fingerprint=_prefetch_fingerprint(req),
+            )
+            if prefetched is not None:
+                span_ctx["summary"] = (
+                    f"city={city}, restaurants={len(prefetched.get('restaurant_pool', []))}, "
+                    "prefetch_hit=True"
+                )
+                return prefetched
 
         pref_tokens = " ".join(req.preferences[:2]).strip()
         food_query = f"{city} 必吃美食 爆款餐厅 招牌菜 小红书 抖音 探店推荐 {pref_tokens}".strip()
@@ -1107,7 +1221,7 @@ async def worker_restaurants(
                 f"{format_search_results_for_prompt(merged_food_results)}"
             )
             try:
-                food_res = await deps.llm_client.complete_structured(
+                food_res = await deps.structured_llm.complete_structured(
                     _FOOD_RECALL_SYSTEM_PROMPT,
                     food_prompt,
                     CandidateRestaurantList,
@@ -1219,19 +1333,27 @@ async def pool_merger(state: TripGraphState, deps: GraphDependencies) -> dict[st
             list(state.get("food_sources") or []),
         )
         default_hotel_id = ranked_hotels[0].poi_id if ranked_hotels else None
+        must_visit_warnings = list(state.get("must_visit_warnings") or [])
         payload = HITL2Payload(
             pois=poi_pool,
             hotels=ranked_hotels,
             default_hotel_id=default_hotel_id,
             dietary_options=list(req.dietary_restrictions),
-            validation_errors=[],
+            validation_errors=must_visit_warnings,
         )
         merge_count = int(state.get("pool_merge_count") or 0) + 1
+        existing_recall_order = list(state.get("raw_recall_poi_order") or [])
+        seen_recall_ids = set(existing_recall_order)
+        merged_recall_order = [
+            *existing_recall_order,
+            *[p.poi_id for p in poi_pool if p.poi_id not in seen_recall_ids],
+        ]
         span_ctx["summary"] = (
             f"merge#{merge_count}: pois={len(poi_pool)}, hotels={len(ranked_hotels)}"
         )
         return {
             "hotel_pool": ranked_hotels,
+            "raw_recall_poi_order": merged_recall_order,
             "search_sources": merged_sources,
             "hitl2_payload": payload,
             "custom_poi_errors": [],

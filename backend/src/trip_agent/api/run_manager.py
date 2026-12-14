@@ -240,6 +240,8 @@ class RunManager:
             for task in remaining:
                 task.cancel()
             await asyncio.gather(*remaining, return_exceptions=True)
+        if hasattr(self.runner, "aclose"):
+            await self.runner.aclose()
 
     async def _ensure_cancelled_finalized(
         self,

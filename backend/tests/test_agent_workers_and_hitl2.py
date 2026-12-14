@@ -215,7 +215,12 @@ async def test_worker_disjoint_write_keys_and_domain_behaviors(tmp_path: Path) -
     r_out = await worker_restaurants(state, deps)
 
     # 严格不交写键检查（Ruling #3）
-    assert set(p_out.keys()) == {"poi_pool", "total_candidates", "poi_sources"}
+    assert set(p_out.keys()) == {
+        "poi_pool",
+        "total_candidates",
+        "poi_sources",
+        "must_visit_warnings",
+    }
     assert set(h_out.keys()) == {"hotel_pool", "hotel_sources"}
     assert set(r_out.keys()) == {"restaurant_pool", "logistics_advice", "food_sources"}
 

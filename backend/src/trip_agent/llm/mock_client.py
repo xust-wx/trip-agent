@@ -978,3 +978,23 @@ def create_llm_client(
     if resolved.effective_llm_mode == "live":
         return LLMClient(settings=resolved, on_usage=on_usage)
     return MockLLMClient(settings=resolved, on_usage=on_usage)
+
+
+def create_fast_llm_client(
+    settings: Settings | None = None,
+    on_usage: UsageCallback | None = None,
+) -> LLMClientProtocol | None:
+    """按需构造结构化抽取专用快模型客户端；未配置 LLM_FAST_MODEL 时返回 None 复用主模型。"""
+    resolved = settings or get_settings()
+    fast_model = resolved.llm_fast_model.strip()
+    if not fast_model:
+        return None
+    update_fields: dict[str, str] = {"llm_model": fast_model}
+    if resolved.llm_fast_base_url.strip():
+        update_fields["llm_base_url"] = resolved.llm_fast_base_url.strip()
+    if resolved.llm_fast_api_key.strip():
+        update_fields["llm_api_key"] = resolved.llm_fast_api_key.strip()
+    fast_settings = resolved.model_copy(update=update_fields)
+    if fast_settings.effective_llm_mode == "live":
+        return LLMClient(settings=fast_settings, on_usage=on_usage)
+    return MockLLMClient(settings=fast_settings, on_usage=on_usage)

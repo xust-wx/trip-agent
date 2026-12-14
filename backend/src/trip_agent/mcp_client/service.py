@@ -4,6 +4,7 @@ import asyncio
 import difflib
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
@@ -533,6 +534,124 @@ def _is_category_compatible(candidate_cat: POICategory, target_cat: POICategory)
     return True
 
 
+_SCENIC_ALIAS_MAP: dict[str, tuple[str, ...]] = {
+    "兵马俑": ("秦始皇帝陵博物院", "秦始皇兵马俑博物馆"),
+    "秦始皇兵马俑": ("秦始皇帝陵博物院", "秦始皇帝陵博物院(兵马俑)"),
+    "秦始皇帝陵博物院(兵马俑)": ("秦始皇帝陵博物院", "兵马俑"),
+    "大熊猫基地": ("成都大熊猫繁育研究基地",),
+    "熊猫基地": ("成都大熊猫繁育研究基地",),
+    "成都熊猫基地": ("成都大熊猫繁育研究基地",),
+    "灵隐寺": ("杭州灵隐寺", "灵隐飞来峰景区", "灵隐寺(飞来峰)"),
+    "灵隐寺飞来峰": ("杭州灵隐寺", "灵隐寺"),
+    "故宫": ("故宫博物院", "北京故宫博物院"),
+    "紫禁城": ("故宫博物院",),
+    "西湖": ("西湖风景名胜区", "杭州西湖风景名胜区"),
+    "国博": ("中国国家博物馆",),
+    "陕历博": ("陕西历史博物馆",),
+    "天坛": ("天坛公园",),
+    "颐和园": ("颐和园",),
+    "武侯祠": ("成都武侯祠博物馆", "武侯祠"),
+    "杜甫草堂": ("成都杜甫草堂博物馆", "杜甫草堂"),
+    "鼓浪屿": ("鼓浪屿风景名胜区", "鼓浪屿"),
+    "外滩": ("外滩", "上海外滩"),
+    "豫园": ("豫园",),
+    "钟楼": ("西安钟楼", "钟楼"),
+    "大雁塔": ("大雁塔", "大慈恩寺"),
+}
+
+
+POPULAR_WARMUP_CITIES: tuple[str, ...] = (
+    "北京",
+    "上海",
+    "杭州",
+    "成都",
+    "西安",
+    "厦门",
+    "广州",
+    "深圳",
+    "南京",
+    "苏州",
+    "重庆",
+    "武汉",
+    "长沙",
+    "青岛",
+    "大理",
+    "丽江",
+    "三亚",
+    "桂林",
+    "昆明",
+    "哈尔滨",
+    "珠海",
+    "洛阳",
+    "福州",
+    "天津",
+    "济南",
+    "沈阳",
+    "合肥",
+    "南昌",
+    "南宁",
+    "贵阳",
+)
+
+
+def _normalize_cache_city(city: str) -> str:
+    clean = re.sub(r"\s+", "", str(city or ""))
+    for suffix in ("特别行政区", "市"):
+        if len(clean) > len(suffix) and clean.endswith(suffix):
+            clean = clean[: -len(suffix)]
+            break
+    return clean.lower()
+
+
+def _normalize_cache_keywords(keywords: str) -> str:
+    s = str(keywords or "").replace("（", "(").replace("）", ")")
+    return " ".join(s.split()).lower()
+
+
+def _normalize_scenic_query_variants(name: str, city: str = "") -> list[str]:
+    """为必去景点生成归一化查询变体（原文 -> 别名词典 -> 去括号/去后缀）。"""
+    clean = str(name or "").strip()
+    if not clean:
+        return []
+
+    raw_list: list[str] = [clean]
+    compact = re.sub(r"\s+", "", clean)
+    no_parens = _PARENS_RE.sub("", clean).strip()
+    no_parens_compact = re.sub(r"\s+", "", no_parens)
+
+    for key in (clean, compact, no_parens, no_parens_compact):
+        if key in _SCENIC_ALIAS_MAP:
+            raw_list.extend(_SCENIC_ALIAS_MAP[key])
+
+    if no_parens and no_parens != clean:
+        raw_list.append(no_parens)
+    for inner in _PARENS_RE.findall(clean):
+        inner_clean = inner.strip()
+        if len(inner_clean) >= 2:
+            raw_list.append(inner_clean)
+            if inner_clean in _SCENIC_ALIAS_MAP:
+                raw_list.extend(_SCENIC_ALIAS_MAP[inner_clean])
+
+    stem = _GENERIC_SUFFIX_RE.sub("", no_parens).strip()
+    if len(stem) >= 2 and stem not in raw_list:
+        raw_list.append(stem)
+
+    city_clean = city.strip().removesuffix("市")
+    if city_clean and city_clean in clean and len(no_parens) > len(city_clean) + 1:
+        stripped_city = no_parens.removeprefix(city_clean).strip()
+        if len(stripped_city) >= 2:
+            raw_list.append(stripped_city)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in raw_list:
+        norm = item.strip()
+        if norm and norm.lower() not in seen:
+            seen.add(norm.lower())
+            deduped.append(norm)
+    return deduped
+
+
 def _normalize_poi_token(name: str, city: str = "") -> str:
     s = re.sub(r"\s+", "", name).lower()
     c = city.strip().removesuffix("市").removesuffix("特别行政区").lower()
@@ -542,10 +661,17 @@ def _normalize_poi_token(name: str, city: str = "") -> str:
 
 
 def _poi_name_similarity(query: str, target_name: str, city: str = "") -> float:
-    """计算候选名与高德真实 POI 名称的相似度（0.0~1.0），用于过滤模糊错配。"""
+    """计算候选名与高德真实 POI 名称的相似度（0.0~1.0），自动归一化括号别名。"""
     q_norm = _normalize_poi_token(query, city)
     if not q_norm or not target_name.strip():
         return 0.0
+
+    q_aliases = [_normalize_poi_token(m, city) for m in _PARENS_RE.findall(query)]
+    q_main = _normalize_poi_token(_PARENS_RE.sub("", query), city)
+    q_stem = _GENERIC_SUFFIX_RE.sub("", q_main)
+    query_forms = [
+        f for f in dict.fromkeys([q_norm, q_main, q_stem, *q_aliases]) if f and len(f) >= 2
+    ] or [q_norm]
 
     aliases = [_normalize_poi_token(m, city) for m in _PARENS_RE.findall(target_name)]
     main_raw = _PARENS_RE.sub("", target_name)
@@ -556,19 +682,20 @@ def _poi_name_similarity(query: str, target_name: str, city: str = "") -> float:
     stems = [v for v in (stem_norm, *aliases) if v and len(v) >= 2]
 
     best = 0.0
-    for variant in variants:
-        if q_norm == variant:
-            return 1.0
-        if len(q_norm) >= 2 and q_norm in variant:
-            best = max(best, 0.85)
-        best = max(best, difflib.SequenceMatcher(None, q_norm, variant).ratio())
+    for q_form in query_forms:
+        for variant in variants:
+            if q_form == variant:
+                return 1.0
+            if len(q_form) >= 2 and q_form in variant:
+                best = max(best, 0.85)
+            best = max(best, difflib.SequenceMatcher(None, q_form, variant).ratio())
 
-    for stem in stems:
-        if q_norm == stem:
-            return 1.0
-        if stem in q_norm:
-            best = max(best, len(stem) / len(q_norm))
-        best = max(best, difflib.SequenceMatcher(None, q_norm, stem).ratio())
+        for stem in stems:
+            if q_form == stem:
+                return 1.0
+            if stem in q_form:
+                best = max(best, len(stem) / len(q_form))
+            best = max(best, difflib.SequenceMatcher(None, q_form, stem).ratio())
     return best
 
 
@@ -1016,7 +1143,11 @@ class MapService:
         return await self.provider.list_tools()
 
     async def search_poi(self, keywords: str, city: str) -> list[dict[str, Any]]:
-        payload = {"provider": self.mode, "keywords": keywords.strip(), "city": city.strip()}
+        payload = {
+            "provider": self.mode,
+            "keywords": _normalize_cache_keywords(keywords),
+            "city": _normalize_cache_city(city),
+        }
         cached = await self.cache.get("poi_search", payload)
         if cached:
             return cached
@@ -1031,7 +1162,7 @@ class MapService:
         payload = {
             "provider": self.mode,
             "location": location.to_amap_str(),
-            "keywords": keywords.strip(),
+            "keywords": _normalize_cache_keywords(keywords),
             "radius_m": radius_m,
         }
         cached = await self.cache.get("poi_around", payload)
@@ -1045,7 +1176,7 @@ class MapService:
         return res
 
     async def geocode_city(self, city: str) -> GeoPoint | None:
-        payload = {"provider": self.mode, "city": city.strip()}
+        payload = {"provider": self.mode, "city": _normalize_cache_city(city)}
         cached = await self.cache.get("geocode_city", payload)
         if cached is not None:
             return GeoPoint.model_validate(cached)
@@ -1069,7 +1200,7 @@ class MapService:
         return res
 
     async def get_weather(self, city: str) -> list[WeatherDay]:
-        payload = {"provider": self.mode, "city": city.strip()}
+        payload = {"provider": self.mode, "city": _normalize_cache_city(city)}
         cached = await self.cache.get("weather", payload)
         if cached:
             return [WeatherDay.model_validate(item) for item in cached]
@@ -1090,7 +1221,7 @@ class MapService:
             "origin": origin.to_amap_str(),
             "destination": destination.to_amap_str(),
             "mode": mode,
-            "city": city.strip(),
+            "city": _normalize_cache_city(city),
         }
         cached = await self.cache.get("route", payload)
         if cached is not None:
@@ -1396,6 +1527,99 @@ class MapService:
         attempt = await self.ground_candidate_with_diagnostics(candidate, city)
         return attempt.grounded
 
+    async def ground_must_visit_poi(self, name: str, city: str) -> GroundingAttempt:
+        """必去景点独立锚定通道：别名词典 -> 括号/后缀归一化变体 -> 核心词兜底匹配。"""
+        clean = str(name or "").strip()
+        if not clean:
+            return GroundingAttempt(
+                candidate=POICandidate(name="", category="scenic", priority=5),
+                grounded=None,
+                failure_reason="no_hits",
+            )
+
+        variants = _normalize_scenic_query_variants(clean, city)
+        last_attempt: GroundingAttempt | None = None
+
+        for variant in variants:
+            cand = POICandidate(name=variant, category="scenic", priority=5)
+            attempt = await self.ground_candidate_with_diagnostics(cand, city)
+            if attempt.grounded is not None:
+                grounded = attempt.grounded
+                meta = dict(grounded.raw_metadata or {})
+                meta["must_visit_channel"] = True
+                if clean.lower() != grounded.name.strip().lower():
+                    meta.setdefault("must_visit_alias", clean)
+                enriched = grounded.model_copy(
+                    update={"priority": max(5, grounded.priority), "raw_metadata": meta}
+                )
+                return attempt.model_copy(update={"grounded": enriched})
+            if last_attempt is None:
+                last_attempt = attempt
+
+        # 兜底：若存在合规景点命中但因全称差异导致标准阈值略低，允许合理核心词包容匹配
+        for variant in variants[:3]:
+            try:
+                hits = await self.search_poi(keywords=variant, city=city)
+            except (AMapAPIError, httpx.HTTPError, TimeoutError, RuntimeError, OSError):
+                continue
+            v_core = _normalize_poi_token(_PARENS_RE.sub("", variant), city)
+            v_stem = _GENERIC_SUFFIX_RE.sub("", v_core)
+            best_item: dict[str, Any] | None = None
+            best_score = 0.0
+            for item in hits[:5]:
+                raw_name = str(item.get("name") or "")
+                raw_type = str(item.get("type") or "")
+                target_cat = infer_category(raw_type, fallback="scenic")
+                if not _is_category_compatible("scenic", target_cat):
+                    continue
+                if not is_valid_scenic_poi(raw_name, raw_type, target_cat, item):
+                    continue
+                t_core = _normalize_poi_token(_PARENS_RE.sub("", raw_name), city)
+                t_stem = _GENERIC_SUFFIX_RE.sub("", t_core)
+                sim = _poi_name_similarity(variant, raw_name, city=city)
+                core_overlap = (len(v_stem) >= 2 and v_stem in t_core) or (
+                    len(t_stem) >= 2 and t_stem in v_core
+                )
+                if sim >= 0.45 or (core_overlap and sim >= 0.35):
+                    score = sim + (0.2 if core_overlap else 0.0)
+                    if score > best_score:
+                        best_score = score
+                        best_item = item
+            if best_item is not None:
+                grounded_fb = await self._raw_to_grounded(
+                    raw_item=best_item,
+                    city=city,
+                    fallback_category="scenic",
+                    duration_min=90,
+                    fallback_cost=0.0,
+                    priority=5,
+                )
+                if grounded_fb is not None and is_valid_scenic_poi(
+                    grounded_fb.name,
+                    str((grounded_fb.raw_metadata or {}).get("type") or ""),
+                    grounded_fb.category,
+                    grounded_fb.raw_metadata,
+                ):
+                    meta = dict(grounded_fb.raw_metadata or {})
+                    meta["must_visit_channel"] = True
+                    if clean.lower() != grounded_fb.name.strip().lower():
+                        meta.setdefault("must_visit_alias", clean)
+                    enriched = grounded_fb.model_copy(update={"priority": 5, "raw_metadata": meta})
+                    return GroundingAttempt(
+                        candidate=POICandidate(name=clean, category="scenic", priority=5),
+                        grounded=enriched,
+                        failure_reason="ok",
+                        nearby_hits=last_attempt.nearby_hits if last_attempt else [],
+                    )
+
+        if last_attempt is not None:
+            return last_attempt
+        return GroundingAttempt(
+            candidate=POICandidate(name=clean, category="scenic", priority=5),
+            grounded=None,
+            failure_reason="no_hits",
+        )
+
     async def search_category_pois(
         self,
         city: str,
@@ -1403,7 +1627,18 @@ class MapService:
         keywords: str = "",
         limit: int = 6,
     ) -> list[GroundedPOI]:
-        """按大类（酒店/餐厅/景点）批量检索并对齐真实高分 POI。"""
+        """按大类（酒店/餐厅/景点）批量检索并对齐真实高分 POI（启用城市+类别级缓存）。"""
+        cache_payload = {
+            "provider": self.mode,
+            "city": _normalize_cache_city(city),
+            "category": category,
+            "keywords": _normalize_cache_keywords(keywords),
+            "limit": int(limit),
+        }
+        cached = await self.cache.get("category_pois", cache_payload)
+        if isinstance(cached, list) and cached:
+            return [GroundedPOI.model_validate(item) for item in cached]
+
         default_kw = {"hotel": "酒店", "food": "餐厅", "scenic": "景点"}[category]
         query = f"{keywords} {default_kw}".strip() if keywords else default_kw
         try:
@@ -1444,7 +1679,36 @@ class MapService:
             out.append(grounded)
             if len(out) >= limit:
                 break
+        if out:
+            await self.cache.set(
+                "category_pois",
+                cache_payload,
+                [item.model_dump() for item in out],
+            )
         return out
+
+    async def warmup_popular_cities(
+        self,
+        cities: Sequence[str] | None = None,
+        *,
+        categories: Sequence[Literal["hotel", "food", "scenic"]] = ("scenic", "hotel", "food"),
+    ) -> int:
+        """按城市 + 类别预热高频城市缓存，返回成功写入的条目总数。"""
+        targets = list(cities) if cities is not None else list(POPULAR_WARMUP_CITIES)
+        supported = self.provider.supported_cities()
+        if supported is not None:
+            supported_set = {_normalize_cache_city(c) for c in supported}
+            targets = [c for c in targets if _normalize_cache_city(c) in supported_set]
+
+        warmed = 0
+        for city in targets:
+            for category in categories:
+                try:
+                    items = await self.search_category_pois(city=city, category=category, limit=6)
+                    warmed += len(items)
+                except Exception:  # noqa: BLE001
+                    logger.warning("warmup_popular_cities skipped %s/%s", city, category)
+        return warmed
 
     async def ground_candidates_with_diagnostics(
         self, candidates: list[POICandidate], city: str

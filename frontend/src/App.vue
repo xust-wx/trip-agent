@@ -224,6 +224,15 @@ async function handleSendMessage(message: string): Promise<void> {
   await workspace.sendMessage(message)
 }
 
+async function handleReplaceUnscheduledPoi(payload: {
+  poiName: string
+  dayIndex: number
+}): Promise<void> {
+  await handleSendMessage(
+    `请将第${payload.dayIndex}天的一个非必去景点替换为「${payload.poiName}」`,
+  )
+}
+
 function handleComposerSubmit(): void {
   const clean = draftMessage.value.trim()
   if (!clean || workspace.isStreaming.value) return
@@ -468,6 +477,7 @@ function handleHitlFocusPoi(poiId: string): void {
                   :selected-poi-id="workspace.selectedPoiId.value"
                   @select-day="workspace.selectDay"
                   @select-poi="workspace.focusPoi"
+                  @replace-unscheduled-poi="handleReplaceUnscheduledPoi"
                 />
                 <LogisticsTab
                   v-else-if="activeTab === 'logistics'"
@@ -596,6 +606,7 @@ function handleHitlFocusPoi(poiId: string): void {
               :selected-poi-id="workspace.selectedPoiId.value"
               @select-day="workspace.selectDay"
               @select-poi="workspace.focusPoi"
+              @replace-unscheduled-poi="handleReplaceUnscheduledPoi"
             />
             <LogisticsTab
               v-else-if="activeTab === 'logistics'"

@@ -425,6 +425,8 @@ def _build_case_record(
         "attraction_transit_min": core_min,
         "recall_transit_min": recall_min,
         "greedy_transit_min": greedy_min,
+        "recall_violation_count": recall_b.violation_count if recall_b is not None else 0,
+        "greedy_violation_count": greedy_b.violation_count if greedy_b is not None else 0,
         "transit_saved_vs_recall_pct": saved_recall,
         "transit_saved_vs_greedy_pct": saved_greedy,
         "edit_intent_fulfilled": edit_intent_fulfilled,
@@ -619,6 +621,15 @@ def _summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
         if comparable_same_anchor
         else 0.0
     )
+    feasible_total_violations = sum(
+        r["error_violation_count"] + r["warning_violation_count"] for r in feasible_records
+    )
+    recall_total_violations = sum(
+        int(r.get("recall_violation_count", 0)) for r in feasible_records
+    )
+    greedy_total_violations = sum(
+        int(r.get("greedy_violation_count", 0)) for r in feasible_records
+    )
 
     return {
         "total_cases": total_cases,
@@ -652,6 +663,9 @@ def _summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
         "avg_core_transit_min": avg_core_transit,
         "avg_recall_transit_min": avg_recall_transit,
         "avg_greedy_transit_min": avg_greedy_transit,
+        "feasible_total_violations": feasible_total_violations,
+        "recall_total_violations": recall_total_violations,
+        "greedy_total_violations": greedy_total_violations,
         "avg_elapsed_ms": avg_elapsed_ms,
         "p95_elapsed_ms": p95_elapsed_ms,
         "max_elapsed_ms": max_elapsed_ms,
@@ -703,12 +717,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     )
     recall_detail = (
         f"{s['avg_transit_saved_vs_recall_pct']:+.2f}% "
-        f"({s['avg_core_transit_min']:.1f} vs {s['avg_recall_transit_min']:.1f} min; "
+        f"({s['avg_core_transit_min']:.1f} vs {s['avg_recall_transit_min']:.1f} min, "
+        f"基线含 {s.get('recall_total_violations', 0)} 处冲突; "
         f"all {feas_n} feasible: {s['all_feasible_saved_vs_recall_pct']:+.2f}%)"
     )
     greedy_detail = (
         f"{s['avg_transit_saved_vs_greedy_pct']:+.2f}% "
-        f"({s['avg_core_transit_min']:.1f} vs {s['avg_greedy_transit_min']:.1f} min; "
+        f"({s['avg_core_transit_min']:.1f} vs {s['avg_greedy_transit_min']:.1f} min, "
+        f"基线含 {s.get('greedy_total_violations', 0)} 处冲突; "
         f"all {feas_n} feasible: {s['all_feasible_saved_vs_greedy_pct']:+.2f}%)"
     )
     full_transit_detail = (

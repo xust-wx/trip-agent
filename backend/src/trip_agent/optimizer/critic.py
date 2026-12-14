@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 from dataclasses import dataclass
 
 from trip_agent.optimizer.meals import filter_restaurants_by_dietary
@@ -51,6 +52,9 @@ class CostBreakdown:
     high_med_confidence_ratio: float
 
 
+_PARENS_RE = re.compile(r"[（(]([^）)]+)[）)]")
+
+
 def _normalize_token(text: str) -> str:
     return "".join(text.split()).lower()
 
@@ -58,13 +62,27 @@ def _normalize_token(text: str) -> str:
 def _poi_matches_token(poi: GroundedPOI, norm_token: str) -> bool:
     if not norm_token:
         return False
-    poi_name = _normalize_token(poi.name)
-    poi_id = _normalize_token(poi.poi_id)
-    if norm_token == poi_id or norm_token == poi_name:
-        return True
-    return len(norm_token) >= 2 and (
-        norm_token in poi_name or (len(poi_name) >= 2 and poi_name in norm_token)
-    )
+    norm_no_parens = _normalize_token(_PARENS_RE.sub("", norm_token))
+    meta = poi.raw_metadata or {}
+    candidates = [
+        _normalize_token(poi.poi_id),
+        _normalize_token(poi.name),
+        _normalize_token(_PARENS_RE.sub("", poi.name)),
+        _normalize_token(str(meta.get("must_visit_alias") or "")),
+        _normalize_token(str(meta.get("rewritten_from") or "")),
+    ]
+    for cand in candidates:
+        if not cand:
+            continue
+        if norm_token == cand or (norm_no_parens and norm_no_parens == cand):
+            return True
+        if len(norm_token) >= 2 and (norm_token in cand or (len(cand) >= 2 and cand in norm_token)):
+            return True
+        if len(norm_no_parens) >= 2 and (
+            norm_no_parens in cand or (len(cand) >= 2 and cand in norm_no_parens)
+        ):
+            return True
+    return False
 
 
 def _is_must_visit(poi: GroundedPOI, must_tokens: list[str]) -> bool:

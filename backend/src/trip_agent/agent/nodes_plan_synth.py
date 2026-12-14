@@ -477,6 +477,14 @@ async def spatio_temporal_optimizer(
             pois = list(state.get("confirmed_pois") or state.get("poi_pool") or [])
             initial_buckets = state.get("working_buckets") or None
             banned_set = set(state.get("banned_restaurant_ids") or ())
+            raw_recall_order = list(state.get("raw_recall_poi_order") or [])
+            recall_order_pois: list[GroundedPOI] | None = None
+            if raw_recall_order and pois:
+                rank_map = {pid: idx for idx, pid in enumerate(raw_recall_order)}
+                recall_order_pois = sorted(
+                    pois,
+                    key=lambda p: rank_map.get(p.poi_id, len(raw_recall_order)),
+                )
 
             result = await optimize_itinerary(
                 request=req,
@@ -491,6 +499,7 @@ async def spatio_temporal_optimizer(
                 max_repair_rounds=0,
                 initial_buckets=initial_buckets,
                 banned_restaurant_ids=banned_set or None,
+                recall_order_pois=recall_order_pois,
             )
             out = _build_optimizer_state_update(
                 itinerary=result.itinerary,
@@ -1206,6 +1215,11 @@ def _build_synthesizer_prompt(
         for opt in logistics.intercity_options[:3]:
             lines.append(f"- 方案: {opt}")
 
+    if itinerary.unscheduled_pois:
+        lines.append("\n## 未能排入正日程的备选景点（请在攻略末尾简要提示原因）")
+        for item in itinerary.unscheduled_pois[:6]:
+            lines.append(f"- {item.poi.name}（原因：{item.reason_detail or item.reason}）")
+
     if extra_restaurants:
         lines.append("\n## 额外口碑美食与探店备选（高德已核验 · 优先推荐社媒高分爆款）")
         for rest in extra_restaurants[:6]:
@@ -1285,6 +1299,19 @@ async def synthesizer(state: TripGraphState, deps: GraphDependencies) -> dict[st
             extra_restaurants=pool_restaurants or None,
         )
 
+        # 先推送已确定性求解的行程骨架，使前端在长文本叙事完成前即可进入地图与时间轴交互
+        skeleton_itinerary = itinerary.model_copy(
+            update={
+                "logistics": logistics,
+                "sources": merged_sources,
+            }
+        )
+        if deps.tracer is not None:
+            await deps.tracer.emit_event(
+                "itinerary_updated",
+                {"itinerary": skeleton_itinerary.model_dump(), "is_skeleton": True},
+            )
+
         chunks: list[str] = []
         async for chunk in deps.llm_client.stream_text(_SYNTHESIZER_SYSTEM_PROMPT, user_prompt):
             if not chunk:
@@ -1304,7 +1331,7 @@ async def synthesizer(state: TripGraphState, deps: GraphDependencies) -> dict[st
         if deps.tracer is not None:
             await deps.tracer.emit_event(
                 "itinerary_updated",
-                {"itinerary": updated_itinerary.model_dump()},
+                {"itinerary": updated_itinerary.model_dump(), "is_skeleton": False},
             )
 
         span_ctx["summary"] = (

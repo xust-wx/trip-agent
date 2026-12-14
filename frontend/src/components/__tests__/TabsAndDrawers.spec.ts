@@ -1006,4 +1006,60 @@ describe('App workbench integration', () => {
 
     wrapper.unmount()
   })
+
+  it('test_optimization_tab_displays_baseline_violation_counts', () => {
+    const itinerary = makeItinerary()
+    const baselines: BaselineMetrics[] = [
+      {
+        baseline_name: 'recall_order',
+        total_transit_min: 190,
+        avg_transit_per_stop_min: 31.7,
+        violation_count: 3,
+        grounded_rate: 1.0,
+      },
+      {
+        baseline_name: 'greedy_nearest_neighbor',
+        total_transit_min: 165,
+        avg_transit_per_stop_min: 27.5,
+        violation_count: 0,
+        grounded_rate: 1.0,
+      },
+    ]
+
+    const wrapper = mount(OptimizationTab, {
+      props: { itinerary, baselines },
+    })
+    expect(wrapper.get('[data-testid="opt-baseline-violations"]').text()).toContain('含 3 处冲突')
+    expect(wrapper.text()).toContain('无冲突')
+  })
+
+  it('test_timeline_tab_renders_unscheduled_pois_and_emits_replace', async () => {
+    const itinerary = makeItinerary()
+    itinerary.unscheduled_pois = [
+      {
+        poi: makePoi({ poi_id: 'poi-alt', name: '宋城千古情' }),
+        reason: 'capacity_limit',
+        reason_detail: '第 1 天节奏容量上限为 330 分钟，暂移入备选池',
+      },
+    ]
+
+    const wrapper = mount(TimelineTab, {
+      props: {
+        itinerary,
+        selectedDayIndex: 1,
+        selectedPoiId: null,
+      },
+    })
+
+    const section = wrapper.get('[data-testid="unscheduled-pois-section"]')
+    expect(section.text()).toContain('宋城千古情')
+    expect(section.text()).toContain('节奏容量上限')
+    expect(section.text()).toContain('330 分钟')
+
+    await wrapper.get('[data-testid="replace-unscheduled-btn"]').trigger('click')
+    expect(wrapper.emitted('replace-unscheduled-poi')?.[0]?.[0]).toEqual({
+      poiName: '宋城千古情',
+      dayIndex: 1,
+    })
+  })
 })

@@ -224,7 +224,9 @@ async def test_e2e_entry_b_custom_poi_error_and_recovery_via_http(tmp_path: Path
                 },
             )
             itin_frames = [f for f in frames_ok if f["event"] == "itinerary_updated"]
-            assert len(itin_frames) == 1
+            assert len(itin_frames) == 2
+            assert itin_frames[0]["data"].get("is_skeleton") is True
+            assert itin_frames[-1]["data"].get("is_skeleton") is False
             assert any(f["event"] == "trace_completed" for f in frames_ok)
 
             detail_resp = await client.get(f"/api/v1/trips/{thread_id}", headers=headers)
@@ -294,8 +296,10 @@ async def test_e2e_partial_replan_freezes_unaffected_days_via_http(tmp_path: Pat
                 },
             )
             orig_itin_frames = [f for f in frames2 if f["event"] == "itinerary_updated"]
-            assert len(orig_itin_frames) == 1
-            orig_itinerary = orig_itin_frames[0]["data"]["itinerary"]
+            assert len(orig_itin_frames) == 2
+            assert orig_itin_frames[0]["data"].get("is_skeleton") is True
+            assert orig_itin_frames[-1]["data"].get("is_skeleton") is False
+            orig_itinerary = orig_itin_frames[-1]["data"]["itinerary"]
             assert len(orig_itinerary["days"]) == 3
             orig_day1 = orig_itinerary["days"][0]
             orig_day3 = orig_itinerary["days"][2]
@@ -310,9 +314,11 @@ async def test_e2e_partial_replan_freezes_unaffected_days_via_http(tmp_path: Pat
                 message="把第 2 天的雷峰塔去掉",
             )
             edit_itin_frames = [f for f in edit_frames if f["event"] == "itinerary_updated"]
-            assert len(edit_itin_frames) == 1
+            assert len(edit_itin_frames) == 2
+            assert edit_itin_frames[0]["data"].get("is_skeleton") is True
+            assert edit_itin_frames[-1]["data"].get("is_skeleton") is False
             assert any(f["event"] == "trace_completed" for f in edit_frames)
-            new_itinerary = edit_itin_frames[0]["data"]["itinerary"]
+            new_itinerary = edit_itin_frames[-1]["data"]["itinerary"]
             assert len(new_itinerary["days"]) == 3
 
             # 第 1 天与第 3 天 DayPlan 站点与时刻 100% 冻结不变

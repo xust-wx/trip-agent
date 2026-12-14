@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -200,6 +202,7 @@ class TripGraphState(TypedDict, total=False):
     hotel_keyword: str | None
     poi_keywords: list[str]
     poi_pool: list[GroundedPOI]
+    raw_recall_poi_order: list[str]
     hotel_pool: list[GroundedPOI]
     restaurant_pool: list[GroundedPOI]
     logistics_advice: LogisticsAdvice | None
@@ -210,6 +213,7 @@ class TripGraphState(TypedDict, total=False):
     custom_pois: list[str]
     custom_hotel: str | None
     custom_poi_errors: list[str]
+    must_visit_warnings: list[str]
     hitl2_payload: HITL2Payload | None
     hitl2_decision: HITL2ResumeInput | None
 
@@ -242,6 +246,123 @@ class TripGraphState(TypedDict, total=False):
     error_message: str | None
 
 
+def _normalize_prefetch_city(city: str) -> str:
+    clean = "".join(str(city or "").split())
+    for suffix in ("特别行政区", "市"):
+        if len(clean) > len(suffix) and clean.endswith(suffix):
+            clean = clean[: -len(suffix)]
+            break
+    return clean.lower()
+
+
+class HITL1PrefetchStore:
+    """HITL #1 等待期间的内存态候选预取存储（TTL 隔离 + 任务并发合并 + LRU 上限）。"""
+
+    def __init__(self, *, ttl_seconds: float = 600.0, max_entries: int = 32) -> None:
+        self._ttl_seconds = ttl_seconds
+        self._max_entries = max_entries
+        self._entries: dict[tuple[str, str], dict[str, Any]] = {}
+        self._tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
+
+    def _prune_expired(self) -> None:
+        now = time.monotonic()
+        expired = [
+            key
+            for key, val in self._entries.items()
+            if (now - float(val.get("ts", 0.0))) > self._ttl_seconds
+        ]
+        for key in expired:
+            self._entries.pop(key, None)
+
+    def register_task(
+        self,
+        thread_id: str,
+        city: str,
+        task: asyncio.Task[Any],
+    ) -> None:
+        key = (thread_id, _normalize_prefetch_city(city))
+        self._tasks[key] = task
+
+        def _on_done(done_task: asyncio.Task[Any]) -> None:
+            if self._tasks.get(key) is done_task:
+                self._tasks.pop(key, None)
+
+        task.add_done_callback(_on_done)
+
+    def put(
+        self,
+        thread_id: str,
+        city: str,
+        *,
+        fingerprint: tuple[Any, ...],
+        payloads: dict[str, dict[str, Any]],
+    ) -> None:
+        self._prune_expired()
+        key = (thread_id, _normalize_prefetch_city(city))
+        if key not in self._entries and len(self._entries) >= self._max_entries:
+            oldest_key = min(
+                self._entries,
+                key=lambda k: float(self._entries[k].get("ts", 0.0)),
+            )
+            self._entries.pop(oldest_key, None)
+        self._entries[key] = {
+            "ts": time.monotonic(),
+            "fingerprint": fingerprint,
+            "payloads": payloads,
+        }
+
+    async def get_for_worker(
+        self,
+        thread_id: str,
+        city: str,
+        worker_key: str,
+        *,
+        fingerprint: tuple[Any, ...],
+        wait_timeout_seconds: float = 20.0,
+    ) -> dict[str, Any] | None:
+        norm_city = _normalize_prefetch_city(city)
+        if not thread_id or not norm_city:
+            return None
+        key = (thread_id, norm_city)
+        self._prune_expired()
+
+        entry = self._entries.get(key)
+        if entry is None:
+            inflight = self._tasks.get(key)
+            if inflight is not None and not inflight.done():
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(inflight),
+                        timeout=wait_timeout_seconds,
+                    )
+                except (TimeoutError, asyncio.CancelledError, RuntimeError):
+                    return None
+                self._prune_expired()
+                entry = self._entries.get(key)
+
+        if entry is None:
+            return None
+        if entry.get("fingerprint") != fingerprint:
+            return None
+        worker_payload = (entry.get("payloads") or {}).get(worker_key)
+        return dict(worker_payload) if isinstance(worker_payload, dict) else None
+
+    def invalidate_thread(self, thread_id: str) -> None:
+        for k in [k for k in self._entries if k[0] == thread_id]:
+            self._entries.pop(k, None)
+        for k in [k for k in self._tasks if k[0] == thread_id]:
+            task = self._tasks.pop(k, None)
+            if task is not None and not task.done():
+                task.cancel()
+
+    def clear(self) -> None:
+        for task in list(self._tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._tasks.clear()
+        self._entries.clear()
+
+
 @dataclass(slots=True)
 class GraphDependencies:
     """图节点运行时注入的非序列化外部依赖集合。"""
@@ -253,3 +374,10 @@ class GraphDependencies:
     search_service: SearchService
     app_db: AppDatabase | None = None
     tracer: TraceCollector | None = None
+    fast_llm_client: LLMClientProtocol | None = None
+    prefetch_store: HITL1PrefetchStore | None = None
+
+    @property
+    def structured_llm(self) -> LLMClientProtocol:
+        """结构化候选提取与别名改写优先使用快模型，未配置时平滑回退主模型。"""
+        return self.fast_llm_client or self.llm_client

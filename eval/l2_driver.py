@@ -737,6 +737,8 @@ async def _check_assertions(
 
 
 async def _close_runner_resources(runner: TripSessionRunner) -> None:
+    if hasattr(runner, "aclose"):
+        await runner.aclose()
     provider = getattr(runner.map_service, "provider", None)
     aclose = getattr(provider, "aclose", None)
     if callable(aclose):

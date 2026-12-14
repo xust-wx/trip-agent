@@ -136,9 +136,17 @@ const savedPctLabel = computed<string | null>(() => {
           <div v-for="b in effectiveBaselines" :key="b.baseline_name" class="space-y-1">
             <div class="flex items-center justify-between gap-2 text-[13px]">
               <span class="text-[var(--color-ink-700)]">{{ b.baseline_name }}</span>
-              <span class="font-mono-id tabular-nums text-xs text-[var(--color-ink-500)]">
-                {{ b.total_transit_min }} 分钟
-              </span>
+              <div class="font-mono-id tabular-nums flex items-center gap-1.5 text-xs">
+                <span class="text-[var(--color-ink-500)]">{{ b.total_transit_min }} 分钟</span>
+                <span
+                  v-if="b.violation_count > 0"
+                  data-testid="opt-baseline-violations"
+                  class="text-[var(--color-vermilion-600)]"
+                >
+                  · 含 {{ b.violation_count }} 处冲突
+                </span>
+                <span v-else class="text-[var(--color-moss-600)]">· 无冲突</span>
+              </div>
             </div>
 
             <div class="h-3 w-full overflow-hidden rounded-[2px] bg-[var(--color-paper-100)]">

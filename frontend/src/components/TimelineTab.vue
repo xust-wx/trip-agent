@@ -16,6 +16,8 @@ import type {
   ScheduledStop,
   TransportMode,
   TripItinerary,
+  UnscheduledPOI,
+  UnscheduledReason,
   WeatherDay,
 } from '../types/api'
 import { detectSourcePlatform, sanitizeExternalUrl, type SourcePlatformMeta } from '../utils/safeRender'
@@ -37,7 +39,29 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'select-day', dayIndex: number): void
   (e: 'select-poi', poiId: string, dayIndex: number): void
+  (e: 'replace-unscheduled-poi', payload: { poiName: string; dayIndex: number }): void
 }>()
+
+const unscheduledPois = computed<UnscheduledPOI[]>(() => props.itinerary?.unscheduled_pois ?? [])
+
+const replaceTargetDayIndex = computed<number>(
+  () => activeDay.value?.day_index ?? props.itinerary?.days[0]?.day_index ?? 1,
+)
+
+function unscheduledReasonLabel(reason: UnscheduledReason): string {
+  switch (reason) {
+    case 'capacity_limit':
+      return '节奏容量上限'
+    case 'time_window':
+      return '时间窗冲突'
+    case 'closed_day':
+      return '目标日闭馆'
+    case 'return_buffer':
+      return '返程缓冲限制'
+    default:
+      return '约束限制'
+  }
+}
 
 const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
 
@@ -424,6 +448,54 @@ const hasSocialSource = computed<boolean>(() =>
           随行笔录
         </h3>
         <SafeMarkdown :content="itinerary.summary_markdown" variant="compact" />
+      </section>
+
+      <!-- 未能安排的备选景点 -->
+      <section
+        v-if="!props.compactInStrip && unscheduledPois.length > 0"
+        data-testid="unscheduled-pois-section"
+        class="border-t border-dashed border-[var(--color-paper-300)] pt-4"
+        aria-label="未能安排的备选景点"
+      >
+        <h3 class="font-serif-journal mb-2.5 text-sm font-semibold text-[var(--color-ink-900)]">
+          未能安排的备选景点
+        </h3>
+        <ul class="space-y-2 text-xs">
+          <li
+            v-for="item in unscheduledPois"
+            :key="item.poi.poi_id"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-3 py-2"
+          >
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-serif-journal font-semibold text-[var(--color-ink-900)]">
+                  {{ item.poi.name }}
+                </span>
+                <span
+                  class="rounded-[2px] border border-[var(--color-ochre-500)]/50 bg-[var(--color-paper-100)] px-1.5 py-0.5 text-[11px] text-[var(--color-ink-700)]"
+                >
+                  {{ unscheduledReasonLabel(item.reason) }}
+                </span>
+              </div>
+              <p v-if="item.reason_detail" class="text-[11px] text-[var(--color-ink-500)]">
+                {{ item.reason_detail }}
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="replace-unscheduled-btn"
+              class="shrink-0 cursor-pointer rounded-[2px] border border-[var(--color-ink-900)] bg-[var(--color-paper-50)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+              @click="
+                emit('replace-unscheduled-poi', {
+                  poiName: item.poi.name,
+                  dayIndex: replaceTargetDayIndex,
+                })
+              "
+            >
+              替换第 {{ replaceTargetDayIndex }} 天
+            </button>
+          </li>
+        </ul>
       </section>
 
       <!-- 参考来源 -->
