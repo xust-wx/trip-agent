@@ -272,6 +272,30 @@ function getPriceConfidenceLabel(confidence: PriceConfidence): string {
   return '待核实'
 }
 
+function getAnchorChainBrand(): string | null {
+  const meta = props.itinerary?.hotel_anchor?.raw_metadata ?? {}
+  const brand = typeof meta.chain_brand === 'string' ? meta.chain_brand.trim() : ''
+  if (brand) return `连锁 · ${brand}`
+  if (meta.is_chain_hotel === true) return '连锁酒店'
+  return null
+}
+
+function getAnchorRatingDisplay(): string {
+  const hotel = props.itinerary?.hotel_anchor
+  if (!hotel) return '—'
+  const meta = hotel.raw_metadata ?? {}
+  const ratingSource = typeof meta.rating_source === 'string' ? meta.rating_source : ''
+  const ctripRating = typeof meta.ctrip_rating === 'number' ? meta.ctrip_rating : null
+  if (ratingSource === 'ctrip' || ctripRating !== null) {
+    const val = ctripRating ?? hotel.rating
+    return val != null ? `携程 ${val.toFixed(1)}` : '携程推荐'
+  }
+  if (ratingSource === 'amap') {
+    return '待查携程评分'
+  }
+  return hotel.rating != null ? hotel.rating.toFixed(1) : '—'
+}
+
 function handleOriginSubmit(): void {
   const city = originInput.value.trim()
   if (!city || props.updating) return
@@ -453,7 +477,13 @@ function handleOriginSubmit(): void {
                 </h4>
                 <span class="font-mono-id tabular-nums inline-flex items-center gap-0.5 text-xs text-[var(--color-ink-700)]">
                   <Star class="h-3 w-3 text-[var(--color-ochre-500)]" :stroke-width="1.5" aria-hidden="true" />
-                  <span>{{ itinerary.hotel_anchor.rating != null ? itinerary.hotel_anchor.rating.toFixed(1) : '—' }}</span>
+                  <span>{{ getAnchorRatingDisplay() }}</span>
+                </span>
+                <span
+                  v-if="getAnchorChainBrand()"
+                  class="rounded-[2px] border border-[var(--color-indigo-500)]/40 bg-[var(--color-paper-100)] px-1.5 py-0.5 text-[11px] text-[var(--color-indigo-700)]"
+                >
+                  {{ getAnchorChainBrand() }}
                 </span>
               </div>
               <p class="text-xs text-[var(--color-ink-500)]">
@@ -502,18 +532,6 @@ function handleOriginSubmit(): void {
             <span class="font-hand-journal text-[var(--color-ink-500)]">具体房态与实时挂牌价以预订页为准</span>
             <div class="flex items-center gap-3">
               <a
-                v-if="hotelLinks.amapUrl"
-                :href="hotelLinks.amapUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                referrerpolicy="no-referrer"
-                data-testid="hotel-amap-link"
-                class="inline-flex items-center gap-1 font-medium text-[var(--color-indigo-700)] underline underline-offset-2 hover:text-[var(--color-indigo-500)]"
-              >
-                <span>高德地图详情</span>
-                <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
-              </a>
-              <a
                 v-if="hotelLinks.bookingUrl"
                 :href="hotelLinks.bookingUrl"
                 target="_blank"
@@ -523,6 +541,18 @@ function handleOriginSubmit(): void {
                 class="inline-flex items-center gap-1 font-medium text-[var(--color-indigo-700)] underline underline-offset-2 hover:text-[var(--color-indigo-500)]"
               >
                 <span>携程查实时房价</span>
+                <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+              </a>
+              <a
+                v-if="hotelLinks.amapUrl"
+                :href="hotelLinks.amapUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                referrerpolicy="no-referrer"
+                data-testid="hotel-amap-link"
+                class="inline-flex items-center gap-1 text-[var(--color-ink-500)] underline underline-offset-2 hover:text-[var(--color-ink-700)]"
+              >
+                <span>高德地图定位</span>
                 <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
               </a>
             </div>

@@ -120,6 +120,17 @@ async def test_mock_search_returns_empty_on_unlisted_city_and_uses_cache(tmp_pat
     r_dali = await service.search("大理 洱海 攻略", max_results=3)
     assert r_dali.results == []
 
+    # 明确指定城市的连锁酒店检索：同城携程榜排第一，严禁跨城污染，且未收录城市应为空
+    r_hz_hotel = await service.search("杭州 携程 高评分 连锁酒店 亚朵 全季", max_results=5)
+    assert len(r_hz_hotel.results) >= 1
+    assert "杭州" in r_hz_hotel.results[0].title and "携程" in r_hz_hotel.results[0].title
+    combined_text = "\n".join(item.title + item.snippet for item in r_hz_hotel.results)
+    assert "成都" not in combined_text
+    assert "北京" not in combined_text
+
+    r_dali_hotel = await service.search("大理 携程 连锁酒店 亚朵 全季", max_results=5)
+    assert r_dali_hotel.results == []
+
 
 @pytest.mark.asyncio
 async def test_sdk_exceptions_null_bocha_and_tag_attributes_handled(tmp_path: Path) -> None:

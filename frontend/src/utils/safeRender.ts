@@ -378,13 +378,24 @@ export function buildCtripHotelUrl(
   if (!cleanName) return null
   const cleanCity = normalizeCtripCityKey(city)
   const params = new URLSearchParams()
+  params.set('countryId', '1')
   const cityId = CTRIP_CITY_IDS[cleanCity]
+  let searchWord = cleanName
   if (cityId !== undefined) {
-    params.set('city', String(cityId))
+    const cityIdStr = String(cityId)
+    params.set('cityId', cityIdStr)
+    params.set('optionId', cityIdStr)
+    params.set('cityName', cleanCity)
+    params.set('destName', cleanCity)
   } else if (cleanCity) {
     params.set('cityName', cleanCity)
+    params.set('destName', cleanCity)
+    if (!cleanName.includes(cleanCity)) {
+      searchWord = `${cleanCity} ${cleanName}`
+    }
   }
-  params.set('keyword', cleanName)
+  params.set('searchWord', searchWord)
+  params.set('searchType', 'CT')
   const checkIn = options?.checkIn?.trim()
   const checkOut = options?.checkOut?.trim()
   if (checkIn && /^\d{4}-\d{2}-\d{2}$/.test(checkIn)) {
@@ -393,6 +404,11 @@ export function buildCtripHotelUrl(
   if (checkOut && /^\d{4}-\d{2}-\d{2}$/.test(checkOut)) {
     params.set('checkout', checkOut)
   }
+  params.set('crn', '1')
+  params.set('curr', 'CNY')
+  params.set('locale', 'zh-CN')
+  params.set('directSearch', '1')
+  params.set('old', '1')
   return sanitizeExternalUrl(`https://hotels.ctrip.com/hotels/list?${params.toString()}`)
 }
 
@@ -407,12 +423,19 @@ function upgradeCtripUrlIfNeeded(
   try {
     const parsed = new URL(providedBooking)
     if (parsed.hostname.endsWith('ctrip.com') && parsed.pathname.includes('/hotels/list')) {
-      const hasCityParam = parsed.searchParams.has('city') || parsed.searchParams.has('cityName')
+      const cleanCity = normalizeCtripCityKey(city)
+      const expectedCityId = CTRIP_CITY_IDS[cleanCity]
+      const missingSearchWord = !parsed.searchParams.get('searchWord')
+      const missingDirectOrOld =
+        parsed.searchParams.get('directSearch') !== '1' ||
+        parsed.searchParams.get('old') !== '1'
+      const missingMappedCityId =
+        expectedCityId !== undefined && !parsed.searchParams.get('cityId')
       const needsDates =
         Boolean(options?.checkIn || options?.checkOut) &&
         !parsed.searchParams.has('checkin') &&
         !parsed.searchParams.has('checkout')
-      if (!hasCityParam || needsDates) {
+      if (missingSearchWord || missingDirectOrOld || missingMappedCityId || needsDates) {
         return built ?? providedBooking
       }
     }

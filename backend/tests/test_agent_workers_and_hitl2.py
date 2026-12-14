@@ -216,7 +216,7 @@ async def test_worker_disjoint_write_keys_and_domain_behaviors(tmp_path: Path) -
 
     # 严格不交写键检查（Ruling #3）
     assert set(p_out.keys()) == {"poi_pool", "total_candidates", "poi_sources"}
-    assert set(h_out.keys()) == {"hotel_pool"}
+    assert set(h_out.keys()) == {"hotel_pool", "hotel_sources"}
     assert set(r_out.keys()) == {"restaurant_pool", "logistics_advice", "food_sources"}
 
     # avoid 过滤但豁免 must_visit 覆盖

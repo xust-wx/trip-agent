@@ -388,18 +388,27 @@ describe('SSE client, API client & safe renderer', () => {
       checkOut: '2026-05-03',
     })
     expect(hzUrl).toContain('https://hotels.ctrip.com/hotels/list?')
-    expect(hzUrl).toContain('city=17')
+    expect(hzUrl).toContain('cityId=17')
+    expect(hzUrl).toContain('optionId=17')
+    expect(hzUrl).toContain('searchWord=')
+    expect(hzUrl).toContain('directSearch=1')
+    expect(hzUrl).toContain('old=1')
     expect(hzUrl).toContain('checkin=2026-05-01')
     expect(hzUrl).toContain('checkout=2026-05-03')
 
     const daliUrl = buildCtripHotelUrl('大理白族自治州', '大理古城酒店')
-    expect(daliUrl).toContain('city=36')
+    expect(daliUrl).toContain('cityId=36')
 
     const fallbackUrl = buildCtripHotelUrl('漠河市', '北极村山庄')
     expect(fallbackUrl).toContain('cityName=')
     expect(fallbackUrl).not.toContain('cityName=%E6%BC%A0%E6%B2%B3%E5%B8%82')
+    expect(fallbackUrl).toContain('directSearch=1')
+    expect(fallbackUrl).toContain('old=1')
+    const fallbackSearchWord = new URL(fallbackUrl!).searchParams.get('searchWord') || ''
+    expect(fallbackSearchWord).toContain('漠河')
+    expect(fallbackSearchWord).toContain('北极村山庄')
 
-    const upgraded = resolveHotelLinks(
+    const upgradedOldKeywordOnly = resolveHotelLinks(
       {
         poi_id: 'H1',
         name: '杭州君悦酒店',
@@ -410,8 +419,25 @@ describe('SSE client, API client & safe renderer', () => {
       },
       { checkIn: '2026-06-01', checkOut: '2026-06-02' },
     )
-    expect(upgraded.bookingUrl).toContain('city=17')
-    expect(upgraded.bookingUrl).toContain('checkin=2026-06-01')
-    expect(upgraded.bookingUrl).toContain('checkout=2026-06-02')
+    expect(upgradedOldKeywordOnly.bookingUrl).toContain('cityId=17')
+    expect(upgradedOldKeywordOnly.bookingUrl).toContain('searchWord=')
+    expect(upgradedOldKeywordOnly.bookingUrl).toContain('directSearch=1')
+    expect(upgradedOldKeywordOnly.bookingUrl).toContain('old=1')
+    expect(upgradedOldKeywordOnly.bookingUrl).toContain('checkin=2026-06-01')
+    expect(upgradedOldKeywordOnly.bookingUrl).toContain('checkout=2026-06-02')
+
+    const upgradedLegacyCityKeyword = resolveHotelLinks({
+      poi_id: 'H2',
+      name: '杭州君悦酒店',
+      city: '杭州',
+      source: 'amap_mcp',
+      detail_url: '',
+      booking_url:
+        'https://hotels.ctrip.com/hotels/list?city=17&keyword=%E6%9D%AD%E5%B7%9E%E5%90%9B%E6%82%A6%E9%85%92%E5%BA%97',
+    })
+    expect(upgradedLegacyCityKeyword.bookingUrl).toContain('cityId=17')
+    expect(upgradedLegacyCityKeyword.bookingUrl).toContain('searchWord=')
+    expect(upgradedLegacyCityKeyword.bookingUrl).toContain('directSearch=1')
+    expect(upgradedLegacyCityKeyword.bookingUrl).toContain('old=1')
   })
 })

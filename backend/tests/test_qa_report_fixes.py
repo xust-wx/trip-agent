@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 from typing import Any, Self
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
@@ -989,7 +990,7 @@ async def test_new001_domestic_city_recommendation_routes_to_new_trip_entry_b(
 
 
 def test_ctrip_hotel_url_includes_city_id_fallback_and_dates() -> None:
-    """携程查价链接包含标准城市 ID，冷门城市回退 cityName，支持日期参数且不误截断二字州名。"""
+    """携程查价链接包含新版 cityId/searchWord/directSearch/old 参数，冷门城市自动前置城市名兜底。"""
     hz_url = build_ctrip_hotel_url(
         city="杭州市",
         name="杭州君悦酒店",
@@ -997,18 +998,26 @@ def test_ctrip_hotel_url_includes_city_id_fallback_and_dates() -> None:
         checkout="2026-05-03",
     )
     assert hz_url.startswith("https://hotels.ctrip.com/hotels/list?")
-    assert "city=17" in hz_url
+    assert "countryId=1" in hz_url
+    assert "cityId=17" in hz_url
+    assert "optionId=17" in hz_url
     assert "cityName=%E6%9D%AD&" not in hz_url
-    assert "keyword=" in hz_url
+    assert "searchWord=" in hz_url
+    assert "directSearch=1" in hz_url
+    assert "old=1" in hz_url
     assert "checkin=2026-05-01" in hz_url
     assert "checkout=2026-05-03" in hz_url
 
     dali_url = build_ctrip_hotel_url(city="大理白族自治州", name="大理古城酒店")
-    assert "city=36" in dali_url
+    assert "cityId=36" in dali_url
 
     mohe_url = build_ctrip_hotel_url(city="漠河市", name="北极村山庄")
     assert "cityName=%E6%BC%A0%E6%B2%B3" in mohe_url
-    assert "keyword=" in mohe_url
+    assert "directSearch=1" in mohe_url
+    assert "old=1" in mohe_url
+    mohe_qs = parse_qs(urlparse(mohe_url).query)
+    assert "漠河" in mohe_qs["searchWord"][0]
+    assert "北极村山庄" in mohe_qs["searchWord"][0]
 
 
 def test_hotel_ranking_prioritizes_rating_and_price_value() -> None:

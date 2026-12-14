@@ -70,6 +70,24 @@ class CandidateRestaurantList(BaseModel):
     candidates: list[POICandidate] = Field(default_factory=list)
 
 
+class HotelCandidate(BaseModel):
+    """Worker B 从携程榜单/口碑摘要提取的酒店候选。"""
+
+    name: str
+    brand: str = ""
+    ctrip_rating: float | None = Field(default=None, ge=1.0, le=5.0)
+    ctrip_price_cny: float | None = Field(default=None, ge=0.0)
+    ctrip_recommended: bool = True
+    is_chain: bool = True
+    reason: str = ""
+
+
+class CandidateHotelList(BaseModel):
+    """Worker B 从携程推荐中提取的连锁/口碑酒店候选列表。"""
+
+    candidates: list[HotelCandidate] = Field(default_factory=list)
+
+
 class POIRewriteSuggestion(BaseModel):
     """地图实体对齐失败后的单个别名/正式名改写建议。"""
 
@@ -138,6 +156,8 @@ AGENT_STATE_MODELS: tuple[tuple[str, str], ...] = (
     (__name__, "DestinationRecommendationList"),
     (__name__, "CandidatePOIList"),
     (__name__, "CandidateRestaurantList"),
+    (__name__, "HotelCandidate"),
+    (__name__, "CandidateHotelList"),
     (__name__, "POIRewriteSuggestion"),
     (__name__, "POIRewriteBatch"),
     (__name__, "ReviseScopeDecision"),
@@ -196,6 +216,7 @@ class TripGraphState(TypedDict, total=False):
     search_tips: list[str]
     search_sources: list[dict[str, str]]
     poi_sources: list[dict[str, str]]
+    hotel_sources: list[dict[str, str]]
     food_sources: list[dict[str, str]]
     total_candidates: int
     pool_merge_count: int

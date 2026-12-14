@@ -210,10 +210,42 @@ function getHotelDistanceText(hotel: GroundedPOI): string | null {
   return null
 }
 
+function getHotelChainBrand(hotel: GroundedPOI): string | null {
+  const brand = typeof hotel.raw_metadata?.chain_brand === 'string' ? hotel.raw_metadata.chain_brand.trim() : ''
+  if (brand) return `连锁 · ${brand}`
+  if (hotel.raw_metadata?.is_chain_hotel === true) return '连锁酒店'
+  return null
+}
+
+function getHotelRatingDisplay(hotel: GroundedPOI): string {
+  const meta = hotel.raw_metadata ?? {}
+  const ratingSource = typeof meta.rating_source === 'string' ? meta.rating_source : ''
+  const ctripRating = typeof meta.ctrip_rating === 'number' ? meta.ctrip_rating : null
+  if (ratingSource === 'ctrip' || ctripRating !== null) {
+    const val = ctripRating ?? hotel.rating
+    return val != null ? `携程 ★${val.toFixed(1)}` : '携程口碑推荐'
+  }
+  if (ratingSource === 'amap') {
+    return '待查携程评分'
+  }
+  return hotel.rating != null ? `★${hotel.rating.toFixed(1)}` : '—'
+}
+
 function getHotelBadge(hotel: GroundedPOI, idx: number, defaultId: string | null | undefined): string | null {
-  if (hotel.poi_id === defaultId || idx === 0) return '综合优选'
-  if (hotel.rating != null && hotel.rating >= 4.7) return '高分口碑'
-  if (hotel.estimated_cost_cny > 0 && hotel.estimated_cost_cny <= 420 && (hotel.rating ?? 0) >= 4.3) {
+  const meta = hotel.raw_metadata ?? {}
+  const isCtrip = meta.rating_source === 'ctrip' || meta.ctrip_rating != null
+  const ctripRating = typeof meta.ctrip_rating === 'number' ? meta.ctrip_rating : hotel.rating
+  if (hotel.poi_id === defaultId || idx === 0) {
+    return isCtrip ? '携程优选' : '综合优选'
+  }
+  if (isCtrip && ctripRating != null && ctripRating >= 4.7) return '携程高分'
+  if (meta.is_chain_hotel === true) return '品质连锁'
+  if (!meta.rating_source && hotel.rating != null && hotel.rating >= 4.7) return '高分口碑'
+  if (
+    hotel.estimated_cost_cny > 0 &&
+    hotel.estimated_cost_cny <= 420 &&
+    (isCtrip ? (ctripRating ?? 0) >= 4.3 : !meta.rating_source && (hotel.rating ?? 0) >= 4.3)
+  ) {
     return '高性价比'
   }
   return null
@@ -537,7 +569,7 @@ function handleRevise(): void {
     <div class="mb-5 space-y-2.5">
       <div class="flex items-center gap-2">
         <span class="font-serif-journal shrink-0 text-xs font-semibold text-[var(--color-ink-900)]">二、酒店锚点</span>
-        <span class="shrink-0 text-[11px] text-[var(--color-ink-500)]">按评分、价格与位置综合排序</span>
+        <span class="shrink-0 text-[11px] text-[var(--color-ink-500)]">以携程评分与口碑为主 · 优先知名连锁酒店</span>
         <span class="h-px flex-1 border-t border-dashed border-[var(--color-paper-300)]" aria-hidden="true" />
       </div>
 
@@ -580,8 +612,15 @@ function handleRevise(): void {
               </span>
             </div>
 
-            <div class="font-mono-id tabular-nums flex items-center gap-2 text-xs text-[var(--color-ink-700)]">
-              <span>{{ hotel.rating != null ? `★${hotel.rating.toFixed(1)}` : '—' }}</span>
+            <div class="font-mono-id tabular-nums flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-ink-700)]">
+              <span data-testid="hitl2-hotel-rating">{{ getHotelRatingDisplay(hotel) }}</span>
+              <span
+                v-if="getHotelChainBrand(hotel)"
+                data-testid="hitl2-hotel-chain-tag"
+                class="rounded-[2px] border border-[var(--color-indigo-500)]/40 bg-[var(--color-paper-100)] px-1 py-0.2 font-sans text-[10px] text-[var(--color-indigo-700)]"
+              >
+                {{ getHotelChainBrand(hotel) }}
+              </span>
               <span v-if="getHotelDistanceText(hotel)" class="text-[var(--color-ink-500)]">
                 {{ getHotelDistanceText(hotel) }}
               </span>
@@ -609,22 +648,9 @@ function handleRevise(): void {
             </div>
 
             <div
-              v-if="getHotelLinkPair(hotel).amapUrl || getHotelLinkPair(hotel).bookingUrl"
+              v-if="getHotelLinkPair(hotel).bookingUrl || getHotelLinkPair(hotel).amapUrl"
               class="flex items-center gap-3 text-xs"
             >
-              <a
-                v-if="getHotelLinkPair(hotel).amapUrl"
-                :href="getHotelLinkPair(hotel).amapUrl!"
-                target="_blank"
-                rel="noopener noreferrer"
-                referrerpolicy="no-referrer"
-                data-testid="hitl2-hotel-amap-link"
-                class="inline-flex items-center gap-0.5 text-[var(--color-indigo-700)] hover:underline"
-                @click.stop
-              >
-                <span>高德</span>
-                <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
-              </a>
               <a
                 v-if="getHotelLinkPair(hotel).bookingUrl"
                 :href="getHotelLinkPair(hotel).bookingUrl!"
@@ -632,10 +658,23 @@ function handleRevise(): void {
                 rel="noopener noreferrer"
                 referrerpolicy="no-referrer"
                 data-testid="hitl2-hotel-booking-link"
-                class="inline-flex items-center gap-0.5 text-[var(--color-indigo-700)] hover:underline"
+                class="inline-flex items-center gap-0.5 font-medium text-[var(--color-indigo-700)] hover:underline"
                 @click.stop
               >
-                <span>查价</span>
+                <span>携程查价</span>
+                <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+              </a>
+              <a
+                v-if="getHotelLinkPair(hotel).amapUrl"
+                :href="getHotelLinkPair(hotel).amapUrl!"
+                target="_blank"
+                rel="noopener noreferrer"
+                referrerpolicy="no-referrer"
+                data-testid="hitl2-hotel-amap-link"
+                class="inline-flex items-center gap-0.5 text-[var(--color-ink-500)] hover:underline"
+                @click.stop
+              >
+                <span>高德定位</span>
                 <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
               </a>
             </div>

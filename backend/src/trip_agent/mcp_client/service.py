@@ -247,6 +247,123 @@ _FORMAL_HOTEL_WORDS: tuple[str, ...] = (
     "行馆",
     "酒店式公寓",
 )
+CHAIN_HOTEL_BRANDS: tuple[str, ...] = (
+    "维也纳国际",
+    "维也纳3好",
+    "希尔顿欢朋",
+    "希尔顿花园",
+    "希尔顿逸林",
+    "桔子水晶",
+    "如家精选",
+    "如家商旅",
+    "智选假日",
+    "皇冠假日",
+    "开元名都",
+    "开元名庭",
+    "锦江之星",
+    "锦江都城",
+    "格林豪泰",
+    "格林东方",
+    "城市便捷",
+    "亚朵轻居",
+    "亚朵S",
+    "华尔道夫",
+    "香格里拉",
+    "JW万豪",
+    "假日酒店",
+    "桔子酒店",
+    "你好酒店",
+    "全季",
+    "亚朵",
+    "汉庭",
+    "海友",
+    "漫心",
+    "星程",
+    "禧玥",
+    "花间堂",
+    "施柏阁",
+    "萨和",
+    "如家",
+    "和颐",
+    "扉缦",
+    "逸扉",
+    "维也纳",
+    "丽枫",
+    "麗枫",
+    "希岸",
+    "喆啡",
+    "康铂",
+    "白玉兰",
+    "7天",
+    "七天",
+    "潮漫",
+    "速8",
+    "布丁",
+    "宜必思",
+    "美居",
+    "诺富特",
+    "索菲特",
+    "铂尔曼",
+    "美爵",
+    "万豪",
+    "万怡",
+    "万枫",
+    "喜来登",
+    "威斯汀",
+    "瑞吉",
+    "艾美",
+    "W酒店",
+    "希尔顿",
+    "康莱德",
+    "洲际",
+    "英迪格",
+    "华邑",
+    "金普顿",
+    "凯悦",
+    "君悦",
+    "柏悦",
+    "温德姆",
+    "华美达",
+    "戴斯",
+    "豪生",
+    "开元",
+    "曼居",
+    "柏曼",
+    "宜尚",
+    "尚客优",
+    "骏怡",
+    "兰欧",
+)
+
+
+def detect_chain_hotel_brand(name: str, type_str: str = "") -> str | None:
+    """识别酒店所属知名连锁品牌，未命中返回 None。"""
+    text = f"{name or ''} {type_str or ''}".strip().lower()
+    if not text:
+        return None
+    for brand in CHAIN_HOTEL_BRANDS:
+        if brand.lower() in text:
+            return brand
+    return None
+
+
+def is_chain_hotel_poi(
+    name: str,
+    type_str: str = "",
+    raw_metadata: dict[str, Any] | None = None,
+) -> bool:
+    """判定 POI 是否属于连锁酒店品牌（优先品牌名表，其次类型含连锁酒店标志）。"""
+    meta = raw_metadata or {}
+    if meta.get("is_chain_hotel") is True:
+        return True
+    if detect_chain_hotel_brand(name, type_str) is not None:
+        return True
+    combined_type = f"{type_str or ''} {meta.get('type') or ''}".strip()
+    return "连锁" in combined_type and not any(
+        k in f"{name or ''} {combined_type}" for k in ("民宿", "客栈", "青旅", "招待所")
+    )
+
+
 _RESIDENTIAL_AMB_WORDS: tuple[str, ...] = (
     "美寓",
     "公寓",
@@ -742,22 +859,46 @@ def build_ctrip_hotel_url(
     checkin: str | None = None,
     checkout: str | None = None,
 ) -> str:
-    """构建携程酒店实时查价列表 URL（附带城市标识及可选入住退房日期）。"""
+    """构建携程酒店实时查价列表 URL（使用新版 cityId/searchWord/directSearch/old 参数）。"""
     clean_name = str(name or "").strip()
     if not clean_name:
         return ""
     clean_city = _normalize_ctrip_city_key(city)
-    params: list[tuple[str, str]] = []
+    params: list[tuple[str, str]] = [("countryId", "1")]
     city_id = _CTRIP_CITY_IDS.get(clean_city)
     if city_id is not None:
-        params.append(("city", str(city_id)))
-    elif clean_city:
-        params.append(("cityName", clean_city))
-    params.append(("keyword", clean_name))
+        city_id_str = str(city_id)
+        params.extend(
+            [
+                ("cityId", city_id_str),
+                ("optionId", city_id_str),
+                ("cityName", clean_city),
+                ("destName", clean_city),
+            ]
+        )
+        search_word = clean_name
+    else:
+        if clean_city:
+            params.extend([("cityName", clean_city), ("destName", clean_city)])
+            search_word = (
+                f"{clean_city} {clean_name}" if clean_city not in clean_name else clean_name
+            )
+        else:
+            search_word = clean_name
+    params.extend([("searchWord", search_word), ("searchType", "CT")])
     if checkin and re.fullmatch(r"\d{4}-\d{2}-\d{2}", checkin.strip()):
         params.append(("checkin", checkin.strip()))
     if checkout and re.fullmatch(r"\d{4}-\d{2}-\d{2}", checkout.strip()):
         params.append(("checkout", checkout.strip()))
+    params.extend(
+        [
+            ("crn", "1"),
+            ("curr", "CNY"),
+            ("locale", "zh-CN"),
+            ("directSearch", "1"),
+            ("old", "1"),
+        ]
+    )
     return f"https://hotels.ctrip.com/hotels/list?{urlencode(params)}"
 
 
@@ -1055,6 +1196,13 @@ class MapService:
             if category == "hotel"
             else ""
         )
+
+        if category == "hotel":
+            merged.setdefault("rating_source", "amap")
+            chain_brand = detect_chain_hotel_brand(poi_name, type_str)
+            merged.setdefault("is_chain_hotel", bool(chain_brand) or ("连锁" in type_str))
+            if chain_brand:
+                merged.setdefault("chain_brand", chain_brand)
 
         indoor = _infer_indoor(poi_name, type_str, category, merged.get("indoor"))
         return GroundedPOI(

@@ -14,9 +14,11 @@ import pytest
 
 from trip_agent.agent import (
     AGENT_STATE_MODELS,
+    CandidateHotelList,
     CandidatePOIList,
     ConflictResumeInput,
     GraphDependencies,
+    HotelCandidate,
     IntentRouteDecision,
     POIRewriteBatch,
     POIRewriteSuggestion,
@@ -32,7 +34,8 @@ from trip_agent.agent import (
 )
 from trip_agent.core import Settings, SQLiteCache
 from trip_agent.llm import create_llm_client
-from trip_agent.mcp_client import MapService
+from trip_agent.mcp_client import MapService, detect_chain_hotel_brand, is_chain_hotel_poi
+from trip_agent.optimizer import rank_hotels_by_centroid
 from trip_agent.schemas import (
     ConstraintViolation,
     GeoPoint,
@@ -43,7 +46,13 @@ from trip_agent.schemas import (
     WeatherDay,
 )
 from trip_agent.storage import AppDatabase, open_sqlite_checkpointer
-from trip_agent.tools import SearchService, WeatherService, shanghai_today
+from trip_agent.tools import (
+    SearchResponse,
+    SearchResult,
+    SearchService,
+    WeatherService,
+    shanghai_today,
+)
 
 
 def _make_deps(tmp_path: Path) -> GraphDependencies:
@@ -449,3 +458,161 @@ async def test_clarify_round_cap_forces_new_trip_after_two_rounds(tmp_path: Path
     )
     assert res["route"] == "new_trip"
     assert route_from_entry(res) == "destination_weather_advisor"
+
+
+def test_chain_hotel_brand_detection() -> None:
+    """常见连锁酒店品牌应被准确识别，非连锁民宿与小旅馆不应误判为连锁。"""
+    assert detect_chain_hotel_brand("全季酒店(北京天安门前门店)") == "全季"
+    assert detect_chain_hotel_brand("亚朵酒店(西湖店)") == "亚朵"
+    assert detect_chain_hotel_brand("汉庭优佳酒店(东四店)") == "汉庭"
+    assert detect_chain_hotel_brand("桔子水晶") == "桔子水晶"
+    assert detect_chain_hotel_brand("希尔顿欢朋酒店") == "希尔顿欢朋"
+    for chain_name in (
+        "全季酒店(北京天安门前门店)",
+        "亚朵酒店(西湖店)",
+        "汉庭优佳酒店(东四店)",
+        "桔子水晶",
+        "希尔顿欢朋酒店",
+    ):
+        assert is_chain_hotel_poi(chain_name) is True
+
+    assert detect_chain_hotel_brand("西湖山水精品民宿") is None
+    assert is_chain_hotel_poi("西湖山水精品民宿") is False
+    assert detect_chain_hotel_brand("老街私人旅馆") is None
+    assert is_chain_hotel_poi("老街私人旅馆") is False
+
+
+def test_hotel_ranking_prefers_ctrip_and_chain_over_amap_rating() -> None:
+    """酒店排序应优先携程评分与连锁品牌，且高德原生评分不再影响排序权重。"""
+    poi_center = GroundedPOI(
+        poi_id="P_CENTER",
+        name="天安门广场",
+        city="北京",
+        address="东长安街",
+        location=GeoPoint(lng=116.397477, lat=39.903738),
+        category="scenic",
+        rating=4.9,
+        estimated_cost_cny=0,
+    )
+    # 距重心约 0.5km 的高德高分非连锁单体酒店（rating_source=amap）
+    amap_solo_high = GroundedPOI(
+        poi_id="H_AMAP_HIGH",
+        name="前门老胡同精品宾馆",
+        city="北京",
+        address="前门西河沿",
+        location=GeoPoint(lng=116.3975, lat=39.8992),
+        category="hotel",
+        rating=4.9,
+        estimated_cost_cny=420,
+        raw_metadata={"rating_source": "amap", "is_chain_hotel": False},
+    )
+    # 距重心约 1.2km 的携程 4.7 分连锁全季酒店
+    ctrip_chain = GroundedPOI(
+        poi_id="H_CTRIP_CHAIN",
+        name="全季酒店(北京天安门前门店)",
+        city="北京",
+        address="前门大街",
+        location=GeoPoint(lng=116.3975, lat=39.8929),
+        category="hotel",
+        rating=4.7,
+        estimated_cost_cny=420,
+        raw_metadata={
+            "rating_source": "ctrip",
+            "ctrip_rating": 4.7,
+            "ctrip_recommended": True,
+            "is_chain_hotel": True,
+            "chain_brand": "全季",
+        },
+    )
+    ranked, _ = rank_hotels_by_centroid([amap_solo_high, ctrip_chain], [poi_center])
+    assert ranked[0].poi_id == "H_CTRIP_CHAIN"
+
+    # 同等距离/价格的两家纯高德非连锁酒店（4.9 vs 3.5）评分权重完全打平（按 poi_id 破平）
+    amap_high_z = amap_solo_high.model_copy(update={"poi_id": "H_Z_AMAP_HIGH"})
+    amap_low_a = GroundedPOI(
+        poi_id="H_A_AMAP_LOW",
+        name="前门另一家普通宾馆",
+        city="北京",
+        address="前门西河沿",
+        location=GeoPoint(lng=116.3975, lat=39.8992),
+        category="hotel",
+        rating=3.5,
+        estimated_cost_cny=420,
+        raw_metadata={"rating_source": "amap", "is_chain_hotel": False},
+    )
+    ranked_tied, _ = rank_hotels_by_centroid([amap_high_z, amap_low_a], [poi_center])
+    assert [h.poi_id for h in ranked_tied] == ["H_A_AMAP_LOW", "H_Z_AMAP_HIGH"]
+
+    # 若高德 3.5 分酒店仅比高德 4.9 分近约 50 米，忽略高德评分后近距离者应反超
+    amap_low_nearer = amap_low_a.model_copy(
+        update={"location": GeoPoint(lng=116.3975, lat=39.8997)}
+    )
+    ranked_nearer, _ = rank_hotels_by_centroid([amap_high_z, amap_low_nearer], [poi_center])
+    assert ranked_nearer[0].poi_id == "H_A_AMAP_LOW"
+
+
+@pytest.mark.asyncio
+async def test_worker_hotels_recalls_ctrip_chain_hotels_and_isolates_amap_rating(
+    tmp_path: Path,
+) -> None:
+    """worker_hotels 应优先从携程召回连锁酒店，并保持纯高德兜底酒店为 amap 隔离态。"""
+    deps = _make_deps(tmp_path)
+
+    async def _ctrip_search(query: str, max_results: int = 5) -> SearchResponse:
+        _ = (query, max_results)
+        return SearchResponse(
+            results=[
+                SearchResult(
+                    title="携程北京高分连锁酒店榜：全季酒店(北京天安门前门店) 4.8分推荐",
+                    url="https://hotels.ctrip.com/hotels/list?city=1&keyword=%E5%85%A8%E5%AD%A3",
+                    snippet="携程住客好评4.8分，全季连锁品质保障，近前门地铁站。",
+                    source_provider="mock",
+                )
+            ],
+            provider="mock",
+            degraded=False,
+            degrade_reason="",
+        )
+
+    orig_complete = deps.llm_client.complete_structured
+
+    async def _extract_one_ctrip_chain(
+        system_prompt: str, user_prompt: str, response_model: Any, **kw: Any
+    ) -> Any:
+        if response_model is CandidateHotelList:
+            return CandidateHotelList(
+                candidates=[
+                    HotelCandidate(
+                        name="全季酒店(北京天安门前门店)",
+                        brand="全季",
+                        ctrip_rating=4.8,
+                        ctrip_price_cny=420,
+                        ctrip_recommended=True,
+                        is_chain=True,
+                        reason="携程口碑榜高分连锁酒店",
+                    )
+                ]
+            )
+        return await orig_complete(system_prompt, user_prompt, response_model, **kw)
+
+    deps.search_service.search = _ctrip_search  # type: ignore[method-assign]
+    deps.llm_client.complete_structured = _extract_one_ctrip_chain  # type: ignore[method-assign]
+
+    out = await worker_hotels(
+        {"trip_request": TripRequest(destination="北京", days=2, start_date="2026-12-20")},
+        deps,
+    )
+    assert out["hotel_sources"], "应返回携程酒店检索来源"
+    assert any(
+        "携程" in s.get("title", "") or "ctrip" in s.get("url", "") for s in out["hotel_sources"]
+    )
+
+    pool = out["hotel_pool"]
+    ctrip_hit = next((h for h in pool if "全季酒店(北京天安门前门店)" in h.name), None)
+    assert ctrip_hit is not None
+    assert ctrip_hit.raw_metadata.get("rating_source") == "ctrip"
+    assert ctrip_hit.raw_metadata.get("chain_brand") == "全季"
+
+    fallback_hotels = [h for h in pool if "全季酒店(北京天安门前门店)" not in h.name]
+    assert fallback_hotels, "不足 6 家时应触发高德连锁兜底补齐"
+    assert all(h.raw_metadata.get("rating_source") == "amap" for h in fallback_hotels)

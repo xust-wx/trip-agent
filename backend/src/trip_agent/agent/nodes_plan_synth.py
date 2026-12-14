@@ -1161,12 +1161,23 @@ def _build_synthesizer_prompt(
             low = max(60, int(round(h.estimated_cost_cny * 0.8 / 10.0) * 10))
             high = max(low + 40, int(round(h.estimated_cost_cny * 1.25 / 10.0) * 10))
             price_part = f"参考区间 ¥{low}-¥{high}/晚（未获取实时挂牌价，请以携程实时查价为准）"
-        lines.append(f"住宿锚点: {h.name}（{price_part}）")
+        meta = h.raw_metadata or {}
+        hotel_tags: list[str] = []
+        if meta.get("is_chain_hotel"):
+            brand = str(meta.get("chain_brand") or "").strip()
+            hotel_tags.append(f"连锁品牌：{brand}" if brand else "知名连锁酒店")
+        if meta.get("rating_source") == "ctrip" or meta.get("ctrip_rating") is not None:
+            c_rating = meta.get("ctrip_rating") or h.rating
+            hotel_tags.append(
+                f"携程评分 {float(c_rating):.1f}" if c_rating is not None else "携程口碑推荐"
+            )
+        tag_str = f" | {'、'.join(hotel_tags)}" if hotel_tags else ""
+        lines.append(f"住宿锚点: {h.name}（{price_part}{tag_str}）")
         link_parts: list[str] = []
-        if h.detail_url:
-            link_parts.append(f"[高德地图详情]({h.detail_url})")
         if h.booking_url:
             link_parts.append(f"[携程查实时房价]({h.booking_url})")
+        if h.detail_url:
+            link_parts.append(f"[高德地图详情]({h.detail_url})")
         if link_parts:
             lines.append(f"住宿直达链接: {' | '.join(link_parts)}")
 

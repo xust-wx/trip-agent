@@ -35,6 +35,33 @@ _GENERIC_QUERY_TOKENS = {
     "下雨天",
     "热门",
     "打卡",
+    "携程",
+    "连锁",
+    "连锁酒店",
+    "评分",
+    "排行榜",
+    "高分",
+    "酒店",
+    "口碑",
+    "高评分",
+    "全季",
+    "亚朵",
+    "汉庭",
+    "如家",
+    "如家精选",
+    "桔子水晶",
+    "希尔顿欢朋",
+    "智选假日",
+    "维也纳国际",
+    "锦江之星",
+    "7天",
+    "格林豪泰",
+    "万豪",
+    "希尔顿",
+    "君悦",
+    "洲际",
+    "香格里拉",
+    "凯悦",
 }
 
 HttpPostFn = Callable[[str, dict[str, str], dict[str, Any], float], Awaitable[dict[str, Any]]]
@@ -291,6 +318,32 @@ _MOCK_GUIDES: list[dict[str, str]] = [
             "上海博物馆东馆每周二闭馆（人民广场馆每周一闭馆，国定节假日除外）。"
         ),
     },
+    {
+        "city": "杭州",
+        "title": "杭州携程高评分连锁酒店口碑榜（离线示例）",
+        "url": "https://hotels.ctrip.com/hotels/list?city=17",
+        "snippet": (
+            "携程用户高赞连锁推荐：杭州君悦酒店(湖滨银泰店) 携程4.8分、"
+            "全季酒店(杭州西湖湖滨银泰店) 携程4.8分、亚朵酒店近西湖商圈出行便利。"
+        ),
+    },
+    {
+        "city": "北京",
+        "title": "北京携程高评分连锁酒店推荐榜（离线示例）",
+        "url": "https://hotels.ctrip.com/hotels/list?city=1",
+        "snippet": (
+            "携程热搜口碑连锁酒店：全季酒店(北京天安门前门店) 携程4.8分、"
+            "北京王府井希尔顿酒店 携程4.8分、汉庭优佳酒店(北京东四地铁站店) 携程4.6分。"
+        ),
+    },
+    {
+        "city": "成都",
+        "title": "成都携程热门连锁酒店推荐（离线示例）",
+        "url": "https://hotels.ctrip.com/hotels/list?city=28",
+        "snippet": (
+            "携程高评分连锁：亚朵酒店(成都春熙路太古里店) 携程4.8分、全季酒店(春熙路店) 携程4.7分。"
+        ),
+    },
 ]
 
 
@@ -302,14 +355,24 @@ class MockSearchProvider(SearchProvider):
     async def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
         q = query.strip()
         city_hits = [item for item in _MOCK_GUIDES if item["city"] in q]
-        specific_tokens = [tok for tok in q.split() if tok and tok not in _GENERIC_QUERY_TOKENS]
-        token_hits = [
-            item
-            for item in _MOCK_GUIDES
-            if item not in city_hits
-            and any(tok in item["title"] + item["snippet"] for tok in specific_tokens)
-        ]
-        matched = city_hits + token_hits
+        query_terms = [tok for tok in q.split() if tok]
+        if city_hits:
+            matched = sorted(
+                city_hits,
+                key=lambda item: sum(
+                    1
+                    for tok in query_terms
+                    if tok != item["city"] and tok in (item["title"] + item["snippet"])
+                ),
+                reverse=True,
+            )
+        else:
+            specific_tokens = [tok for tok in query_terms if tok not in _GENERIC_QUERY_TOKENS]
+            matched = [
+                item
+                for item in _MOCK_GUIDES
+                if any(tok in item["title"] + item["snippet"] for tok in specific_tokens)
+            ]
         return [
             SearchResult(
                 title=item["title"],

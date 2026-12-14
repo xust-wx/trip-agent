@@ -649,8 +649,10 @@ describe('Cover, TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     const bookingLink = wrapper.get('[data-testid="hitl2-hotel-booking-link"]')
     const bookingHref = bookingLink.attributes('href') ?? ''
     expect(bookingHref.startsWith('https://hotels.ctrip.com/hotels/list?')).toBe(true)
-    expect(bookingHref).toContain('city=17')
-    expect(bookingHref).toContain('keyword=')
+    expect(bookingHref).toContain('cityId=17')
+    expect(bookingHref).toContain('searchWord=')
+    expect(bookingHref).toContain('directSearch=1')
+    expect(bookingHref).toContain('old=1')
     expect(bookingLink.attributes('target')).toBe('_blank')
     expect(bookingLink.attributes('referrerpolicy')).toBe('no-referrer')
 
@@ -747,7 +749,7 @@ describe('Cover, TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     }
 
     const wrapper = mount(Hitl2Card, { props: { payload } })
-    expect(wrapper.text()).toContain('按评分、价格与位置综合排序')
+    expect(wrapper.text()).toContain('以携程评分与口碑为主 · 优先知名连锁酒店')
     expect(wrapper.text()).toContain('综合优选')
     expect(wrapper.text()).toContain('高性价比')
 
@@ -878,5 +880,104 @@ describe('Cover, TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
       action: 'select_option',
       option_id: 'opt_shift_date',
     })
+  })
+})
+
+describe('Hitl2Card ctrip rating & chain hotel priority', () => {
+  it('shows ctrip rating and chain brand badge while hiding raw amap rating', () => {
+    const payload: HITL2Payload = {
+      pois: [
+        {
+          poi_id: 'P1',
+          name: '西湖风景名胜区',
+          city: '杭州',
+          address: '龙井路1号',
+          location: { lng: 120.14, lat: 30.24 },
+          category: 'scenic',
+          rating: 4.8,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 120,
+          estimated_cost_cny: 0,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 5,
+          indoor: false,
+          source: 'amap_mcp',
+          detail_url: '',
+          booking_url: '',
+          raw_metadata: {},
+        },
+      ],
+      hotels: [
+        {
+          poi_id: 'H_CTRIP',
+          name: '全季酒店(西湖湖滨店)',
+          city: '杭州',
+          address: '延安路100号',
+          location: { lng: 120.16, lat: 30.25 },
+          category: 'hotel',
+          rating: 4.8,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 30,
+          estimated_cost_cny: 420,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 5,
+          indoor: true,
+          source: 'amap_mcp',
+          detail_url: 'https://ditu.amap.com/place/H_CTRIP',
+          booking_url: 'https://hotels.ctrip.com/hotels/list?city=17&keyword=%E5%85%A8%E5%AD%A3',
+          raw_metadata: {
+            rating_source: 'ctrip',
+            ctrip_rating: 4.8,
+            is_chain_hotel: true,
+            chain_brand: '全季',
+          },
+        },
+        {
+          poi_id: 'H_AMAP',
+          name: '西湖边不知名旅馆',
+          city: '杭州',
+          address: '南山路88号',
+          location: { lng: 120.15, lat: 30.24 },
+          category: 'hotel',
+          rating: 4.9,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 30,
+          estimated_cost_cny: 360,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 4,
+          indoor: true,
+          source: 'amap_mcp',
+          detail_url: 'https://ditu.amap.com/place/H_AMAP',
+          booking_url: 'https://hotels.ctrip.com/hotels/list?city=17&keyword=H_AMAP',
+          raw_metadata: {
+            rating_source: 'amap',
+            is_chain_hotel: false,
+          },
+        },
+      ],
+      default_hotel_id: 'H_CTRIP',
+      dietary_options: [],
+      validation_errors: [],
+    }
+
+    const wrapper = mount(Hitl2Card, { props: { payload } })
+    const cards = wrapper.findAll('[role="radio"]')
+    expect(cards).toHaveLength(2)
+
+    const ctripCardText = cards[0].text()
+    expect(ctripCardText).toContain('携程 ★4.8')
+    expect(ctripCardText).toContain('连锁 · 全季')
+    expect(ctripCardText).toContain('携程优选')
+    expect(ctripCardText.indexOf('携程查价')).toBeLessThan(ctripCardText.indexOf('高德定位'))
+
+    const amapCardText = cards[1].text()
+    expect(amapCardText).toContain('待查携程评分')
+    expect(amapCardText).not.toContain('4.9')
   })
 })

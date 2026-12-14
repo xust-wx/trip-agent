@@ -496,7 +496,10 @@ describe('TabsAndDrawers', () => {
     expect(amapLink.attributes('referrerpolicy')).toBe('no-referrer')
     const bookingHref = bookingLink.attributes('href') ?? ''
     expect(bookingHref.startsWith('https://hotels.ctrip.com/hotels/list?')).toBe(true)
-    expect(bookingHref).toContain('city=17')
+    expect(bookingHref).toContain('cityId=17')
+    expect(bookingHref).toContain('searchWord=')
+    expect(bookingHref).toContain('directSearch=1')
+    expect(bookingHref).toContain('old=1')
     expect(bookingHref).toContain('checkin=2026-05-01')
     expect(bookingHref).toContain('checkout=2026-05-02')
     expect(bookingLink.attributes('referrerpolicy')).toBe('no-referrer')

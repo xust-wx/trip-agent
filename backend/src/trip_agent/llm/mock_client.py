@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from trip_agent.core.config import Settings, get_settings
 from trip_agent.llm.client import LLMClient, LLMClientProtocol, LLMUsage, UsageCallback
 from trip_agent.mcp_client.mock_data import MOCK_POIS
+from trip_agent.mcp_client.service import detect_chain_hotel_brand
 from trip_agent.schemas import (
     ConflictOptionAction,
     ConflictResolutionOption,
@@ -417,6 +418,8 @@ class MockLLMClient:
             result = self._parse_mock_candidate_pois(text, response_model)
         elif model_name == "CandidateRestaurantList":
             result = self._parse_mock_candidate_restaurants(text, response_model)
+        elif model_name == "CandidateHotelList":
+            result = self._parse_mock_candidate_hotels(text, response_model)
         elif model_name == "POIRewriteBatch":
             result = self._parse_mock_poi_rewrites(text, response_model)
         elif model_name == "ConflictOptionsDraft":
@@ -747,6 +750,36 @@ class MockLLMClient:
         return response_model.model_validate(
             {"candidates": _extract_mock_restaurant_candidates(text)}
         )
+
+    @staticmethod
+    def _parse_mock_candidate_hotels(text: str, response_model: type[T]) -> T:
+        city = _detect_city(text, default="杭州")
+        raw_list = MOCK_POIS.get(city, MOCK_POIS["杭州"])
+        hotels = [p for p in raw_list if "住宿" in str(p.get("type") or "")]
+        hotels.sort(
+            key=lambda h: (
+                0 if detect_chain_hotel_brand(str(h.get("name") or "")) else 1,
+                -float(h.get("rating") or 0.0),
+            )
+        )
+        cands: list[dict[str, Any]] = []
+        for item in hotels[:6]:
+            name = str(item.get("name") or "")
+            brand = detect_chain_hotel_brand(name, str(item.get("type") or "")) or ""
+            rating_raw = item.get("rating")
+            cost_raw = float(item.get("cost") or 0.0)
+            cands.append(
+                {
+                    "name": name,
+                    "brand": brand,
+                    "ctrip_rating": float(rating_raw) if rating_raw is not None else 4.7,
+                    "ctrip_price_cny": cost_raw if cost_raw > 0 else None,
+                    "ctrip_recommended": True,
+                    "is_chain": bool(brand),
+                    "reason": f"携程高口碑{brand + '品牌' if brand else ''}连锁推荐",
+                }
+            )
+        return response_model.model_validate({"candidates": cands})
 
     @staticmethod
     def _parse_mock_poi_rewrites(text: str, response_model: type[T]) -> T:

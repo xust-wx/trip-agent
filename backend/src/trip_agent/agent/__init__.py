@@ -52,6 +52,7 @@ from trip_agent.agent.nodes_workers import (
 )
 from trip_agent.agent.state import (
     AGENT_STATE_MODELS,
+    CandidateHotelList,
     CandidatePOIList,
     ConflictOptionsDraft,
     ConflictResumeInput,
@@ -59,6 +60,7 @@ from trip_agent.agent.state import (
     GraphDependencies,
     HITL1ResumeInput,
     HITL2ResumeInput,
+    HotelCandidate,
     IntentRouteDecision,
     POIRewriteBatch,
     POIRewriteSuggestion,
@@ -69,6 +71,7 @@ from trip_agent.agent.state import (
 
 __all__ = [
     "AGENT_STATE_MODELS",
+    "CandidateHotelList",
     "CandidatePOIList",
     "ConflictOptionsDraft",
     "ConflictResumeInput",
@@ -76,6 +79,7 @@ __all__ = [
     "GraphDependencies",
     "HITL1ResumeInput",
     "HITL2ResumeInput",
+    "HotelCandidate",
     "IntentRouteDecision",
     "InvalidResumeStateError",
     "POIRewriteBatch",

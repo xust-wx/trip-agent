@@ -5,7 +5,7 @@ import logging
 
 import httpx
 
-from trip_agent.mcp_client import MapService, is_valid_hotel_poi
+from trip_agent.mcp_client import MapService, is_chain_hotel_poi, is_valid_hotel_poi
 from trip_agent.mcp_client.amap_mcp import AMapAPIError
 from trip_agent.schemas import BudgetScope, GeoPoint, GroundedPOI
 
@@ -105,19 +105,55 @@ def rank_hotels_by_centroid(
             return min(2.2, (cost - 550.0) / 350.0 * 0.9)
         return 0.0
 
-    if not pois:
-        ranked_no_pois = sorted(
-            hotels,
-            key=lambda h: (
-                _price_value_penalty(h.estimated_cost_cny, nightly_guideline)
-                + max(0.0, 5.0 - (h.rating if h.rating is not None else 3.8)) * 2.4
-                + (-0.35 if h.price_source == "amap_verified" else 0.0),
-                -(h.rating if h.rating is not None else 3.8),
-                h.estimated_cost_cny,
-                h.poi_id,
-            ),
+    def _hotel_score_components(hotel: GroundedPOI) -> tuple[float, float, float, float]:
+        meta = hotel.raw_metadata or {}
+        r_source = str(meta.get("rating_source") or "").strip().lower()
+        raw_ctrip = meta.get("ctrip_rating")
+        if r_source == "ctrip" or raw_ctrip is not None:
+            ctrip_r: float | None = None
+            if raw_ctrip is not None:
+                try:
+                    ctrip_r = float(raw_ctrip)
+                except (TypeError, ValueError):
+                    ctrip_r = None
+            if ctrip_r is None and hotel.rating is not None:
+                ctrip_r = hotel.rating
+            if ctrip_r is not None:
+                rating_pen = max(0.0, 5.0 - ctrip_r) * 3.0
+                ctrip_bon = -1.8 if meta.get("ctrip_recommended", True) else -1.0
+                rating_tie = ctrip_r
+            else:
+                rating_pen = 1.5
+                ctrip_bon = -1.4
+                rating_tie = 4.5
+        elif r_source == "amap":
+            # 显式忽略高德地图评分，避免非携程评价干扰排序
+            rating_pen = 2.4
+            ctrip_bon = 0.0
+            rating_tie = 4.0
+        else:
+            r = hotel.rating if hotel.rating is not None else 4.0
+            rating_pen = max(0.0, 5.0 - r) * 2.4
+            ctrip_bon = 0.0
+            rating_tie = r
+
+        hotel_type = str(meta.get("type") or "")
+        is_chain = is_chain_hotel_poi(hotel.name, hotel_type, meta)
+        chain_bon = -1.5 if is_chain else (0.6 if r_source else 0.0)
+        return rating_tie, rating_pen, ctrip_bon, chain_bon
+
+    def _no_poi_sort_key(h: GroundedPOI) -> tuple[float, float, float, str]:
+        rating_tie, rating_penalty, ctrip_bonus, chain_bonus = _hotel_score_components(h)
+        total = (
+            _price_value_penalty(h.estimated_cost_cny, nightly_guideline)
+            + rating_penalty
+            + ctrip_bonus
+            + chain_bonus
         )
-        return ranked_no_pois, float("inf")
+        return total, -rating_tie, h.estimated_cost_cny, h.poi_id
+
+    if not pois:
+        return sorted(hotels, key=_no_poi_sort_key), float("inf")
 
     centroid = weighted_geo_centroid(pois)
     scored: list[tuple[tuple[float, float, float, float, str], GroundedPOI]] = []
@@ -126,17 +162,15 @@ def rank_hotels_by_centroid(
     for hotel in hotels:
         dist_km = centroid.haversine_km(hotel.location)
         min_km = min(min_km, dist_km)
-        rating = hotel.rating if hotel.rating is not None else 3.8
-        rating_penalty = max(0.0, 5.0 - rating) * 2.4
+        rating_tie, rating_penalty, ctrip_bonus, chain_bonus = _hotel_score_components(hotel)
         p_penalty = _price_value_penalty(hotel.estimated_cost_cny, nightly_guideline)
         hotel_type = str((hotel.raw_metadata or {}).get("type") or "")
         is_formal_hotel = any(w in hotel.name for w in ("酒店", "宾馆", "饭店")) or any(
             k in hotel_type for k in ("宾馆酒店", "星级", "连锁")
         )
         formal_bonus = -0.6 if is_formal_hotel else 0.0
-        verified_bonus = -0.35 if hotel.price_source == "amap_verified" else 0.0
-        total_cost = dist_km + rating_penalty + p_penalty + formal_bonus + verified_bonus
-        sort_key = (total_cost, dist_km, -rating, hotel.estimated_cost_cny, hotel.poi_id)
+        total_cost = dist_km + rating_penalty + p_penalty + formal_bonus + ctrip_bonus + chain_bonus
+        sort_key = (total_cost, dist_km, -rating_tie, hotel.estimated_cost_cny, hotel.poi_id)
         scored.append((sort_key, hotel))
 
     scored.sort(key=lambda item: item[0])
@@ -192,9 +226,15 @@ async def select_or_enrich_hotels(
     try:
         raw_hits = await map_service.search_around(
             centroid,
-            keywords="酒店",
+            keywords="连锁酒店",
             radius_m=HOTEL_AROUND_RADIUS_M,
         )
+        if not raw_hits:
+            raw_hits = await map_service.search_around(
+                centroid,
+                keywords="酒店",
+                radius_m=HOTEL_AROUND_RADIUS_M,
+            )
     except (AMapAPIError, httpx.HTTPError, TimeoutError, RuntimeError, OSError) as exc:
         logger.warning("Hotel around-search failed near %s (%s): %s", city, centroid, exc)
         return ranked
