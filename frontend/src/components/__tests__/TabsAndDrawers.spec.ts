@@ -6,6 +6,8 @@ import LogisticsTab from '../LogisticsTab.vue'
 import OptimizationTab from '../OptimizationTab.vue'
 import PreferencesDrawer from '../PreferencesDrawer.vue'
 import TraceDrawer from '../TraceDrawer.vue'
+import DayStrip from '../DayStrip.vue'
+import ItineraryHeader from '../ItineraryHeader.vue'
 import type {
   BaselineMetrics,
   GroundedPOI,
@@ -40,7 +42,7 @@ function makePoi(overrides: Partial<GroundedPOI> = {}): GroundedPOI {
   }
 }
 
-function makeItinerary(overrides: Partial<TripItinerary> = {}): TripItinerary {
+function makeItinerary(): TripItinerary {
   const poi1 = makePoi({ poi_id: 'poi-1', name: '西湖风景名胜区', estimated_cost_cny: 0 })
   const poi2 = makePoi({
     poi_id: 'poi-2',
@@ -246,7 +248,7 @@ function makeItinerary(overrides: Partial<TripItinerary> = {}): TripItinerary {
 }
 
 describe('TabsAndDrawers', () => {
-  it('test_timeline_tab_shows_weather_confidence_stops_and_safe_source_links', async () => {
+  it('test_timeline_tab_shows_bookmarks_stops_wait_notes_and_safe_source_links', async () => {
     const itinerary = makeItinerary()
     const wrapper = mount(TimelineTab, {
       props: {
@@ -259,38 +261,29 @@ describe('TabsAndDrawers', () => {
     const text = wrapper.text()
     expect(EMOJI_RE.test(text)).toBe(false)
 
-    // 天气信心度徽章
-    expect(text).toContain('远期气象参考')
-    expect(text).toContain('气候特征参考')
-    expect(text).toContain('多云')
-
-    // 约束告警
-    expect(text).toContain('午高峰可能存在 10 分钟等位缓冲')
-    expect(text).toContain('与周一闭馆时间冲突，需调整顺序')
-
-    // 时间轴站点与时间格式化
+    // 书签日选择器与时间轴站点
+    expect(text).toContain('Day 1')
+    expect(text).toContain('5/1')
     expect(text).toContain('西湖风景名胜区')
     expect(text).toContain('09:00')
     expect(text).toContain('11:30')
     expect(text).toContain('楼外楼（孤山路店）')
     expect(text).toContain('11:50')
+    expect(text).toContain('等待 10 分钟（未开门）')
+    expect(text).toContain('午')
 
-    // 选中 POI 高亮
     const selectedStopBtn = wrapper.find('[data-poi-id="poi-2"]')
     expect(selectedStopBtn.exists()).toBe(true)
     expect(selectedStopBtn.attributes('data-selected')).toBe('true')
 
-    // 点击站点触发 select-poi
     await wrapper.find('[data-poi-id="poi-1"]').trigger('click')
     expect(wrapper.emitted('select-poi')).toEqual([['poi-1', 1]])
 
-    // 切换天数触发 select-day
     const day2Tab = wrapper.find('[data-day-tab="2"]')
     expect(day2Tab.exists()).toBe(true)
     await day2Tab.trigger('click')
     expect(wrapper.emitted('select-day')).toEqual([[2]])
 
-    // 安全渲染 Markdown 与外部来源链接 XSS 防护
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.html()).not.toContain('<img')
     expect(wrapper.html()).toContain('&lt;img')
@@ -335,13 +328,45 @@ describe('TabsAndDrawers', () => {
     })
 
     const text = wrapper.text()
-    expect(text).toContain('小红书 / 抖音与攻略推荐摘要')
+    expect(text).toContain('小红书 / 抖音与攻略参考')
     expect(text).toContain('小红书')
     expect(text).toContain('抖音')
     expect(text).toContain('必去西湖曲院风荷与小河直街')
     expect(wrapper.findAll('[data-testid="source-platform-badge"]')).toHaveLength(2)
     expect(wrapper.findAll('[data-testid="source-snippet"]')).toHaveLength(2)
     expect(wrapper.html()).not.toContain('<script>')
+  })
+
+  it('test_itinerary_header_and_daystrip_interactions', async () => {
+    const itinerary = makeItinerary()
+    const headerWrapper = mount(ItineraryHeader, {
+      props: { itinerary, activeTab: 'timeline' },
+    })
+    expect(headerWrapper.text()).toContain('杭州')
+    expect(headerWrapper.text()).toContain('比朴素排法少走了 39%')
+    expect(headerWrapper.text()).toContain('1 条提醒')
+
+    await headerWrapper.findAll('button').find((b) => b.text().includes('优化对比'))!.trigger('click')
+    expect(headerWrapper.emitted('update:activeTab')?.[0]).toEqual(['optimization'])
+
+    const stripWrapper = mount(DayStrip, {
+      props: {
+        itinerary,
+        selectedDayIndex: 1,
+        selectedPoiId: null,
+        expanded: false,
+      },
+    })
+    const blocks = stripWrapper.findAll('[data-testid="daystrip-block"]')
+    expect(blocks).toHaveLength(2)
+    expect(blocks[0].attributes('style')).toContain('left:')
+    expect(blocks[0].attributes('style')).toContain('width:')
+
+    await blocks[1].trigger('click')
+    expect(stripWrapper.emitted('select-poi')?.[0]).toEqual(['poi-2', 1])
+
+    await stripWrapper.get('[data-testid="daystrip-toggle-btn"]').trigger('click')
+    expect(stripWrapper.emitted('update:expanded')?.[0]).toEqual([true])
   })
 
   it('test_logistics_tab_quick_origin_fill_emits_patch_payload', async () => {
@@ -421,7 +446,6 @@ describe('TabsAndDrawers', () => {
     expect(text).toContain('上海 → 杭州东站')
     expect(text).toContain('建议提前 1-2 周在 12306 购票，车程约 1 小时')
 
-    // 点击修改已有出发地，提交后在 updating=true 期间表单仍应保持开启，直到 origin_city 实际更新
     await wrapper.find('[data-testid="edit-origin-btn"]').trigger('click')
     expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(true)
 
@@ -443,7 +467,7 @@ describe('TabsAndDrawers', () => {
     expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(false)
   })
 
-  it('test_logistics_tab_renders_hotel_dual_links_and_closes_same_city_edit_after_update', async () => {
+  it('test_logistics_tab_renders_hotel_dual_links_and_budget_tick', async () => {
     const itinerary = makeItinerary()
     itinerary.logistics = {
       origin_city: '上海',
@@ -469,12 +493,17 @@ describe('TabsAndDrawers', () => {
     const bookingLink = wrapper.get('[data-testid="hotel-booking-link"]')
     expect(amapLink.attributes('href')).toBe('https://ditu.amap.com/place/hotel-1')
     expect(amapLink.attributes('rel')).toBe('noopener noreferrer')
-    expect(bookingLink.attributes('href')).toBe('https://hotels.ctrip.com/hotels/list?keyword=test')
-    expect(wrapper.text()).toContain('具体房态与实时挂牌价以预订页为准')
+    expect(amapLink.attributes('referrerpolicy')).toBe('no-referrer')
+    const bookingHref = bookingLink.attributes('href') ?? ''
+    expect(bookingHref.startsWith('https://hotels.ctrip.com/hotels/list?')).toBe(true)
+    expect(bookingHref).toContain('city=17')
+    expect(bookingHref).toContain('checkin=2026-05-01')
+    expect(bookingHref).toContain('checkout=2026-05-02')
+    expect(bookingLink.attributes('referrerpolicy')).toBe('no-referrer')
     expect(wrapper.text()).toContain('参考区间(非实时)')
     expect(wrapper.text()).toContain('参考 ¥')
+    expect(wrapper.find('[data-testid="logistics-budget-tick"]').exists()).toBe(true)
 
-    // 即便未改城市名（同城重新提交），updating: true -> false 后也应自动收起表单
     await wrapper.find('[data-testid="edit-origin-btn"]').trigger('click')
     expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(true)
     await wrapper.find('form[data-testid="origin-form"]').trigger('submit.prevent')
@@ -499,7 +528,8 @@ describe('TabsAndDrawers', () => {
     expect(text).toContain('100%')
     expect(text).toContain('91.7%')
     expect(text).toContain('50')
-    expect(text).toContain('39%')
+    expect(text).toContain('少 39%')
+    expect(text).toContain('无冲突')
     expect(text).toContain('无序贪心基线')
     expect(text).toContain('纯LLM直出基线')
     expect(text).toContain('82')
@@ -534,7 +564,7 @@ describe('TabsAndDrawers', () => {
     await wrapper.find('input[data-testid="pref-budget-cny"]').setValue('4500')
     await wrapper.find('button[data-testid="pref-pace-relaxed"]').trigger('click')
     await wrapper.find('button[data-testid="pref-transport-driving"]').trigger('click')
-    await wrapper.find('input[data-testid="pref-dietary"]').setValue('不吃辣, 海鲜过敏')
+    await wrapper.find('input[data-testid="pref-dietary"]').setValue('海鲜过敏')
 
     await wrapper.find('form[data-testid="preferences-form"]').trigger('submit.prevent')
 
@@ -549,13 +579,14 @@ describe('TabsAndDrawers', () => {
     })
 
     await wrapper.find('button[data-testid="pref-reset-btn"]').trigger('click')
+    await wrapper.find('button[data-testid="pref-clear-confirm-btn"]').trigger('click')
     expect(wrapper.emitted('reset')).toHaveLength(1)
 
     await wrapper.find('button[aria-label="关闭偏好设置抽屉"]').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
-  it('test_trace_drawer_renders_parallel_speedup_cache_hit_and_spans', async () => {
+  it('test_trace_drawer_renders_parallel_lanes_cache_hit_and_spans', async () => {
     const latestTrace: RunTraceSummary = {
       run_id: 'run-abc-123',
       thread_id: 'thread-xyz',
@@ -588,6 +619,13 @@ describe('TabsAndDrawers', () => {
           elapsed_ms: 1180,
           summary: '检索并核验 12 个候选景点',
         },
+        {
+          node: 'hotel_worker',
+          worker_id: 'w-hotel-1',
+          status: 'completed',
+          elapsed_ms: 900,
+          summary: '检索酒店完成',
+        },
       ],
     }
 
@@ -604,22 +642,12 @@ describe('TabsAndDrawers', () => {
       },
     ]
 
-    const baselines: BaselineMetrics[] = [
-      {
-        baseline_name: '无序贪心基线',
-        total_transit_min: 88,
-        avg_transit_per_stop_min: 22,
-        violation_count: 1,
-        grounded_rate: 0.8,
-      },
-    ]
-
     const wrapper = mount(TraceDrawer, {
       props: {
         open: true,
         latestTrace,
         tracesHistory,
-        baselines,
+        baselines: [],
         loading: false,
       },
     })
@@ -627,13 +655,12 @@ describe('TabsAndDrawers', () => {
     const text = wrapper.text()
     expect(EMOJI_RE.test(text)).toBe(false)
     expect(text).toContain('run-abc-123')
-    expect(text).toContain('2.45x')
+    expect(text).toContain('×2.5')
     expect(text).toContain('75.0%')
     expect(text).toContain('2700')
     expect(text).toContain('intent_parser')
-    expect(text).toContain('poi_worker')
-    expect(text).toContain('检索并核验 12 个候选景点')
-    expect(text).toContain('无序贪心基线')
+    expect(text).toContain('w-poi-1')
+    expect(wrapper.find('[data-testid="trace-parallel-group"]').exists()).toBe(true)
 
     await wrapper.find('button[data-testid="trace-refresh-btn"]').trigger('click')
     expect(wrapper.emitted('refresh')).toHaveLength(1)
@@ -741,35 +768,29 @@ describe('TabsAndDrawers', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('2222 ms')
+    expect(wrapper.text()).toContain('2222ms')
 
-    // 点击切换到历史 run-1
-    const histButtons = wrapper.findAll('button').filter((b) => b.text().includes('run-hist-111'))
-    expect(histButtons.length).toBeGreaterThan(0)
-    await histButtons[0].trigger('click')
-    expect(wrapper.text()).toContain('1111 ms')
+    const selectEl = wrapper.get<HTMLSelectElement>('[data-testid="trace-run-select"]')
+    await selectEl.setValue('run-hist-111111')
+    expect(wrapper.text()).toContain('1111ms')
 
-    // 模拟刷新：tracesHistory 重新返回新数组但 latestTrace.run_id 未变 -> 应保持选中 run-1
     await wrapper.setProps({
       tracesHistory: [makeRecord(run2), makeRecord(run1)],
     })
-    expect(wrapper.text()).toContain('1111 ms')
+    expect(wrapper.text()).toContain('1111ms')
 
-    // 模拟产生新的 latestTrace (run-3) -> 自动切换到 run-3
     await wrapper.setProps({
       latestTrace: run3,
       tracesHistory: [makeRecord(run3), makeRecord(run2), makeRecord(run1)],
     })
-    expect(wrapper.text()).toContain('3333 ms')
+    expect(wrapper.text()).toContain('3333ms')
 
-    // 模拟切换到另一条行程（latestTrace 为 null，history 只有 otherTripRun）-> 应立刻切换为 otherTripRun
     await wrapper.setProps({
       latestTrace: null,
       tracesHistory: [makeRecord(otherTripRun)],
     })
-    expect(wrapper.text()).toContain('4444 ms')
+    expect(wrapper.text()).toContain('4444ms')
 
-    // 模拟切换到暂无任何 trace 的新行程 -> 回到空态
     await wrapper.setProps({
       latestTrace: null,
       tracesHistory: [],
@@ -783,7 +804,7 @@ describe('App workbench integration', () => {
     vi.restoreAllMocks()
   })
 
-  it('test_app_mounts_switches_detail_tabs_and_opens_drawers', async () => {
+  it('test_app_mounts_with_cover_and_opens_drawers', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
       if (url.includes('/health')) {
@@ -825,26 +846,10 @@ describe('App workbench integration', () => {
 
     expect(fetchMock).toHaveBeenCalled()
     expect(EMOJI_RE.test(wrapper.text())).toBe(false)
-    expect(wrapper.text()).toContain('离线 Mock 模式')
-    expect(wrapper.text()).toContain('暂无行程时间轴')
+    expect(wrapper.text()).toContain('旅程簿')
+    expect(wrapper.text()).toContain('这次，想去哪里？')
+    expect(wrapper.text()).toContain('地图将随行程出现')
 
-    // 切换 3 个详情 Tab 并验证 ARIA 关联
-    const tabs = wrapper.findAll('[role="tab"]')
-    expect(tabs).toHaveLength(3)
-    const initialPanel = wrapper.find('[role="tabpanel"]')
-    expect(tabs[0].attributes('id')).toBeTruthy()
-    expect(tabs[0].attributes('aria-controls')).toBe(initialPanel.attributes('id'))
-    expect(initialPanel.attributes('aria-labelledby')).toBe(tabs[0].attributes('id'))
-
-    await tabs[1].trigger('click')
-    expect(wrapper.text()).toContain('暂无出行与住宿信息')
-    expect(wrapper.find('[role="tabpanel"]').attributes('aria-labelledby')).toBe(
-      tabs[1].attributes('id'),
-    )
-    await tabs[2].trigger('click')
-    expect(wrapper.text()).toContain('暂无优化指标与基线数据')
-
-    // 打开偏好设置抽屉与运行观测抽屉
     await wrapper.find('button[aria-label="偏好设置"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[role="dialog"][aria-label="偏好设置抽屉"]').exists()).toBe(true)
@@ -862,12 +867,11 @@ describe('App workbench integration', () => {
     itinerary.request.days = 3
     itinerary.request.traveler_count = 3
     itinerary.request.budget_cny = 1000
-    itinerary.request.budget_scope = 'per_person' // 有效总预算 = 1000 * 3 = 3000
+    itinerary.request.budget_scope = 'per_person'
     itinerary.hotel_anchor!.estimated_cost_cny = 400
-    // 2 晚（days=2 in fixture）× ceil(3/2)=2 间 = 1600，或者由后端 metrics 下发
     itinerary.metrics.estimated_hotel_cost_cny = 1600
-    itinerary.metrics.estimated_land_total_cny = 1835 // 含酒店 + 门票餐饮市内交通
-    itinerary.logistics!.estimated_intercity_cost_cny = 300 // 合计 2135 <= 3000
+    itinerary.metrics.estimated_land_total_cny = 1835
+    itinerary.logistics!.estimated_intercity_cost_cny = 300
 
     const wrapper = mount(LogisticsTab, {
       props: { itinerary, updating: false },
@@ -878,7 +882,6 @@ describe('App workbench integration', () => {
     const badge = wrapper.get('[data-testid="logistics-budget-badge"]')
     expect(badge.text()).toContain('¥3000')
     expect(badge.text()).toContain('人均 ¥1000')
-    expect(badge.classes().join(' ')).toContain('bg-[#ECFDF5]')
   })
 
   it('test_bug010_optimization_tab_uses_core_transit_min_consistently_with_baselines', () => {
@@ -918,5 +921,86 @@ describe('App workbench integration', () => {
     expect(text).not.toContain('参考来源 1')
     expect(text).not.toContain('纯文本来源')
     expect(text).toContain('高德地图开放平台 POI 与路径规划数据')
+  })
+
+  it('test_daystrip_preserves_timeline_dom_across_collapse_and_skips_long_markdown', async () => {
+    const itinerary = makeItinerary()
+    itinerary.summary_markdown = '这是一段仅手账正文区展示的详细攻略摘要，不应该在底部日程带重复渲染。'
+    const wrapper = mount(DayStrip, {
+      props: {
+        itinerary,
+        selectedDayIndex: 1,
+        selectedPoiId: null,
+        expanded: false,
+      },
+    })
+
+    // 初次收起态未展开过，不渲染内部 TimelineTab
+    expect(wrapper.findComponent(TimelineTab).exists()).toBe(false)
+
+    // 首次展开：懒挂载 TimelineTab，精简模式下隐藏长文攻略摘要
+    await wrapper.setProps({ expanded: true })
+    expect(wrapper.findComponent(TimelineTab).exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('随行笔录')
+
+    // 再次收起：保留 DOM 实例（v-show 复用，不销毁重建）
+    await wrapper.setProps({ expanded: false })
+    expect(wrapper.findComponent(TimelineTab).exists()).toBe(true)
+  })
+
+  it('test_app_sidebar_collapse_uses_gpu_transform_and_keeps_panel_mounted', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+      if (url.includes('/health')) {
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            modes: { llm: 'mock', amap: 'mock', weather: 'mock', search: 'mock' },
+            cache_stats: {},
+            recovered_stale_runs: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/preferences')) {
+        return new Response(
+          JSON.stringify({
+            user_id: 'u-test',
+            origin_city: '上海',
+            travelers: '情侣',
+            pace: 'balanced',
+            budget_cny: 3000,
+            budget_scope: 'total',
+            dietary_restrictions: [],
+            preferences: [],
+            avoid: [],
+            transport_mode: 'transit',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ items: [], total: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const mainAside = wrapper.get('aside[aria-label="手账主页面板"]')
+    expect(mainAside.classes()).toContain('translate-x-0')
+    expect(mainAside.classes()).not.toContain('-translate-x-full')
+
+    await wrapper.get('button[aria-label="收起手账页"]').trigger('click')
+    // 收起后主面板仍留在 DOM 中，靠 GPU transform 移出而非销毁组件
+    expect(wrapper.find('aside[aria-label="手账主页面板"]').exists()).toBe(true)
+    expect(wrapper.get('aside[aria-label="手账主页面板"]').classes()).toContain('-translate-x-full')
+    expect(wrapper.get('aside[aria-label="展开手账书脊"]').attributes('style')).not.toContain('display: none')
+
+    await wrapper.get('button[aria-label="展开手账页"]').trigger('click')
+    expect(wrapper.get('aside[aria-label="手账主页面板"]').classes()).toContain('translate-x-0')
+
+    wrapper.unmount()
   })
 })

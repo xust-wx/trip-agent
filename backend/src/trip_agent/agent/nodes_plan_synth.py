@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -7,8 +8,14 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 import httpx
+from langgraph.types import interrupt
 
-from trip_agent.agent.state import GraphDependencies, TripGraphState
+from trip_agent.agent.state import (
+    ConflictOptionsDraft,
+    ConflictResumeInput,
+    GraphDependencies,
+    TripGraphState,
+)
 from trip_agent.mcp_client import AMapAPIError
 from trip_agent.optimizer import (
     apply_partial_replan,
@@ -17,6 +24,10 @@ from trip_agent.optimizer import (
     optimize_itinerary,
 )
 from trip_agent.schemas import (
+    ConflictMediationPayload,
+    ConflictOptionAction,
+    ConflictResolutionOption,
+    ConstraintViolation,
     DayPlan,
     EditPatch,
     GroundedPOI,
@@ -24,6 +35,7 @@ from trip_agent.schemas import (
     POICandidate,
     TripItinerary,
     TripRequest,
+    WeatherDay,
     minutes_to_hhmm,
 )
 from trip_agent.tools import SearchResult, format_search_results_for_prompt
@@ -45,6 +57,14 @@ _DELTA_PLANNER_SYSTEM_PROMPT = (
     "请结合下方已有行程摘要，把用户的自然语言修改需求解析为结构化 EditPatch："
     "target_days（1-based 天数列表）、add_pois、remove_poi_ids（尽量使用已有 POI ID）、"
     "replace_hotel、meal_preference_override、pace_override、indoor_only_days。"
+)
+_CONFLICT_MEDIATOR_SYSTEM_PROMPT = (
+    "你是 TripAgent 2.0 旅行冲突调解顾问。"
+    "当前确定性排程经过自动局部修复后仍存在无法消除的硬约束冲突（例如周一闭馆、景点数量超过天数容量或超预算）。\n"
+    "请用通俗友好的中文向用户说明到底哪两个条件冲突（conflict_summary），"
+    "并给出 2 到 3 个具体可点选的妥协方案（ConflictOptionsDraft）。\n"
+    "每个方案的 patch.kind 只能取以下合法结构化动作："
+    "shift_start_date / replace_poi / extend_days / drop_pois / adjust_pace / relax_budget。"
 )
 
 _SYNTHESIZER_SYSTEM_PROMPT = (
@@ -521,7 +541,7 @@ async def hard_constraint_critic(
 def route_after_critic(
     state: TripGraphState,
 ) -> Literal["local_repair", "synthesizer"]:
-    """Critic 路由：仅全量模式且存在可修错误、未耗尽且修复轮次 < 2 时进入局部修复。"""
+    """Critic 路由（子图兼容）：全量模式且有错误、未耗尽且修复 < 2 轮时局部修复。"""
     mode = state.get("execution_mode", "full_optimize")
     violations = list(state.get("violations") or [])
     repair_rounds = int(state.get("repair_rounds") or 0)
@@ -535,6 +555,515 @@ def route_after_critic(
     ):
         return "local_repair"
     return "synthesizer"
+
+
+def route_after_critic_main(
+    state: TripGraphState,
+) -> Literal["local_repair", "conflict_mediator", "synthesizer"]:
+    """主图 Critic 路由：局部修复耗尽且未做过冲突调解时进入主动协商，否则收口至合成。"""
+    if route_after_critic(state) == "local_repair":
+        return "local_repair"
+    mode = state.get("execution_mode", "full_optimize")
+    violations = list(state.get("violations") or [])
+    has_errors = any(v.severity == "error" for v in violations)
+    mediation_done = bool(state.get("conflict_mediation_done", False))
+    if mode == "full_optimize" and has_errors and not mediation_done:
+        return "conflict_mediator"
+    return "synthesizer"
+
+
+def _validate_conflict_option(
+    opt: ConflictResolutionOption,
+    req: TripRequest,
+    confirmed_pois: list[GroundedPOI],
+) -> ConflictResolutionOption | None:
+    patch = opt.patch
+    poi_ids = {p.poi_id for p in confirmed_pois}
+    if patch.kind == "keep_as_is":
+        return None
+    if patch.kind == "drop_pois":
+        valid_drop = [pid for pid in patch.remove_poi_ids if pid in poi_ids]
+        if not valid_drop or len(valid_drop) >= len(confirmed_pois):
+            return None
+        return opt.model_copy(
+            update={"patch": patch.model_copy(update={"remove_poi_ids": valid_drop})}
+        )
+    if patch.kind == "replace_poi":
+        if not patch.replace_from_poi_id or patch.replace_from_poi_id not in poi_ids:
+            return None
+        if not (patch.replace_to_poi_name or "").strip():
+            return None
+        return opt
+    if patch.kind == "extend_days":
+        if patch.new_days is None or patch.new_days <= req.days or patch.new_days > 14:
+            return None
+        return opt
+    if patch.kind == "shift_start_date":
+        if not patch.new_start_date or patch.new_start_date == req.start_date:
+            return None
+        try:
+            dt.date.fromisoformat(patch.new_start_date)
+        except ValueError:
+            return None
+        return opt
+    if patch.kind == "adjust_pace":
+        if patch.new_pace is None or patch.new_pace == req.pace:
+            return None
+        return opt
+    if patch.kind == "relax_budget":
+        if patch.new_budget_cny is None or (
+            req.budget_cny is not None and patch.new_budget_cny <= req.budget_cny
+        ):
+            return None
+        return opt
+    return None
+
+
+def _build_fallback_conflict_options(
+    req: TripRequest,
+    violations: list[ConstraintViolation],
+    confirmed_pois: list[GroundedPOI],
+    poi_pool: list[GroundedPOI],
+) -> list[ConflictResolutionOption]:
+    error_codes = {v.code for v in violations if v.severity == "error"}
+    opts: list[ConflictResolutionOption] = []
+
+    if "CLOSED_ON_WEEKDAY" in error_codes:
+        try:
+            next_start = (dt.date.fromisoformat(req.start_date) + dt.timedelta(days=1)).isoformat()
+            opts.append(
+                ConflictResolutionOption(
+                    option_id="opt_fallback_shift",
+                    title=f"顺延出发日期至 {next_start}",
+                    description="顺延 1 天避开场馆周闭馆日，保留全部已选景点。",
+                    impact_summary=f"出发日变为 {next_start}",
+                    recommended=True,
+                    patch=ConflictOptionAction(kind="shift_start_date", new_start_date=next_start),
+                )
+            )
+        except ValueError:
+            pass
+        closed_names = {
+            v.poi_name for v in violations if v.code == "CLOSED_ON_WEEKDAY" and v.poi_name
+        }
+        closed_poi = next((p for p in confirmed_pois if p.name in closed_names), None)
+        if closed_poi is not None:
+            alt_poi = next(
+                (
+                    p
+                    for p in poi_pool
+                    if p.poi_id not in {c.poi_id for c in confirmed_pois}
+                    and p.category not in ("hotel", "food")
+                    and not p.closed_weekdays
+                ),
+                None,
+            )
+            if alt_poi is not None:
+                opts.append(
+                    ConflictResolutionOption(
+                        option_id="opt_fallback_replace",
+                        title=f"替换为开放景点「{alt_poi.name}」",
+                        description=f"保留当前日期，将闭馆站点「{closed_poi.name}」替换为「{alt_poi.name}」。",
+                        impact_summary=f"替换为 {alt_poi.name}",
+                        recommended=not opts,
+                        patch=ConflictOptionAction(
+                            kind="replace_poi",
+                            replace_from_poi_id=closed_poi.poi_id,
+                            replace_to_poi_name=alt_poi.name,
+                        ),
+                    )
+                )
+            elif len(confirmed_pois) > 1:
+                opts.append(
+                    ConflictResolutionOption(
+                        option_id="opt_fallback_drop_closed",
+                        title=f"移除闭馆景点「{closed_poi.name}」",
+                        description="保留原出行日期，移除当日闭馆景点以确保行程无违约。",
+                        impact_summary=f"移除 {closed_poi.name}",
+                        recommended=not opts,
+                        patch=ConflictOptionAction(
+                            kind="drop_pois", remove_poi_ids=[closed_poi.poi_id]
+                        ),
+                    )
+                )
+
+    missing_must_names = {
+        v.poi_name
+        for v in violations
+        if v.code == "MUST_VISIT_MISSING" and v.poi_name and v.severity == "error"
+    }
+    has_capacity_must_drop = any(
+        (m.lower() in p.name.lower() or p.name.lower() in m.lower())
+        for m in missing_must_names
+        for p in confirmed_pois
+    )
+    if (
+        any(c in error_codes for c in ("OVERLOADED_DAY", "MISSING_POIS", "TIME_WINDOW_CONFLICT"))
+        or has_capacity_must_drop
+    ):
+        if req.days < 14:
+            opts.append(
+                ConflictResolutionOption(
+                    option_id="opt_fallback_extend",
+                    title=f"增加 1 天行程（调整为 {req.days + 1} 天）",
+                    description="增加 1 天游览时间以容纳全部必去地点。",
+                    impact_summary=f"总天数 {req.days} -> {req.days + 1} 天",
+                    recommended=not opts,
+                    patch=ConflictOptionAction(kind="extend_days", new_days=req.days + 1),
+                )
+            )
+        if req.pace == "relaxed":
+            opts.append(
+                ConflictResolutionOption(
+                    option_id="opt_fallback_pace",
+                    title="调整游玩节奏为「均衡」",
+                    description="适度提升单日可游览站点容量以保留更多心仪景点。",
+                    impact_summary="节奏 relaxed -> balanced",
+                    recommended=not opts,
+                    patch=ConflictOptionAction(kind="adjust_pace", new_pace="balanced"),
+                )
+            )
+        if len(confirmed_pois) >= 2:
+            tail = min(confirmed_pois, key=lambda p: (p.priority, p.poi_id))
+            opts.append(
+                ConflictResolutionOption(
+                    option_id="opt_fallback_drop",
+                    title=f"精简保留（移除「{tail.name}」）",
+                    description="缩减 1 处低优先级地点，保证现有天数内顺畅游览。",
+                    impact_summary=f"移除 {tail.name}",
+                    recommended=not opts,
+                    patch=ConflictOptionAction(kind="drop_pois", remove_poi_ids=[tail.poi_id]),
+                )
+            )
+
+    if "OVER_BUDGET" in error_codes:
+        base_b = req.budget_cny or 1500.0
+        target_b = float(round((base_b * 1.4) / 100.0) * 100)
+        opts.append(
+            ConflictResolutionOption(
+                option_id="opt_fallback_budget",
+                title=f"上调预算至 ¥{int(target_b)}",
+                description="适度放宽预算限制以保留当前住宿与体验品质。",
+                impact_summary=f"预算放宽至 ¥{int(target_b)}",
+                recommended=not opts,
+                patch=ConflictOptionAction(kind="relax_budget", new_budget_cny=target_b),
+            )
+        )
+
+    return opts[:3]
+
+
+async def conflict_mediator(
+    state: TripGraphState,
+    deps: GraphDependencies,
+) -> dict[str, Any]:
+    """硬约束冲突主动协商节点：解读打架条件并生成 2~3 个可执行妥协方案供用户选择。"""
+    async with _maybe_span(deps, "conflict_mediator") as span_ctx:
+        itinerary = state.get("current_itinerary")
+        req = state.get("trip_request") or (itinerary.request if itinerary is not None else None)
+        if req is None:
+            raise ValueError("trip_request or current_itinerary is required for conflict_mediator")
+
+        violations = list(
+            state.get("violations") or (itinerary.violations if itinerary is not None else [])
+        )
+        error_violations = [v for v in violations if v.severity == "error"]
+        confirmed_pois = list(state.get("confirmed_pois") or state.get("poi_pool") or [])
+        poi_pool = list(state.get("poi_pool") or [])
+
+        vio_lines = "\n".join(
+            f"- [{v.code}] day={v.day_index or '-'} poi={v.poi_name or '-'} | {v.message}"
+            for v in (error_violations or violations)
+        )
+        poi_lines = "\n".join(f"- {p.poi_id}:{p.name}({p.category})" for p in confirmed_pois[:12])
+        conflict_prompt = (
+            f"Destination: {req.destination}\n"
+            f"StartDate: {req.start_date} | Days: {req.days} | Pace: {req.pace} "
+            f"| BudgetCNY: {req.budget_cny if req.budget_cny is not None else '无'}\n"
+            f"Violations:\n{vio_lines}\n"
+            f"ConfirmedPOIs:\n{poi_lines}"
+        )
+
+        draft: ConflictOptionsDraft | None = None
+        try:
+            draft = await deps.llm_client.complete_structured(
+                _CONFLICT_MEDIATOR_SYSTEM_PROMPT,
+                conflict_prompt,
+                ConflictOptionsDraft,
+            )
+        except (httpx.HTTPError, TimeoutError, RuntimeError, ValueError, OSError) as exc:
+            logger.warning(
+                "conflict_mediator LLM generation fallback (%s): %s", req.destination, exc
+            )
+
+        validated_opts: list[ConflictResolutionOption] = []
+        seen_ids: set[str] = set()
+        if draft is not None:
+            for raw_opt in draft.options:
+                checked = _validate_conflict_option(raw_opt, req, confirmed_pois)
+                if checked is not None and checked.option_id not in seen_ids:
+                    seen_ids.add(checked.option_id)
+                    validated_opts.append(checked)
+
+        if not validated_opts:
+            for fb in _build_fallback_conflict_options(req, violations, confirmed_pois, poi_pool):
+                if fb.option_id not in seen_ids:
+                    seen_ids.add(fb.option_id)
+                    validated_opts.append(fb)
+
+        final_options = validated_opts[:3]
+        if final_options and not any(o.recommended for o in final_options):
+            final_options[0] = final_options[0].model_copy(update={"recommended": True})
+        final_options.append(
+            ConflictResolutionOption(
+                option_id="opt_keep",
+                title="保留当前安排继续生成",
+                description="不做改动直接输出当前行程方案与风险提示。",
+                impact_summary="保留现有安排（附冲突说明）",
+                recommended=False,
+                patch=ConflictOptionAction(kind="keep_as_is"),
+            )
+        )
+
+        conflict_summary = (
+            draft.conflict_summary.strip()
+            if draft is not None and draft.conflict_summary.strip()
+            else f"检测到 {len(error_violations or violations)} 项硬约束冲突，"
+            "建议选定一项调解方案重算行程。"
+        )
+        payload = ConflictMediationPayload(
+            conflict_summary=conflict_summary,
+            violations=error_violations or violations,
+            options=final_options,
+            prompt_message="请选择一个妥协方案以重新排程，或选择保留当前安排继续生成。",
+        )
+        span_ctx["summary"] = f"options={len(final_options)}, errors={len(error_violations)}"
+        return {"conflict_payload": payload}
+
+
+def route_after_mediator(
+    state: TripGraphState,
+) -> Literal["conflict_wait", "synthesizer"]:
+    """仅当生成至少 1 个可执行妥协方案时才触发 conflict_wait，避免无有效选项时无意义打断用户。"""
+    payload = state.get("conflict_payload")
+    if payload is not None and any(opt.patch.kind != "keep_as_is" for opt in payload.options):
+        return "conflict_wait"
+    return "synthesizer"
+
+
+def _normalize_conflict_resume(raw_resume: Any) -> ConflictResumeInput:
+    if isinstance(raw_resume, ConflictResumeInput):
+        return raw_resume
+    if isinstance(raw_resume, dict):
+        data = dict(raw_resume)
+        action = str(data.get("action") or "select_option")
+        if action in ("confirm", "revise"):
+            if data.get("option_id"):
+                action = "select_option"
+            elif data.get("message"):
+                action = "custom"
+            else:
+                action = "keep_as_is"
+        data["action"] = action
+        try:
+            return ConflictResumeInput.model_validate(data)
+        except ValueError:
+            msg = str(data.get("message") or "").strip()
+            return ConflictResumeInput(
+                action="custom" if msg else "keep_as_is", message=msg or None
+            )
+    if isinstance(raw_resume, str):
+        clean = raw_resume.strip()
+        if any(k in clean for k in ("保留", "不改", "继续", "忽略")):
+            return ConflictResumeInput(action="keep_as_is", message=clean)
+        return ConflictResumeInput(action="custom", message=clean)
+    return ConflictResumeInput(action="keep_as_is")
+
+
+def conflict_wait(state: TripGraphState) -> dict[str, Any]:
+    """纯同步幂等冲突调解中断节点：挂起等待用户选择调解方案。"""
+    payload = state.get("conflict_payload")
+    payload_dict = payload.model_dump() if payload is not None else {}
+    raw_resume = interrupt(payload_dict)
+    return {"conflict_decision": _normalize_conflict_resume(raw_resume)}
+
+
+async def _refresh_weather_for_window(
+    city: str,
+    start_date: str,
+    days: int,
+    existing_weather: list[WeatherDay],
+    deps: GraphDependencies,
+) -> list[WeatherDay]:
+    loc = await deps.map_service.geocode_city(city)
+    forecast: list[WeatherDay] = list(existing_weather)
+    if loc is not None:
+        try:
+            res = await deps.weather_service.get_forecast(city=city, location=loc, days=16)
+            if res.days:
+                forecast = list(res.days)
+        except (httpx.HTTPError, TimeoutError, RuntimeError, OSError) as exc:
+            logger.warning("conflict resolution weather refresh failed (%s): %s", city, exc)
+
+    by_date = {w.date: w for w in forecast}
+    start_dt = dt.date.fromisoformat(start_date)
+    out: list[WeatherDay] = []
+    last_tpl = forecast[-1] if forecast else WeatherDay(date=start_date, day_weather="晴")
+    for idx in range(max(1, days)):
+        d_str = (start_dt + dt.timedelta(days=idx)).isoformat()
+        if d_str in by_date:
+            out.append(by_date[d_str])
+        else:
+            out.append(last_tpl.model_copy(update={"date": d_str}))
+    return out
+
+
+async def apply_conflict_resolution(
+    state: TripGraphState,
+    deps: GraphDependencies,
+) -> dict[str, Any]:
+    """应用用户选中的硬约束调解方案并重置修复轮次，准备重新优化排程。"""
+    async with _maybe_span(deps, "apply_conflict_resolution") as span_ctx:
+        raw_decision = state.get("conflict_decision")
+        decision = _normalize_conflict_resume(raw_decision) if raw_decision is not None else None
+        payload = state.get("conflict_payload")
+        itinerary = state.get("current_itinerary")
+        req = state.get("trip_request") or (itinerary.request if itinerary is not None else None)
+        if req is None:
+            raise ValueError("trip_request is required for apply_conflict_resolution")
+
+        if decision is None or decision.action == "keep_as_is":
+            span_ctx["summary"] = "action=keep_as_is"
+            return {"conflict_mediation_done": True}
+
+        options = list(payload.options) if payload is not None else []
+        chosen_opt: ConflictResolutionOption | None = None
+        if decision.option_id:
+            chosen_opt = next((o for o in options if o.option_id == decision.option_id), None)
+        elif decision.message:
+            msg = decision.message.strip()
+            for opt in options:
+                if opt.option_id in msg or opt.title in msg:
+                    chosen_opt = opt
+                    break
+            if chosen_opt is None:
+                chosen_opt = next(
+                    (o for o in options if o.patch.kind != "keep_as_is"),
+                    None,
+                )
+
+        if chosen_opt is None or chosen_opt.patch.kind == "keep_as_is":
+            span_ctx["summary"] = "action=keep_as_is(fallback)"
+            return {"conflict_mediation_done": True}
+
+        patch = chosen_opt.patch
+        confirmed_pois = list(state.get("confirmed_pois") or state.get("poi_pool") or [])
+        poi_pool = list(state.get("poi_pool") or [])
+        weather_days = list(state.get("weather_days") or [])
+        updated_req = req
+
+        if patch.kind == "drop_pois" and patch.remove_poi_ids:
+            drop_set = set(patch.remove_poi_ids)
+            dropped_names = {p.name for p in confirmed_pois if p.poi_id in drop_set}
+            remaining = [p for p in confirmed_pois if p.poi_id not in drop_set]
+            if remaining:
+                confirmed_pois = remaining
+                updated_req = req.model_copy(
+                    update={"must_visit": [m for m in req.must_visit if m not in dropped_names]}
+                )
+        elif patch.kind == "replace_poi" and patch.replace_from_poi_id:
+            old_poi = next(
+                (p for p in confirmed_pois if p.poi_id == patch.replace_from_poi_id), None
+            )
+            remaining = [p for p in confirmed_pois if p.poi_id != patch.replace_from_poi_id]
+            new_poi: GroundedPOI | None = None
+            target_name = (patch.replace_to_poi_name or "").strip()
+            if target_name:
+                new_poi = next(
+                    (
+                        p
+                        for p in poi_pool
+                        if p.poi_id != patch.replace_from_poi_id
+                        and (
+                            target_name.lower() in p.name.lower()
+                            or p.name.lower() in target_name.lower()
+                        )
+                    ),
+                    None,
+                )
+                if new_poi is None:
+                    new_poi = await _safe_ground_candidate(
+                        deps,
+                        POICandidate(name=target_name, category="scenic", priority=5),
+                        req.destination,
+                    )
+                if new_poi is None:
+                    fallback_scenic = await deps.map_service.search_category_pois(
+                        req.destination, "scenic", limit=4
+                    )
+                    new_poi = next(
+                        (
+                            p
+                            for p in fallback_scenic
+                            if p.poi_id != patch.replace_from_poi_id and not p.closed_weekdays
+                        ),
+                        None,
+                    )
+            if new_poi is not None:
+                confirmed_pois = _dedupe_pois([*remaining, new_poi])
+                poi_pool = _dedupe_pois([*poi_pool, new_poi])
+            elif remaining:
+                confirmed_pois = remaining
+            old_name = old_poi.name if old_poi is not None else ""
+            new_must = [m for m in req.must_visit if m != old_name]
+            if new_poi is not None and old_name in req.must_visit:
+                new_must.append(new_poi.name)
+            updated_req = req.model_copy(update={"must_visit": new_must})
+        elif patch.kind == "extend_days" and patch.new_days is not None:
+            new_days = max(1, min(14, patch.new_days))
+            updated_req = req.model_copy(update={"days": new_days})
+            weather_days = await _refresh_weather_for_window(
+                req.destination, req.start_date, new_days, weather_days, deps
+            )
+        elif patch.kind == "shift_start_date" and patch.new_start_date:
+            updated_req = req.model_copy(update={"start_date": patch.new_start_date})
+            weather_days = await _refresh_weather_for_window(
+                req.destination, patch.new_start_date, req.days, weather_days, deps
+            )
+        elif patch.kind == "adjust_pace" and patch.new_pace is not None:
+            updated_req = req.model_copy(update={"pace": patch.new_pace})
+        elif patch.kind == "relax_budget" and patch.new_budget_cny is not None:
+            updated_req = req.model_copy(update={"budget_cny": patch.new_budget_cny})
+
+        span_ctx["summary"] = f"applied={patch.kind}, option={chosen_opt.option_id}"
+        return {
+            "trip_request": updated_req,
+            "confirmed_pois": confirmed_pois,
+            "selected_poi_ids": [p.poi_id for p in confirmed_pois],
+            "poi_pool": poi_pool,
+            "weather_days": weather_days,
+            "working_buckets": [],
+            "repair_rounds": 0,
+            "repair_changed": False,
+            "repair_exhausted": False,
+            "conflict_mediation_done": True,
+        }
+
+
+def route_after_conflict(
+    state: TripGraphState,
+) -> Literal["spatio_temporal_optimizer", "synthesizer"]:
+    """根据调解结果路由回时空优化器重算，或直接保留当前结果进入合成。"""
+    raw_decision = state.get("conflict_decision")
+    decision = _normalize_conflict_resume(raw_decision) if raw_decision is not None else None
+    if decision is None or decision.action == "keep_as_is":
+        return "synthesizer"
+    payload = state.get("conflict_payload")
+    if decision.option_id and payload is not None:
+        opt = next((o for o in payload.options if o.option_id == decision.option_id), None)
+        if opt is None or opt.patch.kind == "keep_as_is":
+            return "synthesizer"
+    return "spatio_temporal_optimizer"
 
 
 async def local_repair(state: TripGraphState, deps: GraphDependencies) -> dict[str, Any]:
@@ -667,13 +1196,23 @@ def _build_synthesizer_prompt(
             lines.append(f"- 方案: {opt}")
 
     if extra_restaurants:
-        lines.append("\n## 额外口碑美食与探店备选（高德已核验）")
+        lines.append("\n## 额外口碑美食与探店备选（高德已核验 · 优先推荐社媒高分爆款）")
         for rest in extra_restaurants[:6]:
+            meta = rest.raw_metadata or {}
             parts = [rest.name]
+            if meta.get("social_hot"):
+                parts.append("小红书/抖音热门")
             if rest.rating is not None:
                 parts.append(f"评分 {rest.rating:.1f}")
             if rest.estimated_cost_cny > 0:
                 parts.append(f"人均约 ¥{rest.estimated_cost_cny:.0f}")
+            sig_items = [
+                str(item).strip()
+                for item in (meta.get("signature_items") or [])
+                if str(item).strip()
+            ]
+            if sig_items:
+                parts.append(f"招牌必点：{'、'.join(sig_items[:3])}")
             if rest.address:
                 parts.append(rest.address)
             lines.append(f"- {' | '.join(parts)}")
@@ -722,7 +1261,11 @@ async def synthesizer(state: TripGraphState, deps: GraphDependencies) -> dict[st
             r for r in (state.get("restaurant_pool") or []) if r.poi_id not in scheduled_rest_ids
         ]
         pool_restaurants.sort(
-            key=lambda r: (-(r.rating if r.rating is not None else 0.0), r.poi_id)
+            key=lambda r: (
+                -(1 if (r.raw_metadata or {}).get("social_hot") else 0),
+                -(r.rating if r.rating is not None else 0.0),
+                r.poi_id,
+            )
         )
         user_prompt = _build_synthesizer_prompt(
             itinerary,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import re
 import types
 from collections.abc import AsyncIterator
@@ -11,6 +12,8 @@ from trip_agent.core.config import Settings, get_settings
 from trip_agent.llm.client import LLMClient, LLMClientProtocol, LLMUsage, UsageCallback
 from trip_agent.mcp_client.mock_data import MOCK_POIS
 from trip_agent.schemas import (
+    ConflictOptionAction,
+    ConflictResolutionOption,
     DestinationOption,
     EditPatch,
     POICandidate,
@@ -176,11 +179,50 @@ _VAGUE_DEST_WORDS = (
     "古镇",
     "山里",
 )
+_CLARIFY_CONTEXT_RE = re.compile(r"\[多轮澄清上下文\]")
+_VAGUE_OPEN_CUES: tuple[str, ...] = (
+    "找个",
+    "躺平",
+    "散心",
+    "休假",
+    "带爸妈",
+    "带父母",
+    "带老人",
+    "带娃",
+    "出去玩",
+    "发呆",
+)
+_DIRECT_REC_CUES: tuple[str, ...] = (
+    "推荐",
+    "有哪些城市",
+    "哪个城市",
+    "什么城市",
+    "去哪里",
+    "去哪儿",
+    "适合去哪",
+)
 _ORIGIN_RE = re.compile(r"从([\u4e00-\u9fa5]{2,5}?)(?:出发|去|到|飞)")
 _DEST_RE = re.compile(r"(?:去|到|前往)([\u4e00-\u9fa5]{2,5}?)(?:玩|游|旅|待|\d|$|[，,。 ])")
 _DAYS_RE = re.compile(r"(\d+)\s*天")
-_BUDGET_RE = re.compile(r"预算\s*(\d+(?:\.\d+)?)")
+_BUDGET_RE = re.compile(r"(?:预算|人均)\s*(\d+(?:\.\d+)?)|(\d{3,6}(?:\.\d+)?)\s*(?:元|块)")
 _DAY_IDX_RE = re.compile(r"第\s*(\d+)\s*天")
+_REWRITE_ITEM_RE = re.compile(
+    r"原始名称:\s*([^|\n]+?)\s*\|\s*类别:\s*([^|\n]+?)\s*\|\s*失败原因:\s*([^|\n]+?)\s*\|\s*高德近似命中:\s*([^\n]+)"
+)
+_MOCK_POI_REWRITE_ALIASES: dict[str, str] = {
+    "杭州小冰岛": "西溪国家湿地公园",
+    "小冰岛": "西溪国家湿地公园",
+    "西湖断桥": "西湖风景名胜区(断桥残雪)",
+    "断桥": "西湖风景名胜区(断桥残雪)",
+    "国博": "中国国家博物馆",
+    "故宫": "故宫博物院",
+    "陕历博": "陕西历史博物馆",
+    "兵马俑": "秦始皇帝陵博物院(兵马俑)",
+    "熊猫基地": "成都大熊猫繁育研究基地",
+    "春熙路ifs": "春熙路",
+    "外滩万国建筑": "外滩",
+}
+_FICTIONAL_POI_CUES: tuple[str, ...] = ("水晶宫", "火星", "虚构", "太空", "外星", "XYZ", "不存在")
 _HOTEL_RE = re.compile(r"(?:酒店换成|改住|酒店改为|换酒店为|换成)\s*([^\s，,。！？]+)")
 _HOTEL_KW_RE = re.compile(r"(?:换成|改为|换|选|住|要)\s*([^\s，,。！？]+?(?:酒店|民宿|宾馆|客栈))")
 _ADD_POI_RE = re.compile(r"(?:加上|增加|新增|添加|加入)\s*([\u4e00-\u9fa5A-Za-z0-9_]+)")
@@ -375,6 +417,10 @@ class MockLLMClient:
             result = self._parse_mock_candidate_pois(text, response_model)
         elif model_name == "CandidateRestaurantList":
             result = self._parse_mock_candidate_restaurants(text, response_model)
+        elif model_name == "POIRewriteBatch":
+            result = self._parse_mock_poi_rewrites(text, response_model)
+        elif model_name == "ConflictOptionsDraft":
+            result = self._parse_mock_conflict_options(text, response_model)
         else:
             result = _build_model_instance(response_model, text)
 
@@ -413,13 +459,19 @@ class MockLLMClient:
         days_match = _DAYS_RE.search(text)
         days = max(1, min(14, int(days_match.group(1)))) if days_match else None
         budget_match = _BUDGET_RE.search(text)
-        raw_budget = float(budget_match.group(1)) if budget_match else None
+        raw_b_str = (budget_match.group(1) or budget_match.group(2)) if budget_match else None
+        raw_budget = float(raw_b_str) if raw_b_str else None
         budget = raw_budget if (raw_budget is not None and raw_budget > 0) else None
         budget_scope: Literal["total", "per_person"] = "per_person" if "人均" in text else "total"
         explicit_m = _EXPLICIT_DATE_EXPR_RE.search(text)
         raw_date: str | None = explicit_m.group(0) if explicit_m else None
         if raw_date is None:
             for expr in (
+                "五一",
+                "国庆",
+                "端午",
+                "中秋",
+                "春节",
                 "下周末",
                 "这周末",
                 "本周末",
@@ -438,6 +490,37 @@ class MockLLMClient:
                     raw_date = expr
                     break
 
+        prefs: list[str] = []
+        for pref_kw in (
+            "人少",
+            "清静",
+            "凉快",
+            "避暑",
+            "躺平",
+            "美食",
+            "海边",
+            "亲子",
+            "人文",
+            "自然",
+        ):
+            if pref_kw in text:
+                prefs.append(pref_kw)
+
+        transport_mode: Literal["transit", "driving", "walking"] = "transit"
+        if ("自驾" in text or "开车" in text) and not any(
+            neg in text for neg in ("不自驾", "不开车", "不要自驾", "拒绝自驾")
+        ):
+            transport_mode = "driving"
+
+        travelers = "成人自由行"
+        traveler_count = 1
+        if any(k in text for k in ("爸妈", "父母", "老人", "长辈")):
+            travelers = "家庭带父母"
+            traveler_count = 3
+        elif "亲子" in text or "带娃" in text:
+            travelers = "家庭亲子"
+            traveler_count = 3
+
         return TripIntent(
             destination=dest,
             days=days,
@@ -446,14 +529,34 @@ class MockLLMClient:
             budget_cny=budget,
             budget_scope=budget_scope,
             dietary_restrictions=self._extract_dietary(text),
-            pace="relaxed" if ("老人" in text or "轻松" in text or "亲子" in text) else "balanced",
+            preferences=prefs,
+            transport_mode=transport_mode,
+            travelers=travelers,
+            traveler_count=traveler_count,
+            pace="relaxed"
+            if (
+                "老人" in text
+                or "爸妈" in text
+                or "父母" in text
+                or "躺平" in text
+                or "轻松" in text
+                or "亲子" in text
+            )
+            else "balanced",
         )
 
     def _parse_mock_route(self, text: str, response_model: type[T]) -> T:
         active_m = _ACTIVE_DEST_RE.search(text)
         active_dest = active_m.group(1).strip() if active_m else None
         body_text = _ACTIVE_DEST_RE.sub("", text).strip() if active_m else text
-        intent = self._parse_mock_intent(body_text)
+        has_clarify_ctx = bool(_CLARIFY_CONTEXT_RE.search(body_text))
+        clean_body = (
+            _CLARIFY_CONTEXT_RE.sub("", body_text)
+            .replace("此前用户补充:", " ")
+            .replace("本轮最新回复:", " ")
+            .strip()
+        )
+        intent = self._parse_mock_intent(clean_body)
 
         foreign_hit = next((kw for kw in _FOREIGN_KEYWORDS if kw in body_text), None)
         if foreign_hit is not None:
@@ -546,6 +649,32 @@ class MockLLMClient:
                 }
             )
 
+        if (
+            not has_clarify_ctx
+            and active_dest is None
+            and intent.destination is None
+            and intent.days is None
+            and intent.budget_cny is None
+            and intent.origin_city is None
+            and any(cue in clean_body for cue in _VAGUE_OPEN_CUES)
+            and not any(cue in clean_body for cue in _DIRECT_REC_CUES)
+        ):
+            return response_model.model_validate(
+                {
+                    "route": "clarify",
+                    "intent": intent,
+                    "reason": "出行核心维度（天数、预算、出发地、交通方式）缺失，先追问收敛",
+                    "reply": (
+                        "好的，明白您希望找个人少清静、节奏舒服的地方休整！为了帮您筛出最省心的目的地，"
+                        "想再确认两点：大概计划玩几天、从哪座城市出发，以及预算范围和是否方便自驾（还是优先高铁/飞机）呢？"
+                    ),
+                    "clarify_questions": [
+                        "本次出行预计玩几天、从哪座城市出发？",
+                        "大概的预算范围，以及能否接受自驾还是偏向高铁/飞机直达？",
+                    ],
+                }
+            )
+
         return response_model.model_validate(
             {
                 "route": "new_trip",
@@ -617,6 +746,141 @@ class MockLLMClient:
     def _parse_mock_candidate_restaurants(text: str, response_model: type[T]) -> T:
         return response_model.model_validate(
             {"candidates": _extract_mock_restaurant_candidates(text)}
+        )
+
+    @staticmethod
+    def _parse_mock_poi_rewrites(text: str, response_model: type[T]) -> T:
+        rewrites: list[dict[str, str]] = []
+        for match in _REWRITE_ITEM_RE.finditer(text):
+            orig = match.group(1).strip()
+            nearby_raw = match.group(4).strip()
+            if not orig or any(cue in orig for cue in _FICTIONAL_POI_CUES):
+                rewrites.append(
+                    {
+                        "original_name": orig,
+                        "rewritten_name": "",
+                        "use_search_query": "",
+                        "reason": "疑似虚构或非真实地点，放弃重试",
+                    }
+                )
+                continue
+            alias = _MOCK_POI_REWRITE_ALIASES.get(orig.lower()) or _MOCK_POI_REWRITE_ALIASES.get(
+                orig
+            )
+            if not alias and nearby_raw and nearby_raw != "暂无":
+                first_hit = nearby_raw.split(",")[0].strip()
+                if first_hit and "停车场" not in first_hit:
+                    alias = first_hit
+            rewrites.append(
+                {
+                    "original_name": orig,
+                    "rewritten_name": alias or "",
+                    "use_search_query": f"{orig} 官方名称 位置" if not alias else "",
+                    "reason": "替换为高德官方正式名称" if alias else "未识别对应实体",
+                }
+            )
+        return response_model.model_validate({"rewrites": rewrites})
+
+    @staticmethod
+    def _parse_mock_conflict_options(text: str, response_model: type[T]) -> T:
+        start_m = re.search(r"StartDate:\s*(\d{4}-\d{2}-\d{2})", text)
+        days_m = re.search(r"Days:\s*(\d+)", text)
+        budget_m = re.search(r"BudgetCNY:\s*(\d+(?:\.\d+)?)", text)
+        poi_matches = re.findall(r"-\s*([^:\s]+):([^\(\n]+)\(([^)]+)\)", text)
+
+        cur_start = start_m.group(1) if start_m else None
+        cur_days = int(days_m.group(1)) if days_m else 2
+        cur_budget = float(budget_m.group(1)) if budget_m else None
+
+        options: list[ConflictResolutionOption] = []
+        reasons: list[str] = []
+
+        if "CLOSED_ON_WEEKDAY" in text:
+            reasons.append("部分核心场馆当天闭馆")
+            if cur_start:
+                next_day = (dt.date.fromisoformat(cur_start) + dt.timedelta(days=1)).isoformat()
+                options.append(
+                    ConflictResolutionOption(
+                        option_id="opt_shift_date",
+                        title=f"顺延出发日至 {next_day}",
+                        description="将行程整体顺延 1 天避开闭馆日，保留全部已选景点。",
+                        impact_summary=f"出发日调整为 {next_day}",
+                        recommended=True,
+                        patch=ConflictOptionAction(
+                            kind="shift_start_date", new_start_date=next_day
+                        ),
+                    )
+                )
+            closed_poi = next((pid for pid, _, cat in poi_matches if cat == "museum"), None)
+            if not closed_poi and poi_matches:
+                closed_poi = poi_matches[0][0]
+            if closed_poi and len(poi_matches) >= 1:
+                options.append(
+                    ConflictResolutionOption(
+                        option_id="opt_replace_closed",
+                        title="替换为同城全天开放景观",
+                        description="把闭馆场馆替换为当地热门开放景点或街区，保持出行日期不变。",
+                        impact_summary="替换闭馆站点并保留原日期",
+                        recommended=not bool(cur_start),
+                        patch=ConflictOptionAction(
+                            kind="replace_poi",
+                            replace_from_poi_id=closed_poi,
+                            replace_to_poi_name="城市特色文化街区",
+                        ),
+                    )
+                )
+
+        if "OVERLOADED_DAY" in text or "MISSING_POIS" in text or "TIME_WINDOW_CONFLICT" in text:
+            reasons.append("当前天数无法顺畅容纳全部必去地点")
+            if cur_days < 14:
+                options.append(
+                    ConflictResolutionOption(
+                        option_id="opt_extend_days",
+                        title=f"增加 1 天行程（共 {cur_days + 1} 天）",
+                        description="扩展 1 天行程充裕游玩全部已选地点，减少赶路折返。",
+                        impact_summary=f"天数从 {cur_days} 天调整为 {cur_days + 1} 天",
+                        recommended=not options,
+                        patch=ConflictOptionAction(kind="extend_days", new_days=cur_days + 1),
+                    )
+                )
+            if len(poi_matches) >= 2:
+                drop_id = poi_matches[-1][0]
+                drop_name = poi_matches[-1][1].strip()
+                options.append(
+                    ConflictResolutionOption(
+                        option_id="opt_drop_tail",
+                        title=f"精简保留核心站点（移除 {drop_name}）",
+                        description="移除末尾非最优先的站点，保障当前天数从容不超时。",
+                        impact_summary=f"减少 1 站（{drop_name}）",
+                        recommended=False,
+                        patch=ConflictOptionAction(kind="drop_pois", remove_poi_ids=[drop_id]),
+                    )
+                )
+
+        if "OVER_BUDGET" in text:
+            reasons.append("按当前选定酒店与门票估算超出预设预算")
+            target_b = round(((cur_budget or 1000.0) * 1.4) / 100.0) * 100.0
+            options.append(
+                ConflictResolutionOption(
+                    option_id="opt_relax_budget",
+                    title=f"适度上调预算上限至 ¥{int(target_b)}",
+                    description="保留理想住宿与心仪体验项目，按宽松预算重算验证。",
+                    impact_summary=f"预算上限调整为 ¥{int(target_b)}",
+                    recommended=not options,
+                    patch=ConflictOptionAction(kind="relax_budget", new_budget_cny=target_b),
+                )
+            )
+
+        reason_text = "、".join(reasons) or "时空与闭馆约束冲突"
+        summary = (
+            f"检测到行程存在难以自动化解的硬约束冲突（{reason_text}），"
+            "请选择一项调整方案以重新生成可行行程。"
+        )
+        return response_model.model_validate(
+            {
+                "conflict_summary": summary,
+                "options": options[:3],
+            }
         )
 
     @staticmethod

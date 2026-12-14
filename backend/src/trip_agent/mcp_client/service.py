@@ -5,10 +5,10 @@ import difflib
 import logging
 import re
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from trip_agent.core.cache import SQLiteCache
 from trip_agent.core.config import Settings, get_settings
@@ -634,6 +634,133 @@ def _sanitize_http_url(raw_url: Any) -> str:
     return ""
 
 
+# 携程酒店列表页标准城市 ID 映射（未命中时回退 cityName 参数，确保携程列表页可直接检索不报错）
+_CTRIP_CITY_IDS: dict[str, int] = {
+    "北京": 1,
+    "上海": 2,
+    "天津": 3,
+    "重庆": 4,
+    "哈尔滨": 5,
+    "大连": 6,
+    "青岛": 7,
+    "西安": 10,
+    "敦煌": 11,
+    "南京": 12,
+    "无锡": 13,
+    "苏州": 14,
+    "扬州": 15,
+    "镇江": 16,
+    "杭州": 17,
+    "舟山": 19,
+    "绍兴": 22,
+    "黄山": 23,
+    "厦门": 25,
+    "张家界": 27,
+    "成都": 28,
+    "深圳": 30,
+    "珠海": 31,
+    "广州": 32,
+    "桂林": 33,
+    "昆明": 34,
+    "西双版纳": 35,
+    "大理": 36,
+    "丽江": 37,
+    "贵阳": 38,
+    "乌鲁木齐": 39,
+    "拉萨": 41,
+    "海口": 42,
+    "三亚": 43,
+    "香港": 58,
+    "澳门": 59,
+    "银川": 99,
+    "兰州": 100,
+    "呼和浩特": 103,
+    "太原": 105,
+    "西宁": 124,
+    "大同": 136,
+    "济南": 144,
+    "长春": 158,
+    "吉林": 159,
+    "威海": 179,
+    "北海": 189,
+    "长沙": 206,
+    "常州": 213,
+    "潮州": 215,
+    "东莞": 223,
+    "佛山": 251,
+    "福州": 258,
+    "合肥": 278,
+    "惠州": 299,
+    "金华": 308,
+    "洛阳": 350,
+    "开封": 351,
+    "宁波": 375,
+    "南昌": 376,
+    "南宁": 380,
+    "泉州": 406,
+    "汕头": 447,
+    "沈阳": 451,
+    "武汉": 477,
+    "温州": 491,
+    "延吉": 523,
+    "烟台": 533,
+    "义乌": 536,
+    "郑州": 559,
+    "嘉兴": 571,
+    "台州": 578,
+    "台北": 617,
+    "香格里拉": 648,
+    "阳朔": 702,
+}
+
+
+_AUTONOMOUS_PREFECTURE_ALIASES: dict[str, str] = {
+    "大理白族自治州": "大理",
+    "西双版纳傣族自治州": "西双版纳",
+    "迪庆藏族自治州": "香格里拉",
+    "延边朝鲜族自治州": "延吉",
+    "湘西土家族苗族自治州": "凤凰",
+    "阿坝藏族羌族自治州": "九寨沟",
+}
+
+
+def _normalize_ctrip_city_key(city: str) -> str:
+    clean = str(city or "").strip()
+    if clean in _AUTONOMOUS_PREFECTURE_ALIASES:
+        return _AUTONOMOUS_PREFECTURE_ALIASES[clean]
+    for suffix in ("特别行政区", "自治州", "地区", "市"):
+        if len(clean) > len(suffix) and clean.endswith(suffix):
+            clean = clean[: -len(suffix)]
+            break
+    return _AUTONOMOUS_PREFECTURE_ALIASES.get(clean, clean)
+
+
+def build_ctrip_hotel_url(
+    *,
+    city: str,
+    name: str,
+    checkin: str | None = None,
+    checkout: str | None = None,
+) -> str:
+    """构建携程酒店实时查价列表 URL（附带城市标识及可选入住退房日期）。"""
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        return ""
+    clean_city = _normalize_ctrip_city_key(city)
+    params: list[tuple[str, str]] = []
+    city_id = _CTRIP_CITY_IDS.get(clean_city)
+    if city_id is not None:
+        params.append(("city", str(city_id)))
+    elif clean_city:
+        params.append(("cityName", clean_city))
+    params.append(("keyword", clean_name))
+    if checkin and re.fullmatch(r"\d{4}-\d{2}-\d{2}", checkin.strip()):
+        params.append(("checkin", checkin.strip()))
+    if checkout and re.fullmatch(r"\d{4}-\d{2}-\d{2}", checkout.strip()):
+        params.append(("checkout", checkout.strip()))
+    return f"https://hotels.ctrip.com/hotels/list?{urlencode(params)}"
+
+
 def build_poi_links(
     *,
     poi_id: str,
@@ -656,7 +783,7 @@ def build_poi_links(
         detail_url = ""
 
     booking_url = (
-        f"https://hotels.ctrip.com/hotels/list?keyword={quote(query_text)}"
+        build_ctrip_hotel_url(city=city, name=clean_name)
         if category == "hotel" and clean_name
         else ""
     )
@@ -671,6 +798,26 @@ class TravelMatrixResult(BaseModel):
     source: Literal["amap_mcp", "mock", "haversine_fallback"]
     is_estimated: bool = False
     estimation_note: str = ""
+
+
+GroundFailureReason = Literal[
+    "ok",
+    "no_hits",
+    "category_mismatch",
+    "invalid_scenic",
+    "invalid_hotel",
+    "low_similarity",
+    "error",
+]
+
+
+class GroundingAttempt(BaseModel):
+    """单次 POI 实体对齐诊断结果（供 Worker 失败自改写重试使用）。"""
+
+    candidate: POICandidate
+    grounded: GroundedPOI | None = None
+    failure_reason: GroundFailureReason = "ok"
+    nearby_hits: list[dict[str, str]] = Field(default_factory=list)
 
 
 class MapService:
@@ -967,46 +1114,87 @@ class MapService:
             )
             return None
 
-    async def ground_candidate(self, candidate: POICandidate, city: str) -> GroundedPOI | None:
-        """将单个 LLM 候选 POI 与地图真值库对齐；不满足类别或名称相似度门槛则过滤。"""
-        hits = await self.search_poi(keywords=candidate.name, city=city)
+    async def ground_candidate_with_diagnostics(
+        self, candidate: POICandidate, city: str
+    ) -> GroundingAttempt:
+        """将单个 LLM 候选 POI 与地图真值库对齐，并保留失败原因与近似命中详情。"""
+        try:
+            hits = await self.search_poi(keywords=candidate.name, city=city)
+        except (AMapAPIError, httpx.HTTPError, TimeoutError, RuntimeError, OSError) as exc:
+            logger.warning("ground_candidate search error (%s/%s): %s", city, candidate.name, exc)
+            return GroundingAttempt(candidate=candidate, grounded=None, failure_reason="error")
+
         if not hits:
             logger.info(
                 "POI grounding miss (filtered hallucination): %s in %s", candidate.name, city
             )
-            return None
+            return GroundingAttempt(candidate=candidate, grounded=None, failure_reason="no_hits")
+
+        nearby_hits: list[dict[str, str]] = [
+            {
+                "name": str(item.get("name") or ""),
+                "type": str(item.get("type") or ""),
+                "address": str(item.get("address") or ""),
+            }
+            for item in hits[:5]
+            if str(item.get("name") or "").strip()
+        ]
 
         best_item: dict[str, Any] | None = None
         best_score = -1.0
+        saw_cat_mismatch = False
+        saw_invalid_hotel = False
+        saw_invalid_scenic = False
+        saw_low_sim = False
+
         for item in hits[:5]:
             raw_name = str(item.get("name") or "")
             raw_type = str(item.get("type") or "")
             target_cat = infer_category(raw_type, fallback=candidate.category)
             if not _is_category_compatible(candidate.category, target_cat):
+                saw_cat_mismatch = True
                 continue
             if candidate.category == "hotel" and not is_valid_hotel_poi(
                 raw_name, raw_type, target_cat, item
             ):
+                saw_invalid_hotel = True
                 continue
             if candidate.category not in ("hotel", "food") and not is_valid_scenic_poi(
                 raw_name, raw_type, target_cat, item
             ):
+                saw_invalid_scenic = True
                 continue
             sim = _poi_name_similarity(candidate.name, raw_name, city=city)
             if sim < _POI_SIMILARITY_THRESHOLD:
+                saw_low_sim = True
                 continue
             if sim > best_score:
                 best_score = sim
                 best_item = item
 
         if best_item is None:
+            reason: GroundFailureReason = "low_similarity"
+            if saw_low_sim:
+                reason = "low_similarity"
+            elif saw_invalid_hotel:
+                reason = "invalid_hotel"
+            elif saw_invalid_scenic:
+                reason = "invalid_scenic"
+            elif saw_cat_mismatch:
+                reason = "category_mismatch"
             logger.info(
-                "POI grounding rejected by similarity/category gate: %s in %s (top=%s)",
+                "POI grounding rejected (%s): %s in %s (top=%s)",
+                reason,
                 candidate.name,
                 city,
                 hits[0].get("name"),
             )
-            return None
+            return GroundingAttempt(
+                candidate=candidate,
+                grounded=None,
+                failure_reason=reason,
+                nearby_hits=nearby_hits,
+            )
 
         grounded_res = await self._raw_to_grounded(
             raw_item=best_item,
@@ -1026,7 +1214,12 @@ class MapService:
                 grounded_res.raw_metadata,
             )
         ):
-            return None
+            return GroundingAttempt(
+                candidate=candidate,
+                grounded=None,
+                failure_reason="invalid_hotel",
+                nearby_hits=nearby_hits,
+            )
         if (
             grounded_res is not None
             and candidate.category not in ("hotel", "food")
@@ -1037,8 +1230,23 @@ class MapService:
                 grounded_res.raw_metadata,
             )
         ):
-            return None
-        return grounded_res
+            return GroundingAttempt(
+                candidate=candidate,
+                grounded=None,
+                failure_reason="invalid_scenic",
+                nearby_hits=nearby_hits,
+            )
+        return GroundingAttempt(
+            candidate=candidate,
+            grounded=grounded_res,
+            failure_reason="ok" if grounded_res is not None else "no_hits",
+            nearby_hits=nearby_hits,
+        )
+
+    async def ground_candidate(self, candidate: POICandidate, city: str) -> GroundedPOI | None:
+        """将单个 LLM 候选 POI 与地图真值库对齐；不满足类别或名称相似度门槛则过滤。"""
+        attempt = await self.ground_candidate_with_diagnostics(candidate, city)
+        return attempt.grounded
 
     async def search_category_pois(
         self,
@@ -1090,25 +1298,52 @@ class MapService:
                 break
         return out
 
+    async def ground_candidates_with_diagnostics(
+        self, candidates: list[POICandidate], city: str
+    ) -> tuple[list[GroundedPOI], list[GroundingAttempt]]:
+        """并发批量校验候选 POI，返回去重真值列表及每条候选的对齐诊断结果。"""
+        use_legacy_override = type(
+            self
+        ).ground_candidate is not MapService.ground_candidate or "ground_candidate" in vars(self)
+
+        async def _eval_one(cand: POICandidate) -> GroundingAttempt:
+            if use_legacy_override:
+                res = await self.ground_candidate(cand, city)
+                return GroundingAttempt(
+                    candidate=cand,
+                    grounded=res,
+                    failure_reason="ok" if res is not None else "no_hits",
+                )
+            return await self.ground_candidate_with_diagnostics(cand, city)
+
+        raw_attempts = await asyncio.gather(
+            *(_eval_one(c) for c in candidates),
+            return_exceptions=True,
+        )
+        dedup: dict[str, GroundedPOI] = {}
+        attempts: list[GroundingAttempt] = []
+        for cand, item in zip(candidates, raw_attempts, strict=True):
+            if isinstance(item, BaseException):
+                logger.warning("POI grounding error: %s", item)
+                attempts.append(
+                    GroundingAttempt(candidate=cand, grounded=None, failure_reason="error")
+                )
+                continue
+            attempts.append(item)
+            grounded = item.grounded
+            if grounded is None:
+                continue
+            existing = dedup.get(grounded.poi_id)
+            if existing is None or grounded.priority > existing.priority:
+                dedup[grounded.poi_id] = grounded
+        return list(dedup.values()), attempts
+
     async def ground_candidates(
         self, candidates: list[POICandidate], city: str
     ) -> list[GroundedPOI]:
         """并发批量校验候选 POI，自动去重并保留最高优先级条目。"""
-        results = await asyncio.gather(
-            *(self.ground_candidate(c, city) for c in candidates),
-            return_exceptions=True,
-        )
-        dedup: dict[str, GroundedPOI] = {}
-        for item in results:
-            if isinstance(item, Exception):
-                logger.warning("POI grounding error: %s", item)
-                continue
-            if item is None:
-                continue
-            existing = dedup.get(item.poi_id)
-            if existing is None or item.priority > existing.priority:
-                dedup[item.poi_id] = item
-        return list(dedup.values())
+        grounded, _ = await self.ground_candidates_with_diagnostics(candidates, city)
+        return grounded
 
     async def build_travel_matrix_detailed(
         self,

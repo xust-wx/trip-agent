@@ -10,6 +10,8 @@ from trip_agent.llm.client import LLMClientProtocol
 from trip_agent.mcp_client import MapService
 from trip_agent.observability import TraceCollector
 from trip_agent.schemas import (
+    ConflictMediationPayload,
+    ConflictResolutionOption,
     ConstraintViolation,
     DateWindowOption,
     DayPlan,
@@ -36,6 +38,7 @@ RouteType = Literal[
     "restart_trip",
     "general_qa",
     "unsupported_region",
+    "clarify",
 ]
 
 
@@ -46,6 +49,7 @@ class IntentRouteDecision(BaseModel):
     intent: TripIntent = Field(default_factory=TripIntent)
     reason: str = ""
     reply: str = ""
+    clarify_questions: list[str] = Field(default_factory=list)
 
 
 class DestinationRecommendationList(BaseModel):
@@ -64,6 +68,21 @@ class CandidateRestaurantList(BaseModel):
     """Worker C 从探店攻略中提取的候选餐饮地点列表。"""
 
     candidates: list[POICandidate] = Field(default_factory=list)
+
+
+class POIRewriteSuggestion(BaseModel):
+    """地图实体对齐失败后的单个别名/正式名改写建议。"""
+
+    original_name: str
+    rewritten_name: str = ""
+    use_search_query: str = ""
+    reason: str = ""
+
+
+class POIRewriteBatch(BaseModel):
+    """Worker 实体对齐失败后的批量改写结果。"""
+
+    rewrites: list[POIRewriteSuggestion] = Field(default_factory=list)
 
 
 class ReviseScopeDecision(BaseModel):
@@ -99,14 +118,33 @@ class HITL2ResumeInput(BaseModel):
     message: str | None = None
 
 
+class ConflictOptionsDraft(BaseModel):
+    """LLM 生成的冲突解释与妥协选项草案。"""
+
+    conflict_summary: str
+    options: list[ConflictResolutionOption] = Field(default_factory=list)
+
+
+class ConflictResumeInput(BaseModel):
+    """硬约束冲突调解恢复入参契约。"""
+
+    action: Literal["select_option", "keep_as_is", "custom"] = "select_option"
+    option_id: str | None = None
+    message: str | None = None
+
+
 AGENT_STATE_MODELS: tuple[tuple[str, str], ...] = (
     (__name__, "IntentRouteDecision"),
     (__name__, "DestinationRecommendationList"),
     (__name__, "CandidatePOIList"),
     (__name__, "CandidateRestaurantList"),
+    (__name__, "POIRewriteSuggestion"),
+    (__name__, "POIRewriteBatch"),
     (__name__, "ReviseScopeDecision"),
     (__name__, "HITL1ResumeInput"),
     (__name__, "HITL2ResumeInput"),
+    (__name__, "ConflictOptionsDraft"),
+    (__name__, "ConflictResumeInput"),
 )
 
 
@@ -127,6 +165,9 @@ class TripGraphState(TypedDict, total=False):
     restart_requested: bool
     restart_intent: TripIntent | None
     general_reply: str | None
+    clarify_rounds: int
+    clarify_history: list[str]
+    pending_clarification: bool
 
     destination_options: list[DestinationOption]
     weather_days: list[WeatherDay]
@@ -173,6 +214,9 @@ class TripGraphState(TypedDict, total=False):
     repair_rounds: int
     repair_changed: bool
     repair_exhausted: bool
+    conflict_payload: ConflictMediationPayload | None
+    conflict_decision: ConflictResumeInput | None
+    conflict_mediation_done: bool
     summary_markdown: str
     error_message: str | None
 

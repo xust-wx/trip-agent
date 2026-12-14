@@ -268,7 +268,7 @@ describe('amapLoader & ItineraryMap', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain('未配置高德 JS Key')
+    expect(wrapper.text()).toContain('地图为示意拓扑')
     expect(wrapper.text()).not.toMatch(EMOJI_RE)
 
     const svg = wrapper.find('[data-testid="itinerary-svg-map"]')
@@ -302,14 +302,8 @@ describe('amapLoader & ItineraryMap', () => {
 
     await flushPromises()
 
-    const dayPills = wrapper.findAll('[data-testid="map-day-pill"]')
-    expect(dayPills).toHaveLength(3)
-    expect(dayPills[0].text()).toContain('全部')
-    expect(dayPills[1].text()).toContain('第 1 天')
-    expect(dayPills[2].text()).toContain('第 2 天')
-
-    await dayPills[2].trigger('click')
-    expect(wrapper.emitted('select-day')).toEqual([[2]])
+    const markersAll = wrapper.findAll('[data-testid="map-poi-marker"]')
+    expect(markersAll).toHaveLength(3)
 
     await wrapper.setProps({ selectedDayIndex: 2 })
     const filteredMarkers = wrapper.findAll('[data-testid="map-poi-marker"]')
@@ -339,7 +333,7 @@ describe('amapLoader & ItineraryMap', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="itinerary-map-empty"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('暂无行程坐标')
+    expect(wrapper.text()).toContain('地图将随行程出现')
     expect(wrapper.text()).not.toMatch(EMOJI_RE)
   })
 
@@ -600,17 +594,73 @@ describe('amapLoader & ItineraryMap', () => {
     })
     await flushPromises()
 
-    // BUG-011: 移动端防重叠 header 与 footer 均带 flex-wrap，左侧标题区窄屏占满首行避免与全部天数按钮重叠
-    const header = wrapper.find('header')
-    expect(header.classes()).toContain('flex-wrap')
-    const headerTitleGroup = header.find('div')
-    expect(headerTitleGroup.classes()).toContain('w-full')
-    expect(headerTitleGroup.classes()).toContain('sm:w-auto')
-    expect(headerTitleGroup.classes()).toContain('sm:min-w-[200px]')
-    expect(wrapper.find('footer').classes()).toContain('flex-wrap')
-
     // BUG-019: 单日视角下点击酒店锚点保持 selectedDayIndex=1，不跳回 0
     await wrapper.get('[data-testid="map-hotel-marker"]').trigger('click')
     expect(wrapper.emitted('select-poi')?.[0]).toEqual(['hotel-1', 1])
+  })
+
+  it('test_amap_mode_debounces_inset_setfitview_and_removes_mix_blend_multiply', async () => {
+    vi.useFakeTimers()
+    try {
+      const mapInstance = {
+        add: vi.fn(),
+        remove: vi.fn(),
+        setFitView: vi.fn(),
+        resize: vi.fn(),
+        destroy: vi.fn(),
+      }
+      const MapMock = vi.fn(function () {
+        return mapInstance
+      })
+      const PolylineMock = vi.fn(function () {
+        return {}
+      })
+      const MarkerMock = vi.fn(function () {
+        return { on: vi.fn(), setzIndex: vi.fn() }
+      })
+      const InfoWindowMock = vi.fn(function () {
+        return { setContent: vi.fn(), open: vi.fn(), close: vi.fn() }
+      })
+
+      const origAppend = document.head.appendChild.bind(document.head)
+      vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+        const ret = origAppend(node)
+        if (node instanceof HTMLScriptElement) {
+          ;(window as unknown as Record<string, unknown>).AMap = {
+            Map: MapMock,
+            Polyline: PolylineMock,
+            Marker: MarkerMock,
+            InfoWindow: InfoWindowMock,
+          }
+          node.onload?.(new Event('load'))
+        }
+        return ret
+      })
+
+      const wrapper = mount(ItineraryMap, {
+        props: {
+          itinerary: makeSampleItinerary(),
+          selectedDayIndex: 0,
+          selectedPoiId: null,
+          leftInsetPx: 420,
+          bottomInsetPx: 180,
+          amapJsKey: 'live-amap-key-debounce',
+          amapSecurityJsCode: 'live-sec-debounce',
+        },
+      })
+      await flushPromises()
+      expect(mapInstance.setFitView).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.mix-blend-multiply').exists()).toBe(false)
+
+      await wrapper.setProps({ leftInsetPx: 64 })
+      await wrapper.setProps({ bottomInsetPx: 480 })
+      await vi.advanceTimersByTimeAsync(150)
+      expect(mapInstance.setFitView).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(100)
+      expect(mapInstance.setFitView).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

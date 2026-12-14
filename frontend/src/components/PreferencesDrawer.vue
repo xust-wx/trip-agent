@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertCircle, Loader2, RotateCcw, Save, X } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
 import type {
   BudgetScope,
   PaceMode,
@@ -8,6 +7,13 @@ import type {
   UserPreferences,
   UserPreferencesUpdate,
 } from '../types/api'
+import Annotation from './ui/Annotation.vue'
+import Chip from './ui/Chip.vue'
+import Drawer from './ui/Drawer.vue'
+import InkButton from './ui/InkButton.vue'
+import PaperCard from './ui/PaperCard.vue'
+import SegmentedControl, { type SegmentedOption } from './ui/SegmentedControl.vue'
+import Stamp from './ui/Stamp.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -34,23 +40,33 @@ const pace = ref<PaceMode | null>(null)
 const transportMode = ref<TransportMode | null>(null)
 const budgetCny = ref<string | number>('')
 const budgetScope = ref<BudgetScope>('total')
-const dietaryText = ref<string>('')
-const preferencesText = ref<string>('')
-const avoidText = ref<string>('')
+const dietaryTags = ref<string[]>([])
+const dietaryDraft = ref<string>('')
+const interestTags = ref<string[]>([])
+const interestDraft = ref<string>('')
+const avoidTags = ref<string[]>([])
+const avoidDraft = ref<string>('')
 const validationError = ref<string | null>(null)
+const savedStampVisible = ref<boolean>(false)
+const confirmClearAll = ref<boolean>(false)
 
 const displayError = computed<string | null>(() => validationError.value || props.error)
 
-const PACE_OPTIONS: ReadonlyArray<{ value: PaceMode; label: string }> = [
-  { value: 'relaxed', label: '轻松慢游' },
-  { value: 'balanced', label: '均衡适中' },
-  { value: 'intensive', label: '紧凑充实' },
+const PACE_OPTIONS: ReadonlyArray<SegmentedOption<PaceMode>> = [
+  { value: 'relaxed', label: '从容', testId: 'pref-pace-relaxed' },
+  { value: 'balanced', label: '均衡', testId: 'pref-pace-balanced' },
+  { value: 'intensive', label: '紧凑', testId: 'pref-pace-intensive' },
 ]
 
-const TRANSPORT_OPTIONS: ReadonlyArray<{ value: TransportMode; label: string }> = [
-  { value: 'transit', label: '公共交通' },
-  { value: 'driving', label: '自驾/打车' },
-  { value: 'walking', label: '步行漫游' },
+const TRANSPORT_OPTIONS: ReadonlyArray<SegmentedOption<TransportMode>> = [
+  { value: 'driving', label: '驾车', testId: 'pref-transport-driving' },
+  { value: 'transit', label: '公共交通', testId: 'pref-transport-transit' },
+  { value: 'walking', label: '步行', testId: 'pref-transport-walking' },
+]
+
+const BUDGET_SCOPE_OPTIONS: ReadonlyArray<SegmentedOption<BudgetScope>> = [
+  { value: 'total', label: '总预算', testId: 'pref-budget-scope-total' },
+  { value: 'per_person', label: '人均', testId: 'pref-budget-scope-per_person' },
 ]
 
 function syncFromPreferences(prefs: UserPreferences | null): void {
@@ -60,25 +76,14 @@ function syncFromPreferences(prefs: UserPreferences | null): void {
   transportMode.value = prefs?.transport_mode ?? null
   budgetCny.value = prefs?.budget_cny != null ? String(prefs.budget_cny) : ''
   budgetScope.value = prefs?.budget_scope ?? 'total'
-  dietaryText.value = (prefs?.dietary_restrictions ?? []).join(', ')
-  preferencesText.value = (prefs?.preferences ?? []).join(', ')
-  avoidText.value = (prefs?.avoid ?? []).join(', ')
+  dietaryTags.value = [...(prefs?.dietary_restrictions ?? [])]
+  interestTags.value = [...(prefs?.preferences ?? [])]
+  avoidTags.value = [...(prefs?.avoid ?? [])]
+  dietaryDraft.value = ''
+  interestDraft.value = ''
+  avoidDraft.value = ''
   validationError.value = null
 }
-
-function handleKeydown(event: KeyboardEvent): void {
-  if (props.open && event.key === 'Escape') {
-    emit('close')
-  }
-}
-
-onMounted(() => {
-  window.addEventListener('keydown', handleKeydown)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleKeydown)
-})
 
 watch(budgetCny, () => {
   if (validationError.value) {
@@ -92,21 +97,46 @@ watch(
     if (isOpen || prefs) {
       syncFromPreferences(prefs)
     }
+    if (!isOpen) {
+      confirmClearAll.value = false
+      savedStampVisible.value = false
+    }
   },
   { immediate: true },
 )
 
-function parseTagList(raw: string): string[] {
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const part of raw.split(/[,，、]/)) {
-    const clean = part.trim()
-    if (clean && !seen.has(clean)) {
-      seen.add(clean)
-      result.push(clean)
+watch(
+  () => props.saving,
+  (isSaving, wasSaving) => {
+    if (wasSaving && !isSaving && !props.error && props.open) {
+      savedStampVisible.value = true
+      setTimeout(() => {
+        savedStampVisible.value = false
+      }, 1800)
     }
+  },
+)
+
+function parseAndMergeTags(existing: string[], draft: string): string[] {
+  const seen = new Set<string>(existing)
+  for (const part of draft.split(/[,，、]/)) {
+    const clean = part.trim()
+    if (clean) seen.add(clean)
   }
-  return result
+  return Array.from(seen)
+}
+
+function commitDraft(listRef: 'dietary' | 'interest' | 'avoid'): void {
+  if (listRef === 'dietary') {
+    dietaryTags.value = parseAndMergeTags(dietaryTags.value, dietaryDraft.value)
+    dietaryDraft.value = ''
+  } else if (listRef === 'interest') {
+    interestTags.value = parseAndMergeTags(interestTags.value, interestDraft.value)
+    interestDraft.value = ''
+  } else {
+    avoidTags.value = parseAndMergeTags(avoidTags.value, avoidDraft.value)
+    avoidDraft.value = ''
+  }
 }
 
 function handleSave(): void {
@@ -122,6 +152,7 @@ function handleSave(): void {
     }
     resolvedBudget = parsedBudget
   }
+
   const payload: UserPreferencesUpdate = {
     origin_city: originCity.value.trim() || null,
     travelers: travelers.value.trim() || null,
@@ -129,258 +160,262 @@ function handleSave(): void {
     transport_mode: transportMode.value,
     budget_cny: resolvedBudget,
     budget_scope: budgetScope.value,
-    dietary_restrictions: parseTagList(dietaryText.value),
-    preferences: parseTagList(preferencesText.value),
-    avoid: parseTagList(avoidText.value),
+    dietary_restrictions: parseAndMergeTags(dietaryTags.value, dietaryDraft.value),
+    preferences: parseAndMergeTags(interestTags.value, interestDraft.value),
+    avoid: parseAndMergeTags(avoidTags.value, avoidDraft.value),
   }
   emit('save', payload)
+}
+
+function handleResetDraft(): void {
+  validationError.value = null
+  syncFromPreferences(props.preferences)
+}
+
+function handleClearAllConfirm(): void {
+  validationError.value = null
+  confirmClearAll.value = false
+  emit('reset')
 }
 </script>
 
 <template>
-  <div
-    v-if="open"
-    class="fixed inset-0 z-50 flex justify-end"
-    role="dialog"
-    aria-modal="true"
+  <Drawer
+    :open="props.open"
+    title="旅行者档案卡"
     aria-label="偏好设置抽屉"
+    close-label="关闭偏好设置抽屉"
+    @close="emit('close')"
   >
-    <div
-      class="ui-backdrop-in fixed inset-0 bg-[#1C1917]/30"
-      aria-hidden="true"
-      @click="emit('close')"
-    />
+    <template #header-actions>
+      <Stamp v-if="savedStampVisible" text="已归档" tone="moss" :rotate="-3" animated />
+    </template>
 
-    <aside
-      class="ui-drawer-right-in relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
+    <form
+      id="preferences-form"
+      data-testid="preferences-form"
+      class="space-y-5 p-5"
+      @submit.prevent="handleSave"
     >
-      <header class="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-6">
-        <h2 class="text-[15px] font-semibold text-[var(--ink-primary)]">旅行偏好档案</h2>
+      <Annotation v-if="displayError" tone="error" role="alert">
+        {{ displayError }}
+      </Annotation>
 
-        <button
-          type="button"
-          aria-label="关闭偏好设置抽屉"
-          class="ui-transition inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] text-[var(--ink-muted)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-          @click="emit('close')"
-        >
-          <X class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
-        </button>
-      </header>
+      <PaperCard variant="note" padding="sm">
+        <p class="font-hand-journal text-xs text-[var(--color-ink-700)]">
+          保存后的偏好将跨会话记忆，新建行程规划时自动作为默认约束载入。
+        </p>
+      </PaperCard>
 
-      <form
-        data-testid="preferences-form"
-        class="flex flex-1 flex-col overflow-y-auto"
-        @submit.prevent="handleSave"
-      >
-        <div class="flex-1 space-y-5 p-6">
-          <div
-            v-if="displayError"
-            role="alert"
-            class="flex items-start gap-2.5 rounded-[8px] border border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)] px-3 py-2.5 text-xs text-[var(--semantic-danger)]"
-          >
-            <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" :stroke-width="1.5" aria-hidden="true" />
-            <span class="min-w-0 flex-1 leading-[1.6]">{{ displayError }}</span>
-          </div>
+      <!-- 常驻出发城市 -->
+      <div class="space-y-1">
+        <label for="pref-origin-city" class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">
+          常驻出发城市
+        </label>
+        <input
+          id="pref-origin-city"
+          v-model="originCity"
+          type="text"
+          data-testid="pref-origin-city"
+          placeholder="如：上海、北京、广州"
+          class="lined-input h-8 w-full px-1 text-[13px] text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+        />
+        <p class="font-hand-journal text-xs text-[var(--color-ink-500)]">
+          用于估算往返高铁或航班时间与费用
+        </p>
+      </div>
 
-          <p class="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-3 text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
-            保存后的偏好将跨会话记忆，新建行程规划时自动作为默认约束加载。
-          </p>
+      <!-- 同行人群 -->
+      <div class="space-y-1">
+        <label for="pref-travelers" class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">
+          常见同行人
+        </label>
+        <input
+          id="pref-travelers"
+          v-model="travelers"
+          type="text"
+          data-testid="pref-travelers"
+          placeholder="如：情侣、亲子家庭、朋友结伴、独行"
+          class="lined-input h-8 w-full px-1 text-[13px] text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+        />
+      </div>
 
-          <!-- 常驻出发城市 -->
-          <div class="space-y-1.5">
-            <label for="pref-origin-city" class="block text-xs font-medium text-[var(--ink-secondary)]">
-              常驻出发城市
-            </label>
-            <input
-              id="pref-origin-city"
-              v-model="originCity"
-              type="text"
-              data-testid="pref-origin-city"
-              placeholder="如：上海、北京、广州"
-              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
-            />
-          </div>
+      <!-- 节奏分段控件 -->
+      <div class="space-y-1.5">
+        <span class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">默认行程节奏</span>
+        <SegmentedControl
+          v-model="pace"
+          :options="PACE_OPTIONS"
+          allow-deselect
+          aria-label="默认行程节奏"
+        />
+      </div>
 
-          <!-- 同行人群 -->
-          <div class="space-y-1.5">
-            <label for="pref-travelers" class="block text-xs font-medium text-[var(--ink-secondary)]">
-              常见同行人群
-            </label>
-            <input
-              id="pref-travelers"
-              v-model="travelers"
-              type="text"
-              data-testid="pref-travelers"
-              placeholder="如：情侣、亲子家庭、朋友结伴、独行"
-              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
-            />
-          </div>
+      <!-- 交通偏好分段控件 -->
+      <div class="space-y-1.5">
+        <span class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">市内交通偏好</span>
+        <SegmentedControl
+          v-model="transportMode"
+          :options="TRANSPORT_OPTIONS"
+          allow-deselect
+          aria-label="市内交通偏好"
+        />
+      </div>
 
-          <!-- 行程节奏 -->
-          <div class="space-y-1.5">
-            <span class="block text-xs font-medium text-[var(--ink-secondary)]">默认行程节奏</span>
-            <div class="grid grid-cols-3 gap-2">
-              <button
-                v-for="opt in PACE_OPTIONS"
-                :key="opt.value"
-                type="button"
-                :data-testid="`pref-pace-${opt.value}`"
-                class="ui-transition ui-press h-9 cursor-pointer rounded-[8px] border px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                :class="
-                  pace === opt.value
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
-                "
-                @click="pace = pace === opt.value ? null : opt.value"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-          </div>
-
-          <!-- 出行方式 -->
-          <div class="space-y-1.5">
-            <span class="block text-xs font-medium text-[var(--ink-secondary)]">市内优先交通方式</span>
-            <div class="grid grid-cols-3 gap-2">
-              <button
-                v-for="opt in TRANSPORT_OPTIONS"
-                :key="opt.value"
-                type="button"
-                :data-testid="`pref-transport-${opt.value}`"
-                class="ui-transition ui-press h-9 cursor-pointer rounded-[8px] border px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                :class="
-                  transportMode === opt.value
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
-                "
-                @click="transportMode = transportMode === opt.value ? null : opt.value"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-          </div>
-
-          <!-- 预算与口径 -->
-          <div class="grid grid-cols-2 gap-3">
-            <div class="space-y-1.5">
-              <label for="pref-budget-cny" class="block text-xs font-medium text-[var(--ink-secondary)]">
-                预算参考（CNY）
-              </label>
-              <input
-                id="pref-budget-cny"
-                v-model="budgetCny"
-                type="number"
-                min="1"
-                step="100"
-                data-testid="pref-budget-cny"
-                placeholder="如：3000"
-                class="ui-transition font-mono-num tabular-nums h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
-              />
-            </div>
-
-            <div class="space-y-1.5">
-              <span class="block text-xs font-medium text-[var(--ink-secondary)]">预算口径</span>
-              <div class="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  data-testid="pref-budget-scope-total"
-                  class="ui-transition ui-press h-9 cursor-pointer rounded-[8px] border px-2 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                  :class="
-                    budgetScope === 'total'
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-                  "
-                  @click="budgetScope = 'total'"
-                >
-                  总预算
-                </button>
-                <button
-                  type="button"
-                  data-testid="pref-budget-scope-per_person"
-                  class="ui-transition ui-press h-9 cursor-pointer rounded-[8px] border px-2 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                  :class="
-                    budgetScope === 'per_person'
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-                  "
-                  @click="budgetScope = 'per_person'"
-                >
-                  人均
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 饮食忌口 -->
-          <div class="space-y-1.5">
-            <label for="pref-dietary" class="block text-xs font-medium text-[var(--ink-secondary)]">
-              饮食禁忌（逗号分隔）
-            </label>
-            <input
-              id="pref-dietary"
-              v-model="dietaryText"
-              type="text"
-              data-testid="pref-dietary"
-              placeholder="如：不吃辣, 海鲜过敏"
-              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
-            />
-          </div>
-
-          <!-- 兴趣偏好 -->
-          <div class="space-y-1.5">
-            <label for="pref-interests" class="block text-xs font-medium text-[var(--ink-secondary)]">
-              兴趣标签（逗号分隔）
-            </label>
-            <input
-              id="pref-interests"
-              v-model="preferencesText"
-              type="text"
-              data-testid="pref-interests"
-              placeholder="如：人文历史, 地道美食, 自然风光"
-              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
-            />
-          </div>
-
-          <!-- 避坑/排斥 -->
-          <div class="space-y-1.5">
-            <label for="pref-avoid" class="block text-xs font-medium text-[var(--ink-secondary)]">
-              避坑排斥（逗号分隔）
-            </label>
-            <input
-              id="pref-avoid"
-              v-model="avoidText"
-              type="text"
-              data-testid="pref-avoid"
-              placeholder="如：过度商业化, 网红长队"
-              class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
-            />
-          </div>
+      <!-- 预算与口径 -->
+      <div class="grid grid-cols-2 gap-3">
+        <div class="space-y-1">
+          <label for="pref-budget-cny" class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">
+            预算参考（CNY）
+          </label>
+          <input
+            id="pref-budget-cny"
+            v-model="budgetCny"
+            type="number"
+            min="1"
+            step="100"
+            data-testid="pref-budget-cny"
+            placeholder="如：3000"
+            class="lined-input font-mono-id tabular-nums h-8 w-full px-1 text-[13px] text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+          />
         </div>
 
-        <footer class="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-6 py-4">
-          <button
-            type="button"
+        <div class="space-y-1">
+          <span class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">预算口径</span>
+          <SegmentedControl
+            :model-value="budgetScope"
+            :options="BUDGET_SCOPE_OPTIONS"
+            aria-label="预算口径"
+            @update:model-value="(val) => { if (val) budgetScope = val }"
+          />
+        </div>
+      </div>
+
+      <!-- 饮食忌口 -->
+      <div class="space-y-1.5">
+        <label for="pref-dietary" class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">
+          饮食忌口
+        </label>
+        <div v-if="dietaryTags.length > 0" class="flex flex-wrap gap-1.5">
+          <Chip
+            v-for="tag in dietaryTags"
+            :key="tag"
+            removable
+            @remove="dietaryTags = dietaryTags.filter((t) => t !== tag)"
+          >
+            {{ tag }}
+          </Chip>
+        </div>
+        <input
+          id="pref-dietary"
+          v-model="dietaryDraft"
+          type="text"
+          data-testid="pref-dietary"
+          placeholder="输入忌口（如：不吃辣, 海鲜过敏），回车添加"
+          class="lined-input h-8 w-full px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+          @keydown.enter.prevent="commitDraft('dietary')"
+        />
+      </div>
+
+      <!-- 偏好标签 -->
+      <div class="space-y-1.5">
+        <label for="pref-interests" class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">
+          偏好标签
+        </label>
+        <div v-if="interestTags.length > 0" class="flex flex-wrap gap-1.5">
+          <Chip
+            v-for="tag in interestTags"
+            :key="tag"
+            removable
+            @remove="interestTags = interestTags.filter((t) => t !== tag)"
+          >
+            {{ tag }}
+          </Chip>
+        </div>
+        <input
+          id="pref-interests"
+          v-model="interestDraft"
+          type="text"
+          data-testid="pref-interests"
+          placeholder="输入偏好（如：人文历史, 地道美食），回车添加"
+          class="lined-input h-8 w-full px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+          @keydown.enter.prevent="commitDraft('interest')"
+        />
+      </div>
+
+      <!-- 避雷标签 -->
+      <div class="space-y-1.5">
+        <label for="pref-avoid" class="font-serif-journal block text-xs font-semibold text-[var(--color-ink-900)]">
+          避雷标签
+        </label>
+        <div v-if="avoidTags.length > 0" class="flex flex-wrap gap-1.5">
+          <Chip
+            v-for="tag in avoidTags"
+            :key="tag"
+            removable
+            @remove="avoidTags = avoidTags.filter((t) => t !== tag)"
+          >
+            {{ tag }}
+          </Chip>
+        </div>
+        <input
+          id="pref-avoid"
+          v-model="avoidDraft"
+          type="text"
+          data-testid="pref-avoid"
+          placeholder="输入避坑偏好（如：过度商业化, 网红长队），回车添加"
+          class="lined-input h-8 w-full px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+          @keydown.enter.prevent="commitDraft('avoid')"
+        />
+      </div>
+
+      <!-- 清除全部二次确认区 -->
+      <Annotation v-if="confirmClearAll" tone="warn">
+        <div class="flex items-center justify-between gap-2 font-sans">
+          <span class="text-xs">确定清空服务器上的全部偏好档案？</span>
+          <div class="flex items-center gap-1.5">
+            <InkButton size="sm" @click="confirmClearAll = false">取消</InkButton>
+            <InkButton
+              variant="danger"
+              size="sm"
+              data-testid="pref-clear-confirm-btn"
+              @click="handleClearAllConfirm"
+            >
+              确认清除
+            </InkButton>
+          </div>
+        </div>
+      </Annotation>
+    </form>
+
+    <template #footer>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <InkButton size="sm" :disabled="saving" @click="handleResetDraft">
+            重置
+          </InkButton>
+          <InkButton
+            variant="danger"
+            size="sm"
             data-testid="pref-reset-btn"
             :disabled="saving"
-            class="ui-transition ui-press inline-flex h-9 cursor-pointer items-center gap-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-secondary)] hover:border-[var(--semantic-danger-border)] hover:bg-[var(--semantic-danger-bg)] hover:text-[var(--semantic-danger)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            @click="validationError = null; emit('reset')"
+            @click="confirmClearAll = true"
           >
-            <RotateCcw class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
-            <span>恢复默认</span>
-          </button>
+            清除全部
+          </InkButton>
+        </div>
 
-          <button
-            type="submit"
-            data-testid="pref-save-btn"
-            :disabled="saving"
-            class="ui-transition ui-press inline-flex h-9 cursor-pointer items-center gap-2 rounded-[8px] bg-[var(--accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-          >
-            <Loader2 v-if="saving" class="h-4 w-4 animate-spin" :stroke-width="1.5" aria-hidden="true" />
-            <Save v-else class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
-            <span>{{ saving ? '保存中…' : '保存偏好' }}</span>
-          </button>
-        </footer>
-      </form>
-    </aside>
-  </div>
+        <InkButton
+          type="submit"
+          form="preferences-form"
+          variant="primary"
+          data-testid="pref-save-btn"
+          :disabled="saving"
+          @click="handleSave"
+        >
+          {{ saving ? '保存中…' : '保存档案' }}
+        </InkButton>
+      </div>
+    </template>
+  </Drawer>
 </template>

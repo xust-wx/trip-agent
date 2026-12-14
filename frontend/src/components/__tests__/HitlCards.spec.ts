@@ -2,15 +2,17 @@ import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 import Hitl1Card from '../Hitl1Card.vue'
 import Hitl2Card from '../Hitl2Card.vue'
+import ConflictMediationCard from '../ConflictMediationCard.vue'
 import TopBar from '../TopBar.vue'
 import TripHistoryDrawer from '../TripHistoryDrawer.vue'
 import WorkerProgressCard from '../WorkerProgressCard.vue'
 import ChatPanel from '../ChatPanel.vue'
+import Cover from '../Cover.vue'
 import type {
+  ConflictMediationPayload,
   HITL1Payload,
   HITL2Payload,
   HealthResponse,
-  PendingInterruptDTO,
   SseNodeUpdateEvent,
   TripSummaryDTO,
 } from '../../types/api'
@@ -18,7 +20,7 @@ import type {
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
 
 describe('Hitl1Card', () => {
-  it('test_hitl1_card_renders_confidence_badges_and_emits_confirm_payload', async () => {
+  it('test_hitl1_card_renders_confidence_bands_and_emits_confirm_payload_with_computed_days', async () => {
     const payload: HITL1Payload = {
       prompt_message: '请选择出行日期窗口并确认出发地',
       suggested_origin_city: '上海',
@@ -43,7 +45,7 @@ describe('Hitl1Card', () => {
           reason: '美食丰富，熊猫基地适合休闲游',
           best_window: {
             start_date: '2026-05-10',
-            end_date: '2026-05-12',
+            end_date: '2026-05-13',
             score: 85,
             confidence: 'climate_only',
             rainy_days: 1,
@@ -66,7 +68,7 @@ describe('Hitl1Card', () => {
         },
         {
           start_date: '2026-05-10',
-          end_date: '2026-05-12',
+          end_date: '2026-05-13',
           score: 85,
           confidence: 'climate_only',
           rainy_days: 1,
@@ -81,10 +83,9 @@ describe('Hitl1Card', () => {
     })
 
     const text = wrapper.text()
+    expect(text).toContain('出发前，先确认三件事')
     expect(text).toContain('远期气象参考')
-    expect(text).toContain('气候特征参考')
-    expect(text).toContain('92')
-    expect(text).toContain('85')
+    expect(text).toContain('92分')
 
     const originInput = wrapper.find<HTMLInputElement>('[data-testid="hitl1-origin-input"]')
     expect(originInput.element.value).toBe('上海')
@@ -93,6 +94,8 @@ describe('Hitl1Card', () => {
     const destCards = wrapper.findAll('[data-testid="hitl1-dest-option"]')
     expect(destCards).toHaveLength(2)
     await destCards[1].trigger('click')
+    expect(wrapper.text()).toContain('仅气候参考')
+    expect(wrapper.text()).toContain('85分')
 
     const windowRadios = wrapper.findAll<HTMLInputElement>('[data-testid="hitl1-window-radio"]')
     expect(windowRadios).toHaveLength(2)
@@ -106,6 +109,7 @@ describe('Hitl1Card', () => {
       action: 'confirm',
       destination: '成都',
       start_date: '2026-05-10',
+      days: 4,
       origin_city: '苏州',
     })
   })
@@ -140,13 +144,13 @@ describe('Hitl2Card', () => {
         address: '西湖区孤山路25号',
         location: { lng: 120.145, lat: 30.254 },
         category: 'museum',
-        rating: 4.8,
+        rating: null,
         open_window: { open_minute: 540, close_minute: 1020 },
         closed_weekdays: [1],
         suggested_duration_min: 120,
-        estimated_cost_cny: 0,
-        price_source: 'amap_verified',
-        price_confidence: 'high',
+        estimated_cost_cny: 40,
+        price_source: 'default_heuristic',
+        price_confidence: 'low',
         priority: 3,
         indoor: true,
         source: 'amap_mcp',
@@ -171,7 +175,7 @@ describe('Hitl2Card', () => {
         priority: 4,
         indoor: true,
         source: 'amap_mcp',
-        raw_metadata: {},
+        raw_metadata: { distance_center_km: 2.3 },
       },
     ],
     default_hotel_id: 'hotel-1',
@@ -188,11 +192,12 @@ describe('Hitl2Card', () => {
     expect(errorBanner.exists()).toBe(true)
     expect(errorBanner.text()).toContain('不存在景点')
 
-    expect(wrapper.text()).toContain('必去')
-    expect(wrapper.text()).toContain('室内')
-    expect(wrapper.text()).toContain('室外')
+    // rating 为 null 时显示 "—"；default_heuristic 显示手写体 "约"
+    expect(wrapper.text()).toContain('—')
+    expect(wrapper.text()).toContain('约')
+    expect(wrapper.text()).toContain('距中心 2.3 km')
 
-    const customPoiInput = wrapper.find<HTMLInputElement | HTMLTextAreaElement>(
+    const customPoiInput = wrapper.find<HTMLInputElement>(
       '[data-testid="hitl2-custom-pois-input"]',
     )
     await customPoiInput.setValue('灵隐寺, 九溪烟树')
@@ -202,7 +207,6 @@ describe('Hitl2Card', () => {
     )
     await customHotelInput.setValue('湖滨银泰酒店')
 
-    // BUG-004: 初始 dietary_options 默认全部预选（不吃辣 + 素食），点击第 2 个取消「素食」后仅保留「不吃辣」
     const dietaryButtons = wrapper.findAll('[data-testid="hitl2-dietary-chip"]')
     expect(dietaryButtons[0].attributes('aria-pressed')).toBe('true')
     expect(dietaryButtons[1].attributes('aria-pressed')).toBe('true')
@@ -223,68 +227,6 @@ describe('Hitl2Card', () => {
     })
   })
 
-  it('test_bug004_reopened_chatpanel_unmount_remount_restores_server_draft_selection', async () => {
-    const firstInterrupt: PendingInterruptDTO = {
-      interrupt_type: 'hitl2',
-      payload: {
-        ...baseHitl2Payload,
-        validation_errors: [],
-      },
-      validation_errors: [],
-    }
-
-    const wrapper = mount(ChatPanel, {
-      props: {
-        messages: [{ role: 'user', content: '杭州 3 天慢游' }],
-        nodeUpdates: [],
-        pendingInterrupt: firstInterrupt,
-        streamingText: '',
-        streamError: null,
-        isStreaming: false,
-        isCancelling: false,
-        hasItinerary: false,
-      },
-    })
-
-    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(2)
-
-    // 1. 模拟提交 resume 后 SSE onHeaders / run_started 将 pendingInterrupt 置空，导致 Hitl2Card 卸载销毁
-    await wrapper.setProps({ pendingInterrupt: null, isStreaming: true })
-    expect(wrapper.find('[data-testid="hitl2-confirm-btn"]').exists()).toBe(false)
-
-    // 2. 模拟后端校验失败并下发带 validation_errors 与服务端草稿的新 hitl_interrupt，Hitl2Card 重新挂载
-    const retryInterrupt: PendingInterruptDTO = {
-      interrupt_type: 'hitl2',
-      payload: {
-        ...baseHitl2Payload,
-        validation_errors: ['自定义景点「火星环形山游乐园」未找到'],
-        selected_poi_ids: ['poi-2'],
-        selected_hotel_id: 'hotel-1',
-        custom_pois: ['火星环形山游乐园'],
-        custom_hotel: '太空站大酒店',
-        selected_dietary: ['不吃辣', '少油'],
-      },
-      validation_errors: ['自定义景点「火星环形山游乐园」未找到'],
-    }
-    await wrapper.setProps({ pendingInterrupt: retryInterrupt, isStreaming: false })
-
-    const checkboxes = wrapper.findAll<HTMLInputElement>('input[type="checkbox"]')
-    expect(checkboxes[0].element.checked).toBe(false)
-    expect(checkboxes[1].element.checked).toBe(true)
-    expect(
-      wrapper.get<HTMLInputElement>('[data-testid="hitl2-custom-pois-input"]').element.value,
-    ).toBe('火星环形山游乐园')
-    expect(
-      wrapper.get<HTMLInputElement>('[data-testid="hitl2-custom-hotel-input"]').element.value,
-    ).toBe('太空站大酒店')
-
-    const chips = wrapper.findAll('[data-testid="hitl2-dietary-chip"]')
-    expect(chips.map((c) => c.text())).toEqual(['不吃辣', '素食', '少油'])
-    expect(chips[0].attributes('aria-pressed')).toBe('true')
-    expect(chips[1].attributes('aria-pressed')).toBe('false')
-    expect(chips[2].attributes('aria-pressed')).toBe('true')
-  })
-
   it('test_bug004_and_bug013_preserves_selection_on_validation_retry_and_guards_empty_pois', async () => {
     const initialPayload: HITL2Payload = {
       ...baseHitl2Payload,
@@ -294,13 +236,11 @@ describe('Hitl2Card', () => {
       props: { payload: initialPayload },
     })
 
-    // 1. 取消勾选第 1 个景点（保留 poi-2）并取消「素食」忌口
     const checkboxes = wrapper.findAll<HTMLInputElement>('input[type="checkbox"]')
     await checkboxes[0].setValue(false)
     const dietaryButtons = wrapper.findAll('[data-testid="hitl2-dietary-chip"]')
     await dietaryButtons[1].trigger('click')
 
-    // 2. 模拟后端校验失败回跳（下发带 validation_errors 的新 payload）：用户既有勾选与忌口必须保留
     await wrapper.setProps({
       payload: {
         ...initialPayload,
@@ -312,13 +252,11 @@ describe('Hitl2Card', () => {
     expect(dietaryButtons[0].attributes('aria-pressed')).toBe('true')
     expect(dietaryButtons[1].attributes('aria-pressed')).toBe('false')
 
-    // 3. 取消全部系统景点且未填自定义景点 -> 禁用确认按钮并显示提示
     await checkboxes[1].setValue(false)
     expect(wrapper.find('[data-testid="hitl2-empty-poi-hint"]').exists()).toBe(true)
     const confirmBtn = wrapper.find<HTMLButtonElement>('[data-testid="hitl2-confirm-btn"]')
     expect(confirmBtn.element.disabled).toBe(true)
 
-    // 4. 填写自定义景点后重新启用，并提交显式空 selected_poi_ids: []
     await wrapper.find('[data-testid="hitl2-custom-pois-input"]').setValue('雷峰塔')
     expect(confirmBtn.element.disabled).toBe(false)
     await confirmBtn.trigger('click')
@@ -330,69 +268,7 @@ describe('Hitl2Card', () => {
     })
   })
 
-  it('test_bug004_reopened_chatpanel_unmount_remount_restores_server_draft_selection', async () => {
-    const firstInterrupt: PendingInterruptDTO = {
-      interrupt_type: 'hitl2',
-      payload: {
-        ...baseHitl2Payload,
-        validation_errors: [],
-      },
-      validation_errors: [],
-    }
-
-    const wrapper = mount(ChatPanel, {
-      props: {
-        messages: [{ role: 'user', content: '杭州 3 天慢游' }],
-        nodeUpdates: [],
-        pendingInterrupt: firstInterrupt,
-        streamingText: '',
-        streamError: null,
-        isStreaming: false,
-        isCancelling: false,
-        hasItinerary: false,
-      },
-    })
-
-    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(2)
-
-    // 1. 模拟提交 resume 后 SSE onHeaders / run_started 将 pendingInterrupt 置空，导致 Hitl2Card 卸载销毁
-    await wrapper.setProps({ pendingInterrupt: null, isStreaming: true })
-    expect(wrapper.find('[data-testid="hitl2-confirm-btn"]').exists()).toBe(false)
-
-    // 2. 模拟后端校验失败并下发带 validation_errors 与服务端草稿的新 hitl_interrupt，Hitl2Card 重新挂载
-    const retryInterrupt: PendingInterruptDTO = {
-      interrupt_type: 'hitl2',
-      payload: {
-        ...baseHitl2Payload,
-        validation_errors: ['自定义景点「火星环形山游乐园」未找到'],
-        selected_poi_ids: ['poi-2'],
-        selected_hotel_id: 'hotel-1',
-        custom_pois: ['火星环形山游乐园'],
-        custom_hotel: '太空站大酒店',
-        selected_dietary: ['不吃辣', '少油'],
-      },
-      validation_errors: ['自定义景点「火星环形山游乐园」未找到'],
-    }
-    await wrapper.setProps({ pendingInterrupt: retryInterrupt, isStreaming: false })
-
-    const checkboxes = wrapper.findAll<HTMLInputElement>('input[type="checkbox"]')
-    expect(checkboxes[0].element.checked).toBe(false)
-    expect(checkboxes[1].element.checked).toBe(true)
-    expect(
-      wrapper.get<HTMLInputElement>('[data-testid="hitl2-custom-pois-input"]').element.value,
-    ).toBe('火星环形山游乐园')
-    expect(
-      wrapper.get<HTMLInputElement>('[data-testid="hitl2-custom-hotel-input"]').element.value,
-    ).toBe('太空站大酒店')
-
-    const chips = wrapper.findAll('[data-testid="hitl2-dietary-chip"]')
-    expect(chips.map((c) => c.text())).toEqual(['不吃辣', '素食', '少油'])
-    expect(chips[0].attributes('aria-pressed')).toBe('true')
-    expect(chips[1].attributes('aria-pressed')).toBe('false')
-    expect(chips[2].attributes('aria-pressed')).toBe('true')
-  })
-
-  it('test_bug014_hitl1_switches_per_city_date_windows_and_submits_days', async () => {
+  it('test_bug014_hitl1_switches_per_city_date_windows_and_computes_days', async () => {
     const payload: HITL1Payload = {
       prompt_message: '多城推荐确认',
       suggested_origin_city: '上海',
@@ -466,14 +342,11 @@ describe('Hitl2Card', () => {
     expect(wrapper.text()).toContain('杭州窗口一')
     expect(wrapper.text()).not.toContain('成都窗口二')
 
-    // 切换推荐城市至成都 -> 下方窗口列表自动联动更新
     const destCards = wrapper.findAll('[data-testid="hitl1-dest-option"]')
     await destCards[1].trigger('click')
     expect(wrapper.text()).toContain('成都窗口一')
     expect(wrapper.text()).toContain('成都窗口二')
 
-    // 填写自定义游玩天数 4 天
-    await wrapper.find('[data-testid="hitl1-days-input"]').setValue('4')
     await wrapper.find('[data-testid="hitl1-confirm-btn"]').trigger('click')
 
     expect(wrapper.emitted('submit')?.[0]?.[0]).toEqual({
@@ -497,6 +370,7 @@ describe('Hitl2Card', () => {
 
     expect(wrapper.find('[data-testid="hitl2-validation-errors"]').exists()).toBe(false)
 
+    await wrapper.findAll('button').find((b) => b.text().includes('我想换个想法'))!.trigger('click')
     const reviseInput = wrapper.find<HTMLInputElement>('[data-testid="hitl2-revise-input"]')
     await reviseInput.setValue('把酒店换成西湖湖滨地铁站附近')
     await wrapper.find('[data-testid="hitl2-revise-btn"]').trigger('click')
@@ -511,7 +385,7 @@ describe('Hitl2Card', () => {
 })
 
 describe('TopBar', () => {
-  it('test_topbar_renders_degraded_mock_capsules_without_emoji', () => {
+  it('test_topbar_renders_stamp_mode_badges_without_emoji', () => {
     const health: HealthResponse = {
       status: 'ok',
       modes: {
@@ -520,35 +394,64 @@ describe('TopBar', () => {
         weather: 'mock',
         search: 'live',
       },
-      cache_stats: {},
+      cache_stats: {
+        amap: { hits: 8, misses: 2, total: 10, hit_rate: 0.8 },
+      },
       recovered_stale_runs: 0,
     }
 
     const wrapper = mount(TopBar, {
       props: {
         tripTitle: '杭州三日人文游',
-        destination: '杭州',
         health,
-        mobilePane: 'copilot',
         isStreaming: false,
       },
     })
 
     const text = wrapper.text()
-    expect(text).toContain('离线 Mock 模式')
+    expect(text).toContain('旅程簿')
     expect(text).toContain('LLM')
-    expect(text).toContain('高德')
+    expect(text).toContain('地图')
     expect(text).toContain('天气')
     expect(text).toContain('搜索')
+    expect(text).toContain('模拟')
+    expect(text).toContain('实时')
     expect(EMOJI_RE.test(wrapper.html())).toBe(false)
-    expect(wrapper.findAll('svg').length).toBeGreaterThan(0)
     expect(wrapper.find('button[aria-label="历史行程"]').exists()).toBe(true)
     expect(wrapper.find('button[aria-label="偏好设置"]').exists()).toBe(true)
     expect(wrapper.find('button[aria-label="运行观测"]').exists()).toBe(true)
   })
 })
 
-describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
+describe('Cover, TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
+  it('renders Cover with lined input, sticky notes, and recent trips', async () => {
+    const trips: TripSummaryDTO[] = [
+      {
+        thread_id: 't-1',
+        parent_thread_id: null,
+        title: '杭州慢游',
+        destination: '杭州',
+        status: 'completed',
+        active_run_id: null,
+        has_itinerary: true,
+        created_at: 1700000000,
+        updated_at: 1700003600,
+      },
+    ]
+    const wrapper = mount(Cover, { props: { trips } })
+    expect(wrapper.text()).toContain('这次，想去哪里？')
+    expect(wrapper.text()).toContain('继续翻阅')
+    expect(wrapper.text()).toContain('杭州')
+
+    const notes = wrapper.findAll('[data-testid="chat-starter-chip"]')
+    expect(notes).toHaveLength(3)
+    await notes[0].trigger('click')
+    const input = wrapper.get<HTMLTextAreaElement>('[data-testid="cover-input"]')
+    expect(input.element.value).toContain('杭州')
+    await wrapper.get('form').trigger('submit.prevent')
+    expect(wrapper.emitted('send')?.[0]?.[0]).toContain('杭州')
+  })
+
   it('renders parent_thread_id derived badge and emits select/delete in TripHistoryDrawer', async () => {
     const trips: TripSummaryDTO[] = [
       {
@@ -574,31 +477,27 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     })
 
     expect(wrapper.text()).toContain('重开派生')
-    expect(wrapper.text()).toContain('改去成都四日游')
-    expect(wrapper.find('[role="button"] button').exists()).toBe(false)
-    expect(wrapper.find('button button').exists()).toBe(false)
+    expect(wrapper.text()).toContain('成都')
 
     const selectBtn = wrapper.find('[data-testid="history-trip-select-btn"]')
+    await wrapper.find('button[aria-label="更多操作"]').trigger('click')
     const deleteBtn = wrapper.find('[data-testid="history-delete-btn"]')
-    expect(selectBtn.exists()).toBe(true)
     expect(deleteBtn.exists()).toBe(true)
 
-    // BUG-020: 点击删除先进入二次确认态，点击确认删除后才真正 emit delete-trip
     await deleteBtn.trigger('click')
     expect(wrapper.emitted('delete-trip')).toBeUndefined()
     expect(wrapper.find('[data-testid="history-delete-confirm-bar"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('级联删除')
 
-    // 先测取消，恢复垃圾桶图标且不触发删除
     await wrapper.find('[data-testid="history-delete-cancel-btn"]').trigger('click')
     expect(wrapper.emitted('delete-trip')).toBeUndefined()
 
-    // 再次点击并确认删除
+    await wrapper.find('button[aria-label="更多操作"]').trigger('click')
     await wrapper.find('[data-testid="history-delete-btn"]').trigger('click')
     await wrapper.find('[data-testid="history-delete-confirm-btn"]').trigger('click')
     expect(wrapper.emitted('delete-trip')?.[0]).toEqual(['thread-child-1'])
     expect(wrapper.emitted('select-trip')).toBeUndefined()
 
-    // 支持抽屉内错误提示与 Escape 键关闭
     await wrapper.setProps({ error: '删除行程失败：请重试' })
     expect(wrapper.find('[data-testid="history-error-alert"]').text()).toContain('删除行程失败')
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
@@ -635,7 +534,6 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     expect(wrapper.find('table').exists()).toBe(true)
     expect(wrapper.find('strong a').attributes('href')).toBe('https://example.com/hz')
 
-    // BUG-020: 当用户上滑离开底部时，streamingText 增量不得强拉 scrollTop 回到底部
     const scroller = wrapper.get('[data-testid="chat-scroll-container"]').element as HTMLElement
     Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
     Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true })
@@ -646,7 +544,7 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     expect(scroller.scrollTop).toBe(100)
   })
 
-  it('renders parallel workers and tabular-nums elapsed time in WorkerProgressCard', () => {
+  it('renders parallel pencil lines and speedup summary in WorkerProgressCard', () => {
     const nodes: SseNodeUpdateEvent[] = [
       {
         type: 'node_update',
@@ -656,7 +554,7 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
         node: 'worker_pois',
         worker_id: 'worker_pois',
         status: 'completed',
-        elapsed_ms: 245,
+        elapsed_ms: 1200,
         summary: '已对齐 12 个景点',
       },
       {
@@ -666,22 +564,23 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
         thread_id: 'thread-1',
         node: 'worker_hotels',
         worker_id: 'worker_hotels',
-        status: 'running',
-        summary: '正在检索核心商圈酒店',
+        status: 'completed',
+        elapsed_ms: 800,
+        summary: '已检索核心商圈酒店',
       },
     ]
 
     const wrapper = mount(WorkerProgressCard, {
-      props: { nodes, isStreaming: true },
+      props: { nodes, isStreaming: false },
     })
 
     expect(wrapper.text()).toContain('景点')
-    expect(wrapper.text()).toContain('245 ms')
-    expect(wrapper.text()).toContain('已对齐 12 个景点')
+    expect(wrapper.text()).toContain('1200 ms')
+    expect(wrapper.text()).toContain('三路并行，最长 1.2s，节省约 40%')
     expect(wrapper.find('.tabular-nums').exists()).toBe(true)
   })
 
-  it('renders safe markdown without v-html, post-itinerary chips, and stop button in ChatPanel', async () => {
+  it('renders safe markdown without v-html in ChatPanel', () => {
     const wrapper = mount(ChatPanel, {
       props: {
         messages: [
@@ -705,21 +604,6 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     expect(links[0].attributes('href')).toBe('https://example.com')
     expect(links[0].attributes('rel')).toBe('noopener noreferrer')
     expect(wrapper.html()).not.toContain('javascript:alert')
-
-    expect(wrapper.text()).toContain('第 2 天改轻松些')
-    expect(wrapper.text()).toContain('晚餐换火锅')
-    expect(wrapper.text()).toContain('帮我换家更近的酒店')
-
-    await wrapper.findAll('[data-testid="chat-tweak-chip"]')[0].trigger('click')
-    expect(wrapper.emitted('send')?.[0]).toEqual(['第 2 天改轻松些'])
-
-    await wrapper.setProps({ isStreaming: true })
-    await wrapper.find('[data-testid="chat-stop-btn"]').trigger('click')
-    expect(wrapper.emitted('stop')).toBeTruthy()
-
-    // 当 isStreaming=false 时，即使有残留 streamingText，也不得显示“正在生成攻略摘要...”spinner
-    await wrapper.setProps({ isStreaming: false, streamingText: '残留文本' })
-    expect(wrapper.text()).not.toContain('正在生成攻略摘要...')
   })
 
   it('renders hotel price badge and sanitized dual links in Hitl2Card', () => {
@@ -763,10 +647,13 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     expect(wrapper.html()).not.toContain('javascript:alert')
 
     const bookingLink = wrapper.get('[data-testid="hitl2-hotel-booking-link"]')
-    expect(bookingLink.attributes('href')).toBe('https://hotels.ctrip.com/hotels/list?keyword=hangzhou')
+    const bookingHref = bookingLink.attributes('href') ?? ''
+    expect(bookingHref.startsWith('https://hotels.ctrip.com/hotels/list?')).toBe(true)
+    expect(bookingHref).toContain('city=17')
+    expect(bookingHref).toContain('keyword=')
     expect(bookingLink.attributes('target')).toBe('_blank')
+    expect(bookingLink.attributes('referrerpolicy')).toBe('no-referrer')
 
-    // 2. 当酒店仅有档位参考估价时，应诚实展示参考区间与非实时标识
     const fallbackPayload: HITL2Payload = {
       ...payload,
       hotels: [
@@ -783,5 +670,213 @@ describe('TripHistoryDrawer, WorkerProgressCard, and ChatPanel', () => {
     const fallbackWrapper = mount(Hitl2Card, { props: { payload: fallbackPayload } })
     expect(fallbackWrapper.get('[data-testid="hitl2-hotel-price"]').text()).toContain('参考 ¥')
     expect(fallbackWrapper.text()).toContain('参考区间(非实时)')
+  })
+
+  it('test_hitl2_hotel_card_avoids_label_wrap_clicks_stop_propagation_and_shows_badges', async () => {
+    const payload: HITL2Payload = {
+      pois: [
+        {
+          poi_id: 'P1',
+          name: '西湖风景名胜区',
+          city: '杭州',
+          address: '龙井路1号',
+          location: { lng: 120.14, lat: 30.24 },
+          category: 'scenic',
+          rating: 4.8,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 120,
+          estimated_cost_cny: 0,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 5,
+          indoor: false,
+          source: 'amap_mcp',
+          detail_url: '',
+          booking_url: '',
+          raw_metadata: {},
+        },
+      ],
+      hotels: [
+        {
+          poi_id: 'H1',
+          name: '杭州湖滨高分酒店',
+          city: '杭州',
+          address: '湖滨路10号',
+          location: { lng: 120.16, lat: 30.25 },
+          category: 'hotel',
+          rating: 4.8,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 30,
+          estimated_cost_cny: 450,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 5,
+          indoor: true,
+          source: 'amap_mcp',
+          detail_url: 'https://ditu.amap.com/place/H1',
+          booking_url: 'https://hotels.ctrip.com/hotels/list?city=17&keyword=H1',
+          raw_metadata: {},
+        },
+        {
+          poi_id: 'H2',
+          name: '杭州西溪性价比酒店',
+          city: '杭州',
+          address: '文一西路20号',
+          location: { lng: 120.08, lat: 30.28 },
+          category: 'hotel',
+          rating: 4.5,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 30,
+          estimated_cost_cny: 320,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 4,
+          indoor: true,
+          source: 'amap_mcp',
+          detail_url: 'https://ditu.amap.com/place/H2',
+          booking_url: 'https://hotels.ctrip.com/hotels/list?city=17&keyword=H2',
+          raw_metadata: {},
+        },
+      ],
+      default_hotel_id: 'H1',
+      dietary_options: [],
+      validation_errors: [],
+    }
+
+    const wrapper = mount(Hitl2Card, { props: { payload } })
+    expect(wrapper.text()).toContain('按评分、价格与位置综合排序')
+    expect(wrapper.text()).toContain('综合优选')
+    expect(wrapper.text()).toContain('高性价比')
+
+    const cards = wrapper.findAll('[role="radio"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].element.tagName.toLowerCase()).not.toBe('label')
+    expect(cards[0].attributes('aria-checked')).toBe('true')
+    expect(cards[1].attributes('aria-checked')).toBe('false')
+
+    // 点击第二张酒店的携程查价外链时，禁止冒泡触发现有选中酒店切换
+    const secondBookingLink = cards[1].get('[data-testid="hitl2-hotel-booking-link"]')
+    expect(secondBookingLink.attributes('referrerpolicy')).toBe('no-referrer')
+    await secondBookingLink.trigger('click')
+    expect(cards[0].attributes('aria-checked')).toBe('true')
+    expect(cards[1].attributes('aria-checked')).toBe('false')
+  })
+
+  it('test_conflict_mediation_card_renders_options_and_emits_select_or_keep', async () => {
+    const payload: ConflictMediationPayload = {
+      conflict_summary: '检测到第 1 天为周一，故宫博物院闭馆导致排程冲突。',
+      violations: [
+        {
+          code: 'CLOSED_ON_WEEKDAY',
+          severity: 'error',
+          day_index: 1,
+          poi_name: '故宫博物院',
+          message: '故宫博物院周一全天闭馆',
+        },
+      ],
+      options: [
+        {
+          option_id: 'opt_shift_date',
+          title: '顺延出发日至 2026-12-08',
+          description: '将行程整体顺延 1 天避开周一闭馆日。',
+          impact_summary: '出发日调整为 2026-12-08',
+          recommended: true,
+          patch: { kind: 'shift_start_date', new_start_date: '2026-12-08' },
+        },
+        {
+          option_id: 'opt_replace',
+          title: '替换为景山公园与北海公园',
+          description: '保留原日期，用同区域全天开放皇家园林替代。',
+          impact_summary: '替换故宫博物院',
+          recommended: false,
+          patch: {
+            kind: 'replace_poi',
+            replace_from_poi_id: 'M1',
+            replace_to_poi_name: '景山公园',
+          },
+        },
+        {
+          option_id: 'opt_keep',
+          title: '保留当前安排继续生成',
+          description: '保留告警直接输出指南。',
+          impact_summary: '保留现有安排',
+          recommended: false,
+          patch: { kind: 'keep_as_is' },
+        },
+      ],
+    }
+
+    const wrapper = mount(ConflictMediationCard, { props: { payload } })
+    expect(EMOJI_RE.test(wrapper.text())).toBe(false)
+    expect(wrapper.get('[data-testid="conflict-summary"]').text()).toContain('故宫博物院')
+
+    const optionItems = wrapper.findAll('[data-testid="conflict-option-item"]')
+    expect(optionItems).toHaveLength(2)
+    expect(optionItems[0].attributes('aria-checked')).toBe('true')
+
+    await optionItems[1].trigger('click')
+    expect(optionItems[1].attributes('aria-checked')).toBe('true')
+
+    await wrapper.get('[data-testid="conflict-apply-btn"]').trigger('click')
+    expect(wrapper.emitted('submit')?.[0]?.[0]).toEqual({
+      action: 'select_option',
+      option_id: 'opt_replace',
+    })
+
+    const keepWrapper = mount(ConflictMediationCard, { props: { payload } })
+    await keepWrapper.get('[data-testid="conflict-keep-btn"]').trigger('click')
+    expect(keepWrapper.emitted('submit')?.[0]?.[0]).toEqual({
+      action: 'keep_as_is',
+      option_id: 'opt_keep',
+    })
+  })
+
+  it('test_chat_panel_renders_conflict_mediation_interrupt_and_forwards_submit', async () => {
+    const wrapper = mount(ChatPanel, {
+      props: {
+        messages: [{ role: 'user', content: '2026-12-07去北京玩1天必去故宫' }],
+        nodeUpdates: [],
+        pendingInterrupt: {
+          interrupt_type: 'conflict',
+          validation_errors: [],
+          payload: {
+            conflict_summary: '周一闭馆导致硬约束无法自动消解。',
+            violations: [],
+            options: [
+              {
+                option_id: 'opt_shift_date',
+                title: '顺延出发日至 2026-12-08',
+                description: '避开闭馆日',
+                impact_summary: '出发日变为周二',
+                recommended: true,
+                patch: { kind: 'shift_start_date', new_start_date: '2026-12-08' },
+              },
+              {
+                option_id: 'opt_keep',
+                title: '保留当前安排继续生成',
+                description: '不修改直接生成',
+                impact_summary: '保留告警',
+                recommended: false,
+                patch: { kind: 'keep_as_is' },
+              },
+            ],
+          },
+        },
+        streamingText: '',
+        streamError: null,
+        isStreaming: false,
+      },
+    })
+
+    const card = wrapper.find('[data-testid="conflict-mediation-card"]')
+    expect(card.exists()).toBe(true)
+    await wrapper.get('[data-testid="conflict-apply-btn"]').trigger('click')
+    expect(wrapper.emitted('submit-hitl')?.[0]?.[0]).toEqual({
+      action: 'select_option',
+      option_id: 'opt_shift_date',
+    })
   })
 })

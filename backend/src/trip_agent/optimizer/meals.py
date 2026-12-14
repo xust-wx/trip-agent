@@ -24,6 +24,8 @@ _MAX_DAY_MINUTE = 1440
 _MEAL_TRIGGER_LEAD_MIN = 90
 _MIN_SLOT_SPAN_MIN = 30
 _PREF_BONUS_KM = 1.5
+_SOCIAL_HOT_BONUS_KM = 2.0
+_RATING_BONUS_PER_POINT_KM = 0.8
 _SPLIT_PREF_RE = re.compile(r"[\s,，、;/|]+")
 
 # Mapping from dietary restriction trigger phrases to conflicting cuisine/dish keywords.
@@ -574,9 +576,15 @@ def _screen_top3_candidates(
             if pref_clean
             else 0
         )
-        effective_km = min_detour - (_PREF_BONUS_KM if pref_hits > 0 else 0.0)
-        rating = -(rest.rating if rest.rating is not None else 4.0)
-        scored.append(((effective_km, rating, idx, rest.poi_id), rest))
+        meta = rest.raw_metadata or {}
+        is_social_hot = bool(meta.get("social_hot"))
+        rating_val = rest.rating if rest.rating is not None else 4.0
+        social_bonus = _SOCIAL_HOT_BONUS_KM if is_social_hot else 0.0
+        rating_bonus = max(-0.8, (rating_val - 4.0) * _RATING_BONUS_PER_POINT_KM)
+        effective_km = (
+            min_detour - (_PREF_BONUS_KM if pref_hits > 0 else 0.0) - social_bonus - rating_bonus
+        )
+        scored.append(((effective_km, -rating_val, idx, rest.poi_id), rest))
 
     scored.sort(key=lambda item: item[0])
     return [rest for _, rest in scored[:_TOP_K_SCREEN]]
@@ -589,6 +597,16 @@ def _build_trial_nodes(
     slot: MealSlot,
 ) -> list[_TimelineNode]:
     meal_note = "午餐安排" if slot == "lunch" else "晚餐安排"
+    meta = restaurant.raw_metadata or {}
+    sig_items = [
+        str(item).strip() for item in (meta.get("signature_items") or []) if str(item).strip()
+    ]
+    if meta.get("social_hot") and sig_items:
+        meal_note = f"{meal_note} · 小红书/抖音热门，必点推荐：{'、'.join(sig_items[:3])}"
+    elif meta.get("social_hot"):
+        meal_note = f"{meal_note} · 小红书/抖音热门推荐"
+    elif sig_items:
+        meal_note = f"{meal_note} · 招牌推荐：{'、'.join(sig_items[:3])}"
     meal_node = _TimelineNode(
         poi=restaurant,
         base_duration_min=restaurant.suggested_duration_min,

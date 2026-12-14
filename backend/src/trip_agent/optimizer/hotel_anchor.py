@@ -89,12 +89,30 @@ def rank_hotels_by_centroid(
         traveler_count=traveler_count,
     )
 
+    def _price_value_penalty(cost: float, guideline: float | None) -> float:
+        if guideline is not None and guideline > 0:
+            penalty = _budget_penalty(cost, guideline)
+            if cost <= 0:
+                return penalty + 0.8
+            if cost <= guideline and cost > guideline * 0.8:
+                penalty += ((cost - guideline * 0.8) / guideline) * 0.6
+            return penalty
+        if cost <= 0:
+            return 0.8
+        if cost < 120.0:
+            return 0.6
+        if cost > 550.0:
+            return min(2.2, (cost - 550.0) / 350.0 * 0.9)
+        return 0.0
+
     if not pois:
         ranked_no_pois = sorted(
             hotels,
             key=lambda h: (
-                _budget_penalty(h.estimated_cost_cny, nightly_guideline),
-                -(h.rating if h.rating is not None else 4.0),
+                _price_value_penalty(h.estimated_cost_cny, nightly_guideline)
+                + max(0.0, 5.0 - (h.rating if h.rating is not None else 3.8)) * 2.4
+                + (-0.35 if h.price_source == "amap_verified" else 0.0),
+                -(h.rating if h.rating is not None else 3.8),
                 h.estimated_cost_cny,
                 h.poi_id,
             ),
@@ -108,15 +126,16 @@ def rank_hotels_by_centroid(
     for hotel in hotels:
         dist_km = centroid.haversine_km(hotel.location)
         min_km = min(min_km, dist_km)
-        rating = hotel.rating if hotel.rating is not None else 4.0
-        rating_penalty = max(0.0, 5.0 - rating) * 0.8
-        b_penalty = _budget_penalty(hotel.estimated_cost_cny, nightly_guideline)
+        rating = hotel.rating if hotel.rating is not None else 3.8
+        rating_penalty = max(0.0, 5.0 - rating) * 2.4
+        p_penalty = _price_value_penalty(hotel.estimated_cost_cny, nightly_guideline)
         hotel_type = str((hotel.raw_metadata or {}).get("type") or "")
         is_formal_hotel = any(w in hotel.name for w in ("酒店", "宾馆", "饭店")) or any(
             k in hotel_type for k in ("宾馆酒店", "星级", "连锁")
         )
         formal_bonus = -0.6 if is_formal_hotel else 0.0
-        total_cost = dist_km + rating_penalty + b_penalty + formal_bonus
+        verified_bonus = -0.35 if hotel.price_source == "amap_verified" else 0.0
+        total_cost = dist_km + rating_penalty + p_penalty + formal_bonus + verified_bonus
         sort_key = (total_cost, dist_km, -rating, hotel.estimated_cost_cny, hotel.poi_id)
         scored.append((sort_key, hotel))
 

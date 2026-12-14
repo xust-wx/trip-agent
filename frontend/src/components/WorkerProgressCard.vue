@@ -1,14 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import {
-  AlertTriangle,
-  Building2,
-  CheckCircle2,
-  Circle,
-  Loader2,
-  MapPin,
-  Utensils,
-} from 'lucide-vue-next'
 import type { SseNodeUpdateEvent } from '../types/api'
 
 const props = defineProps<{
@@ -16,38 +7,16 @@ const props = defineProps<{
   isStreaming: boolean
 }>()
 
-const NODE_LABEL_MAP: Record<string, string> = {
-  load_memory_and_route: '意图识别与偏好加载',
-  mark_restart: '派生新行程上下文',
-  general_responder: '旅行顾问回复',
-  destination_weather_advisor: '目的地与气象窗口评估',
-  hitl1_wait: '等待确认目的地与日期',
-  apply_hitl1_decision: '锁定目的地与出行日期',
-  dispatch_workers: '并发调度信息采集',
-  worker_pois: '景点并发检索与对齐',
-  worker_hotels: '酒店商圈并发检索',
-  worker_restaurants: '特色餐饮并发检索',
-  pool_merger: '候选池去重合并',
-  hitl2_wait: '等待确认景点酒店与忌口',
-  revise_router: '解析局部调整意见',
-  validate_custom_pois: '校验自定义景点与酒店',
-  delta_planner: '局部微调规划',
-  delta_fetch: '补充微调候选实体',
-  spatio_temporal_optimizer: '时空路径与 TSPTW 优化',
-  hard_constraint_critic: '硬约束审计',
-  local_repair: '局部冲突修复',
-  synthesizer: '生成结构化攻略',
-}
+const WORKER_KEYS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'worker_pois', label: '景点' },
+  { key: 'worker_hotels', label: '酒店' },
+  { key: 'worker_restaurants', label: '餐厅' },
+]
 
-const WORKER_KEYS = new Set(['worker_pois', 'worker_hotels', 'worker_restaurants'])
+const WORKER_KEY_SET = new Set(WORKER_KEYS.map((w) => w.key))
 
 function resolveNodeKey(ev: SseNodeUpdateEvent): string {
   return ev.worker_id || ev.node
-}
-
-function getNodeLabel(ev: SseNodeUpdateEvent): string {
-  const key = resolveNodeKey(ev)
-  return NODE_LABEL_MAP[key] || NODE_LABEL_MAP[ev.node] || key
 }
 
 function normalizeStatus(status: string): 'running' | 'completed' | 'failed' | 'pending' {
@@ -58,190 +27,188 @@ function normalizeStatus(status: string): 'running' | 'completed' | 'failed' | '
   return 'pending'
 }
 
-function formatStatusText(status: string): string {
-  const norm = normalizeStatus(status)
-  if (norm === 'running') return '执行中'
-  if (norm === 'completed') return '已完成'
-  if (norm === 'failed') return '异常'
-  return status || '等待中'
-}
-
-function formatElapsedMs(ms?: number): string {
+function formatSeconds(ms?: number): string {
   if (typeof ms !== 'number' || Number.isNaN(ms)) return ''
-  if (ms >= 1000) {
-    return `${(ms / 1000).toFixed(2)} s`
-  }
-  return `${Math.round(ms)} ms`
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`
+  return `${Math.round(ms)}ms`
 }
 
-const parallelWorkers = computed(() =>
-  props.nodes.filter((item) => WORKER_KEYS.has(resolveNodeKey(item))),
-)
+interface WorkerLineItem {
+  key: string
+  label: string
+  status: 'running' | 'completed' | 'failed' | 'pending'
+  elapsedMs?: number
+  summary: string
+}
 
-const timelineNodes = computed(() =>
-  props.nodes.filter((item) => !WORKER_KEYS.has(resolveNodeKey(item))),
+const parallelWorkerLines = computed<WorkerLineItem[]>(() => {
+  const map = new Map<string, SseNodeUpdateEvent>()
+  for (const item of props.nodes) {
+    const key = resolveNodeKey(item)
+    if (WORKER_KEY_SET.has(key)) {
+      map.set(key, item)
+    }
+  }
+  if (map.size === 0) return []
+  return WORKER_KEYS.filter((w) => map.has(w.key)).map((w) => {
+    const ev = map.get(w.key)!
+    return {
+      key: w.key,
+      label: w.label,
+      status: normalizeStatus(ev.status),
+      elapsedMs: ev.elapsed_ms,
+      summary: ev.summary,
+    }
+  })
+})
+
+const allWorkersDone = computed<boolean>(() => {
+  if (parallelWorkerLines.value.length === 0) return false
+  return parallelWorkerLines.value.every((w) => w.status === 'completed')
+})
+
+const parallelSummaryText = computed<string>(() => {
+  if (!allWorkersDone.value) return ''
+  const times = parallelWorkerLines.value
+    .map((w) => w.elapsedMs)
+    .filter((ms): ms is number => typeof ms === 'number' && ms > 0)
+  if (times.length < 2) return ''
+  const sumMs = times.reduce((a, b) => a + b, 0)
+  const wallMs = Math.max(...times)
+  if (sumMs <= 0 || wallMs <= 0) return ''
+  const savedPct = Math.max(0, Math.round(((sumMs - wallMs) / sumMs) * 100))
+  return `三路并行，最长 ${(wallMs / 1000).toFixed(1)}s，节省约 ${savedPct}%`
+})
+
+const NODE_LABEL_MAP: Record<string, string> = {
+  load_memory_and_route: '读入记忆与意图',
+  clarify_responder: '自然追问补齐偏好',
+  mark_restart: '开启新旅程页',
+  general_responder: '顾问回应',
+  destination_weather_advisor: '比对目的地与气象',
+  hitl1_wait: '待确认目的地与日期',
+  apply_hitl1_decision: '落笔锁定出行参数',
+  dispatch_workers: '分头检索景点酒店餐饮',
+  pool_merger: '整理候选清单',
+  hitl2_wait: '待确认清单与忌口',
+  revise_router: '梳理局部调整意见',
+  validate_custom_pois: '核验手写补充地点',
+  delta_planner: '局部调整规划',
+  delta_fetch: '补齐调整候选',
+  spatio_temporal_optimizer: '时空动线排程',
+  hard_constraint_critic: '核查营业与闭馆冲突',
+  local_repair: '微调修整冲突',
+  conflict_mediator: '协商冲突取舍方案',
+  conflict_wait: '待选择冲突调整方案',
+  apply_conflict_resolution: '执行方案调整并重算',
+  synthesizer: '撰写手账攻略',
+}
+
+const marginNotes = computed(() =>
+  props.nodes
+    .filter((item) => !WORKER_KEY_SET.has(resolveNodeKey(item)))
+    .map((item) => {
+      const key = resolveNodeKey(item)
+      return {
+        id: `${item.node}-${item.worker_id ?? ''}`,
+        label: NODE_LABEL_MAP[key] || NODE_LABEL_MAP[item.node] || key,
+        status: normalizeStatus(item.status),
+        elapsedText: formatSeconds(item.elapsed_ms),
+        summary: item.summary,
+      }
+    }),
 )
 </script>
 
 <template>
-  <section
-    class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]"
-    aria-label="节点执行进度"
+  <aside
+    class="space-y-3 border-l border-[var(--color-paper-200)] pl-3 text-xs"
+    aria-label="页边铅笔笔记"
   >
-    <div class="mb-3 flex items-center justify-between gap-2">
-      <h3 class="text-[13px] font-semibold text-[var(--ink-primary)]">规划执行进度</h3>
-
-      <span
-        v-if="isStreaming"
-        class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)]"
-      >
-        <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="1.5" aria-hidden="true" />
-        <span>实时同步中</span>
-      </span>
-      <span
-        v-else
-        class="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]"
-      >
-        <CheckCircle2 class="h-3.5 w-3.5 text-[var(--accent)]" :stroke-width="1.5" aria-hidden="true" />
-        <span>阶段已就绪</span>
-      </span>
+    <!-- 主图页边注列表 -->
+    <div v-if="nodes.length === 0 && isStreaming" class="font-hand-journal text-[var(--color-ink-500)]">
+      · 正在翻开地图册…
     </div>
 
-    <div
-      v-if="nodes.length === 0 && isStreaming"
-      class="flex items-center gap-2 rounded-[8px] bg-[var(--bg-subtle)] px-3 py-2 text-[13px] text-[var(--ink-secondary)]"
-    >
-      <Loader2 class="h-4 w-4 animate-spin text-[var(--accent)]" :stroke-width="1.5" aria-hidden="true" />
-      <span>正在初始化行程规划流程…</span>
-    </div>
-
-    <!-- 并行 Worker 三路采集卡片 -->
-    <div
-      v-if="parallelWorkers.length > 0"
-      class="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3"
-    >
-      <div
-        v-for="worker in parallelWorkers"
-        :key="`${worker.node}-${worker.worker_id}`"
-        class="flex flex-col gap-1.5 rounded-[8px] border p-3"
+    <ul v-if="marginNotes.length > 0" class="space-y-1">
+      <li
+        v-for="note in marginNotes"
+        :key="note.id"
+        class="font-hand-journal flex items-baseline justify-between gap-2 text-xs leading-relaxed"
         :class="
-          normalizeStatus(worker.status) === 'failed'
-            ? 'border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)]'
-            : normalizeStatus(worker.status) === 'completed'
-              ? 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]'
-              : 'border-[var(--accent-border)] bg-[var(--accent-soft)]/50'
+          note.status === 'completed'
+            ? 'text-[var(--color-ink-400)] line-through decoration-[var(--color-paper-300)]'
+            : note.status === 'failed'
+              ? 'text-[var(--color-vermilion-600)]'
+              : 'text-[var(--color-ink-500)]'
         "
       >
-        <div class="flex items-center justify-between gap-2">
-          <span class="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
-            <MapPin
-              v-if="resolveNodeKey(worker) === 'worker_pois'"
-              class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
-              :stroke-width="1.5"
-              aria-hidden="true"
-            />
-            <Building2
-              v-else-if="resolveNodeKey(worker) === 'worker_hotels'"
-              class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
-              :stroke-width="1.5"
-              aria-hidden="true"
-            />
-            <Utensils
-              v-else
-              class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
-              :stroke-width="1.5"
-              aria-hidden="true"
-            />
-            <span class="truncate">{{ getNodeLabel(worker) }}</span>
-          </span>
+        <span class="min-w-0 truncate">· {{ note.label }}</span>
+        <span v-if="note.elapsedText" class="font-mono-id shrink-0 tabular-nums text-[11px]">
+          {{ note.elapsedText }}
+        </span>
+      </li>
+    </ul>
 
-          <Loader2
-            v-if="normalizeStatus(worker.status) === 'running'"
-            class="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
+    <!-- 三线并行铅笔线进度 -->
+    <div v-if="parallelWorkerLines.length > 0" class="space-y-2 pt-1">
+      <div
+        v-for="worker in parallelWorkerLines"
+        :key="worker.key"
+        class="flex items-center gap-2.5"
+      >
+        <span class="font-hand-journal w-8 shrink-0 text-xs text-[var(--color-ink-500)]">
+          {{ worker.label }}
+        </span>
+
+        <!-- 铅笔水平线 -->
+        <div class="relative h-px flex-1 overflow-hidden bg-[var(--color-paper-200)]">
+          <div
+            v-if="worker.status === 'running'"
+            class="journal-animate-pencil h-px w-full bg-[var(--color-ink-700)]"
           />
-          <CheckCircle2
-            v-else-if="normalizeStatus(worker.status) === 'completed'"
-            class="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
+          <div
+            v-else-if="worker.status === 'completed'"
+            class="h-px w-full bg-[var(--color-moss-600)]"
           />
-          <AlertTriangle
-            v-else-if="normalizeStatus(worker.status) === 'failed'"
-            class="h-3.5 w-3.5 shrink-0 text-[var(--semantic-danger)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
-          />
-          <Circle
-            v-else
-            class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
+          <div
+            v-else-if="worker.status === 'failed'"
+            class="h-px w-full bg-[var(--color-vermilion-600)]"
           />
         </div>
 
-        <p v-if="worker.summary" class="line-clamp-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
-          {{ worker.summary }}
-        </p>
+        <!-- 端点状态 + 等宽耗时 -->
+        <div class="flex shrink-0 items-center gap-1.5">
+          <span
+            v-if="worker.status === 'completed'"
+            class="h-2 w-2 rounded-full bg-[var(--color-moss-600)]"
+            aria-label="已完成"
+          />
+          <span
+            v-else-if="worker.status === 'failed'"
+            class="font-mono-id text-xs font-semibold text-[var(--color-vermilion-600)]"
+            aria-label="异常"
+          >
+            ×
+          </span>
+          <span
+            v-else
+            class="h-2 w-2 rounded-full border border-[var(--color-ink-500)] bg-[var(--color-paper-50)]"
+            aria-label="执行中"
+          />
 
-        <div class="mt-auto flex items-center justify-between pt-1 text-xs text-[var(--ink-muted)]">
-          <span>{{ formatStatusText(worker.status) }}</span>
-          <span v-if="formatElapsedMs(worker.elapsed_ms)" class="font-mono-num tabular-nums">
-            {{ formatElapsedMs(worker.elapsed_ms) }}
+          <span
+            v-if="worker.elapsedMs != null"
+            class="font-mono-id tabular-nums w-12 text-right text-[11px] text-[var(--color-ink-500)]"
+          >
+            {{ Math.round(worker.elapsedMs) }} ms
           </span>
         </div>
       </div>
+
+      <p v-if="parallelSummaryText" class="font-hand-journal text-xs text-[var(--color-ink-500)]">
+        {{ parallelSummaryText }}
+      </p>
     </div>
-
-    <!-- 其余主图节点步骤 -->
-    <ul v-if="timelineNodes.length > 0" class="divide-y divide-[var(--border-hairline)]">
-      <li
-        v-for="item in timelineNodes"
-        :key="`${item.node}-${item.worker_id ?? ''}`"
-        class="flex items-start justify-between gap-3 py-2 text-[13px] first:pt-0 last:pb-0"
-      >
-        <div class="flex min-w-0 items-start gap-2.5">
-          <Loader2
-            v-if="normalizeStatus(item.status) === 'running'"
-            class="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[var(--accent)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
-          />
-          <CheckCircle2
-            v-else-if="normalizeStatus(item.status) === 'completed'"
-            class="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
-          />
-          <AlertTriangle
-            v-else-if="normalizeStatus(item.status) === 'failed'"
-            class="mt-0.5 h-4 w-4 shrink-0 text-[var(--semantic-danger)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
-          />
-          <Circle
-            v-else
-            class="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-muted)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
-          />
-
-          <div class="min-w-0">
-            <p class="font-medium text-[var(--ink-primary)]">{{ getNodeLabel(item) }}</p>
-            <p v-if="item.summary" class="truncate text-xs text-[var(--ink-secondary)]">
-              {{ item.summary }}
-            </p>
-          </div>
-        </div>
-
-        <div class="shrink-0 pt-0.5 text-xs text-[var(--ink-muted)]">
-          <span v-if="formatElapsedMs(item.elapsed_ms)" class="font-mono-num tabular-nums">
-            {{ formatElapsedMs(item.elapsed_ms) }}
-          </span>
-          <span v-else>{{ formatStatusText(item.status) }}</span>
-        </div>
-      </li>
-    </ul>
-  </section>
+  </aside>
 </template>

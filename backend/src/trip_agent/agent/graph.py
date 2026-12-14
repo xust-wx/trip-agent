@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from trip_agent.agent.nodes_entry import (
     apply_hitl1_decision,
+    clarify_responder,
     destination_weather_advisor,
     general_responder,
     hitl1_wait,
@@ -27,12 +28,17 @@ from trip_agent.agent.nodes_entry import (
     route_from_entry,
 )
 from trip_agent.agent.nodes_plan_synth import (
+    apply_conflict_resolution,
+    conflict_mediator,
+    conflict_wait,
     delta_fetch,
     delta_planner,
     hard_constraint_critic,
     local_repair,
-    route_after_critic,
+    route_after_conflict,
+    route_after_critic_main,
     route_after_delta,
+    route_after_mediator,
     spatio_temporal_optimizer,
     synthesizer,
 )
@@ -78,7 +84,7 @@ T = TypeVar("T", bound=BaseModel)
 
 logger = logging.getLogger(__name__)
 
-_HITL_WAIT_NODES = ("hitl1_wait", "hitl2_wait")
+_HITL_WAIT_NODES = ("hitl1_wait", "hitl2_wait", "conflict_wait")
 
 RecordSink = Callable[[RunEventRecord], Awaitable[None]]
 
@@ -104,7 +110,7 @@ class SessionRunResult(BaseModel):
     thread_id: str
     parent_thread_id: str | None = None
     status: TripStatus
-    interrupt_type: Literal["hitl1", "hitl2"] | None = None
+    interrupt_type: Literal["hitl1", "hitl2", "conflict"] | None = None
     interrupt_payload: dict[str, Any] | None = None
     response_text: str = ""
     itinerary: TripItinerary | None = None
@@ -129,6 +135,7 @@ def build_trip_agent_graph(
     graph = StateGraph(TripGraphState)
 
     graph.add_node("load_memory_and_route", _bind_node(load_memory_and_route, deps))
+    graph.add_node("clarify_responder", _bind_node(clarify_responder, deps))
     graph.add_node("mark_restart", _bind_node(mark_restart, deps))
     graph.add_node("general_responder", _bind_node(general_responder, deps))
     graph.add_node(
@@ -152,6 +159,9 @@ def build_trip_agent_graph(
     graph.add_node("spatio_temporal_optimizer", _bind_node(spatio_temporal_optimizer, deps))
     graph.add_node("hard_constraint_critic", _bind_node(hard_constraint_critic, deps))
     graph.add_node("local_repair", _bind_node(local_repair, deps))
+    graph.add_node("conflict_mediator", _bind_node(conflict_mediator, deps))
+    graph.add_node("conflict_wait", conflict_wait)
+    graph.add_node("apply_conflict_resolution", _bind_node(apply_conflict_resolution, deps))
     graph.add_node("synthesizer", _bind_node(synthesizer, deps))
 
     graph.add_edge(START, "load_memory_and_route")
@@ -160,12 +170,14 @@ def build_trip_agent_graph(
         route_from_entry,
         [
             "general_responder",
+            "clarify_responder",
             "mark_restart",
             "delta_planner",
             "destination_weather_advisor",
         ],
     )
     graph.add_edge("general_responder", END)
+    graph.add_edge("clarify_responder", END)
     graph.add_edge("mark_restart", END)
 
     graph.add_conditional_edges(
@@ -212,10 +224,21 @@ def build_trip_agent_graph(
     graph.add_edge("spatio_temporal_optimizer", "hard_constraint_critic")
     graph.add_conditional_edges(
         "hard_constraint_critic",
-        route_after_critic,
-        ["local_repair", "synthesizer"],
+        route_after_critic_main,
+        ["local_repair", "conflict_mediator", "synthesizer"],
     )
     graph.add_edge("local_repair", "spatio_temporal_optimizer")
+    graph.add_conditional_edges(
+        "conflict_mediator",
+        route_after_mediator,
+        ["conflict_wait", "synthesizer"],
+    )
+    graph.add_edge("conflict_wait", "apply_conflict_resolution")
+    graph.add_conditional_edges(
+        "apply_conflict_resolution",
+        route_after_conflict,
+        ["spatio_temporal_optimizer", "synthesizer"],
+    )
     graph.add_edge("synthesizer", END)
 
     return graph.compile(checkpointer=checkpointer)
@@ -434,12 +457,14 @@ def _extract_interrupt_info(
     next_nodes: tuple[str, ...],
     tasks: tuple[Any, ...],
     values: dict[str, Any],
-) -> tuple[Literal["hitl1", "hitl2"] | None, dict[str, Any] | None]:
-    interrupt_type: Literal["hitl1", "hitl2"] | None = None
+) -> tuple[Literal["hitl1", "hitl2", "conflict"] | None, dict[str, Any] | None]:
+    interrupt_type: Literal["hitl1", "hitl2", "conflict"] | None = None
     if "hitl1_wait" in next_nodes:
         interrupt_type = "hitl1"
     elif "hitl2_wait" in next_nodes:
         interrupt_type = "hitl2"
+    elif "conflict_wait" in next_nodes:
+        interrupt_type = "conflict"
     if interrupt_type is None:
         return None, None
 
@@ -456,7 +481,12 @@ def _extract_interrupt_info(
             if isinstance(val, dict):
                 return interrupt_type, dict(val)
 
-    payload_key = "hitl1_payload" if interrupt_type == "hitl1" else "hitl2_payload"
+    if interrupt_type == "hitl1":
+        payload_key = "hitl1_payload"
+    elif interrupt_type == "hitl2":
+        payload_key = "hitl2_payload"
+    else:
+        payload_key = "conflict_payload"
     fallback_payload = values.get(payload_key)
     if isinstance(fallback_payload, BaseModel):
         return interrupt_type, fallback_payload.model_dump()
@@ -583,6 +613,12 @@ class TripSessionRunner:
         patch_values: dict[str, Any] = {}
         if updated_request is not None:
             patch_values["trip_request"] = updated_request
+        elif logistics is not None and logistics.origin_city:
+            existing_req = ckpt_state.values.get("trip_request")
+            if isinstance(existing_req, TripRequest):
+                patch_values["trip_request"] = existing_req.model_copy(
+                    update={"origin_city": logistics.origin_city}
+                )
         if updated_itinerary is not None:
             patch_values["current_itinerary"] = updated_itinerary
         if logistics is not None:

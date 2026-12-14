@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import {
-  Check,
-  ExternalLink,
-  Plus,
-  RefreshCw,
-  ShieldAlert,
-  Star,
-} from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, ExternalLink, MapPin } from 'lucide-vue-next'
 import type { GroundedPOI, HITL2Payload, POICategory, ResumeStreamRequest } from '../types/api'
 import { formatHotelPrice, resolveHotelLinks, type HotelLinks } from '../utils/safeRender'
+import Annotation from './ui/Annotation.vue'
+import Chip from './ui/Chip.vue'
+import InkButton from './ui/InkButton.vue'
+import PaperCard from './ui/PaperCard.vue'
+import Stamp from './ui/Stamp.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -22,7 +20,9 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  (e: 'submit', payload: ResumeStreamRequest): void
+  (e: 'submit', payload: ResumeStreamRequest, meta?: { summaryText: string }): void
+  (e: 'focus-poi', poiId: string): void
+  (e: 'selection-change', sel: { selectedPoiIds: string[]; selectedHotelId: string | null }): void
 }>()
 
 const CATEGORY_LABELS: Record<POICategory, string> = {
@@ -37,79 +37,94 @@ const CATEGORY_LABELS: Record<POICategory, string> = {
 }
 
 const selectedPoiIds = ref<string[]>([])
-const customPoisText = ref<string>('')
+const customPoisList = ref<string[]>([])
+const customPoiDraft = ref<string>('')
 const selectedHotelId = ref<string>('')
 const customHotel = ref<string>('')
 const selectedDietary = ref<string[]>([])
-const customDietaryInput = ref<string>('')
+const customDietaryDraft = ref<string>('')
 const extraDietaryTags = ref<string[]>([])
+const reviseOpen = ref<boolean>(false)
 const reviseMessage = ref<string>('')
+const collapsedGroups = ref<Record<string, boolean>>({})
+const submitting = ref<boolean>(false)
+const stamped = ref<boolean>(false)
+
+const isLocked = computed<boolean>(() => props.disabled || submitting.value)
 
 watch(
   () => props.payload,
   (next, prev) => {
-    const hasValidationErrors = Boolean(
-      next.validation_errors && next.validation_errors.length > 0,
+    submitting.value = false
+    stamped.value = false
+    reviseOpen.value = false
+    const isValidationRetry = Boolean(
+      prev && next.validation_errors && next.validation_errors.length > 0,
     )
-    const isValidationRetry = Boolean(prev && hasValidationErrors)
-    const validPoiIds = new Set((next.pois ?? []).map((p) => p.poi_id))
-
-    if (Array.isArray(next.selected_poi_ids)) {
-      selectedPoiIds.value = next.selected_poi_ids.filter((id) => validPoiIds.has(id))
-    } else if (!isValidationRetry) {
-      selectedPoiIds.value = (next.pois ?? []).map((p) => p.poi_id)
+    if (!isValidationRetry) {
+      const initialPois =
+        next.selected_poi_ids && next.selected_poi_ids.length > 0
+          ? next.selected_poi_ids
+          : (next.pois ?? []).map((p) => p.poi_id)
+      selectedPoiIds.value = [...initialPois]
+      selectedHotelId.value =
+        next.selected_hotel_id ?? next.default_hotel_id ?? next.hotels?.[0]?.poi_id ?? ''
+      const initialDietary =
+        next.selected_dietary && next.selected_dietary.length > 0
+          ? next.selected_dietary
+          : (next.dietary_options ?? [])
+      selectedDietary.value = Array.from(
+        new Set(initialDietary.map((item) => item.trim()).filter(Boolean)),
+      )
+      extraDietaryTags.value = []
+      customDietaryDraft.value = ''
+      customPoisList.value = Array.isArray(next.custom_pois) ? [...next.custom_pois] : []
+      customPoiDraft.value = ''
+      customHotel.value = next.custom_hotel ?? ''
     } else {
+      const validPoiIds = new Set((next.pois ?? []).map((p) => p.poi_id))
       selectedPoiIds.value = selectedPoiIds.value.filter((id) => validPoiIds.has(id))
     }
-
-    if (typeof next.selected_hotel_id === 'string' && next.selected_hotel_id.trim()) {
-      selectedHotelId.value = next.selected_hotel_id.trim()
-    } else if (!isValidationRetry) {
-      selectedHotelId.value = next.default_hotel_id ?? next.hotels?.[0]?.poi_id ?? ''
-    }
-
-    const baseDietary = Array.from(
-      new Set((next.dietary_options ?? []).map((item) => item.trim()).filter(Boolean)),
-    )
-    if (Array.isArray(next.selected_dietary)) {
-      const restoredDietary = Array.from(
-        new Set(next.selected_dietary.map((item) => item.trim()).filter(Boolean)),
-      )
-      selectedDietary.value = restoredDietary
-      const baseSet = new Set(baseDietary)
-      const prevExtra = isValidationRetry ? extraDietaryTags.value : []
-      extraDietaryTags.value = Array.from(
-        new Set([
-          ...prevExtra,
-          ...restoredDietary.filter((tag) => !baseSet.has(tag)),
-        ]),
-      )
-      customDietaryInput.value = ''
-    } else if (!isValidationRetry) {
-      selectedDietary.value = baseDietary
-      extraDietaryTags.value = []
-      customDietaryInput.value = ''
-    }
-
-    if (Array.isArray(next.custom_pois) && next.custom_pois.length > 0) {
-      customPoisText.value = next.custom_pois
-        .map((item) => item.trim())
-        .filter(Boolean)
-        .join(', ')
-    } else if (!hasValidationErrors) {
-      customPoisText.value = ''
-    }
-
-    if (typeof next.custom_hotel === 'string' && next.custom_hotel.trim()) {
-      customHotel.value = next.custom_hotel.trim()
-    } else if (!hasValidationErrors) {
-      customHotel.value = ''
-    }
-
     reviseMessage.value = ''
   },
   { immediate: true },
 )
+
+watch(
+  () => props.disabled,
+  (isDisabled) => {
+    if (!isDisabled) {
+      submitting.value = false
+    }
+  },
+)
+
+watch(
+  [selectedPoiIds, selectedHotelId],
+  ([poiIds, hotelId]) => {
+    emit('selection-change', {
+      selectedPoiIds: [...poiIds],
+      selectedHotelId: hotelId || null,
+    })
+  },
+  { deep: true, immediate: true },
+)
+
+const shouldGroupPois = computed<boolean>(() => (props.payload.pois?.length ?? 0) > 8)
+
+const groupedPois = computed<Array<{ category: POICategory; label: string; items: GroundedPOI[] }>>(() => {
+  const groups = new Map<POICategory, GroundedPOI[]>()
+  for (const poi of props.payload.pois ?? []) {
+    const list = groups.get(poi.category) ?? []
+    list.push(poi)
+    groups.set(poi.category, list)
+  }
+  return Array.from(groups.entries()).map(([category, items]) => ({
+    category,
+    label: CATEGORY_LABELS[category] ?? category,
+    items,
+  }))
+})
 
 const allDietaryOptions = computed<string[]>(() => {
   const seen = new Set<string>()
@@ -124,8 +139,45 @@ const allDietaryOptions = computed<string[]>(() => {
   return merged
 })
 
+const customPoiErrors = computed<string[]>(() =>
+  (props.payload.validation_errors ?? []).filter(
+    (err) => err.includes('景点') || err.includes('POI') || !err.includes('酒店'),
+  ),
+)
+
+const customHotelErrors = computed<string[]>(() =>
+  (props.payload.validation_errors ?? []).filter((err) => err.includes('酒店')),
+)
+
+function togglePoi(poiId: string): void {
+  if (isLocked.value) return
+  if (selectedPoiIds.value.includes(poiId)) {
+    selectedPoiIds.value = selectedPoiIds.value.filter((id) => id !== poiId)
+  } else {
+    selectedPoiIds.value = [...selectedPoiIds.value, poiId]
+  }
+}
+
+function addCustomPoiFromDraft(): void {
+  if (isLocked.value) return
+  const parts = customPoiDraft.value
+    .split(/[,，\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+  if (parts.length === 0) return
+  const next = new Set(customPoisList.value)
+  for (const p of parts) next.add(p)
+  customPoisList.value = Array.from(next)
+  customPoiDraft.value = ''
+}
+
+function removeCustomPoi(name: string): void {
+  if (isLocked.value) return
+  customPoisList.value = customPoisList.value.filter((item) => item !== name)
+}
+
 function toggleDietary(tag: string): void {
-  if (props.disabled) return
+  if (isLocked.value) return
   if (selectedDietary.value.includes(tag)) {
     selectedDietary.value = selectedDietary.value.filter((item) => item !== tag)
   } else {
@@ -133,13 +185,9 @@ function toggleDietary(tag: string): void {
   }
 }
 
-function getHotelLinkPair(hotel: GroundedPOI): HotelLinks {
-  return resolveHotelLinks(hotel)
-}
-
 function addCustomDietary(): void {
-  if (props.disabled) return
-  const clean = customDietaryInput.value.trim()
+  if (isLocked.value) return
+  const clean = customDietaryDraft.value.trim()
   if (!clean) return
   if (!allDietaryOptions.value.includes(clean)) {
     extraDietaryTags.value = [...extraDietaryTags.value, clean]
@@ -147,26 +195,64 @@ function addCustomDietary(): void {
   if (!selectedDietary.value.includes(clean)) {
     selectedDietary.value = [...selectedDietary.value, clean]
   }
-  customDietaryInput.value = ''
+  customDietaryDraft.value = ''
 }
 
-function parseCustomPois(): string[] {
-  return customPoisText.value
+function getHotelLinkPair(hotel: GroundedPOI): HotelLinks {
+  return resolveHotelLinks(hotel)
+}
+
+function getHotelDistanceText(hotel: GroundedPOI): string | null {
+  const raw = hotel.raw_metadata?.distance_center_km ?? hotel.raw_metadata?.distance_km
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return `距中心 ${raw.toFixed(1)} km`
+  }
+  return null
+}
+
+function getHotelBadge(hotel: GroundedPOI, idx: number, defaultId: string | null | undefined): string | null {
+  if (hotel.poi_id === defaultId || idx === 0) return '综合优选'
+  if (hotel.rating != null && hotel.rating >= 4.7) return '高分口碑'
+  if (hotel.estimated_cost_cny > 0 && hotel.estimated_cost_cny <= 420 && (hotel.rating ?? 0) >= 4.3) {
+    return '高性价比'
+  }
+  return null
+}
+
+function selectHotelCard(hotelId: string): void {
+  if (isLocked.value) return
+  selectedHotelId.value = hotelId
+}
+
+function toggleGroup(cat: string): void {
+  collapsedGroups.value = {
+    ...collapsedGroups.value,
+    [cat]: !collapsedGroups.value[cat],
+  }
+}
+
+const effectiveCustomPois = computed<string[]>(() => {
+  const draftParts = customPoiDraft.value
     .split(/[,，\n]+/)
     .map((item) => item.trim())
     .filter(Boolean)
-}
+  return Array.from(new Set([...customPoisList.value, ...draftParts]))
+})
 
 const hasAnySelectedPoi = computed<boolean>(
-  () => selectedPoiIds.value.length > 0 || parseCustomPois().length > 0,
+  () => selectedPoiIds.value.length > 0 || effectiveCustomPois.value.length > 0,
 )
 
 function handleConfirm(): void {
-  if (props.disabled || !hasAnySelectedPoi.value) return
+  if (isLocked.value || !hasAnySelectedPoi.value) return
+  submitting.value = true
+  stamped.value = true
+
+  const finalCustomPois = effectiveCustomPois.value
   const req: ResumeStreamRequest = {
     action: 'confirm',
     selected_poi_ids: [...selectedPoiIds.value],
-    custom_pois: parseCustomPois(),
+    custom_pois: finalCustomPois,
     dietary_restrictions: [...selectedDietary.value],
   }
   if (selectedHotelId.value) {
@@ -176,13 +262,23 @@ function handleConfirm(): void {
   if (cleanHotel) {
     req.custom_hotel = cleanHotel
   }
-  emit('submit', req)
+
+  const poiCount = selectedPoiIds.value.length + finalCustomPois.length
+  const hotelName =
+    cleanHotel ||
+    props.payload.hotels.find((h) => h.poi_id === selectedHotelId.value)?.name ||
+    '未指定住宿'
+  const dietText = selectedDietary.value.length > 0 ? selectedDietary.value.join('、') : '无特殊忌口'
+  const summaryText = `已选 ${poiCount} 个景点 · ${hotelName} · ${dietText}`
+
+  emit('submit', req, { summaryText })
 }
 
 function handleRevise(): void {
-  if (props.disabled) return
+  if (isLocked.value) return
   const msg = reviseMessage.value.trim()
   if (!msg) return
+  submitting.value = true
   emit('submit', {
     action: 'revise',
     message: msg,
@@ -191,301 +287,470 @@ function handleRevise(): void {
 </script>
 
 <template>
-  <section
-    class="rounded-[12px] border border-[var(--border-hairline)] border-t-2 border-t-[var(--accent)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-subtle)]"
-    aria-label="候选景点、酒店与饮食确认"
-  >
-    <div class="mb-4 space-y-1">
-      <p class="font-mono-num text-xs text-[var(--accent)]">阶段二 · 实体核验</p>
-      <h3 class="text-[15px] font-semibold text-[var(--ink-primary)]">
-        确认景点池、锚定酒店与饮食禁忌
-      </h3>
-      <p class="text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
-        勾选纳入排程的景点与住宿锚点，可补充自定义地点或按域局部重选。
-      </p>
-    </div>
-
-    <!-- 自定义景点/酒店真值校验失败告警横幅 -->
-    <div
-      v-if="payload.validation_errors && payload.validation_errors.length > 0"
-      data-testid="hitl2-validation-errors"
-      role="alert"
-      class="mb-4 rounded-[8px] border border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)] p-3 text-[13px] text-[var(--semantic-danger)]"
-    >
-      <div class="mb-1 flex items-center gap-2 font-medium">
-        <ShieldAlert class="h-4 w-4 shrink-0" :stroke-width="1.5" aria-hidden="true" />
-        <span>地图真值校验未通过，请核对以下输入：</span>
+  <PaperCard variant="ticket" padding="md" elevated aria-label="候选景点、酒店与饮食确认">
+    <!-- 清单页标题 -->
+    <div class="mb-4 flex items-start justify-between gap-3">
+      <div class="space-y-1">
+        <h3 class="font-serif-journal text-[22px] font-semibold leading-tight text-[var(--color-ink-900)]">
+          出行清单核对
+        </h3>
+        <p class="font-hand-journal text-[13px] text-[var(--color-ink-500)]">
+          勾选想去的景点、择定住宿锚点与饮食忌口，即刻落笔排程。
+        </p>
       </div>
-      <ul class="list-disc space-y-1 pl-5 text-xs leading-relaxed">
-        <li v-for="(err, idx) in payload.validation_errors" :key="idx">
-          {{ err }}
-        </li>
-      </ul>
+      <Stamp v-if="stamped" text="已入池" tone="moss" :rotate="-3" animated />
     </div>
 
-    <!-- 候选景点复选 -->
-    <div class="mb-5 space-y-2">
-      <div class="flex items-center justify-between text-xs">
-        <span class="font-medium text-[var(--ink-secondary)]">候选景点</span>
-        <span class="font-mono-num tabular-nums text-[var(--ink-muted)]">
-          已选 {{ selectedPoiIds.length }} / {{ payload.pois.length }}
+    <!-- 一、必游景点 -->
+    <div class="mb-5 space-y-2.5">
+      <div class="flex items-center gap-2">
+        <span class="font-serif-journal text-xs font-semibold text-[var(--color-ink-900)]">一、必游景点</span>
+        <span class="h-px flex-1 border-t border-dashed border-[var(--color-paper-300)]" aria-hidden="true" />
+        <span class="font-mono-id tabular-nums text-xs text-[var(--color-ink-500)]">
+          已选 {{ selectedPoiIds.length }}/{{ payload.pois.length }}
         </span>
       </div>
 
-      <div class="grid max-h-64 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
-        <label
-          v-for="poi in payload.pois"
-          :key="poi.poi_id"
-          class="ui-transition flex cursor-pointer items-start gap-2.5 rounded-[8px] border p-3"
-          :class="
-            selectedPoiIds.includes(poi.poi_id)
-              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-              : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]'
-          "
-        >
-          <input
-            v-model="selectedPoiIds"
-            type="checkbox"
-            :value="poi.poi_id"
-            :disabled="disabled"
-            class="mt-0.5 h-4 w-4 cursor-pointer rounded accent-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-not-allowed"
-          />
+      <!-- >8 项时按 category 折叠分组 -->
+      <div v-if="shouldGroupPois" class="space-y-2">
+        <div v-for="grp in groupedPois" :key="grp.category" class="space-y-1">
+          <button
+            type="button"
+            class="flex w-full cursor-pointer items-center justify-between rounded-[2px] bg-[var(--color-paper-100)] px-2 py-1 text-xs font-medium text-[var(--color-ink-700)]"
+            @click="toggleGroup(grp.category)"
+          >
+            <span>{{ grp.label }}（{{ grp.items.length }}）</span>
+            <ChevronRight v-if="collapsedGroups[grp.category]" class="h-3.5 w-3.5" :stroke-width="1.5" />
+            <ChevronDown v-else class="h-3.5 w-3.5" :stroke-width="1.5" />
+          </button>
 
-          <div class="min-w-0 flex-1 space-y-1.5">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="truncate text-[13px] font-medium text-[var(--ink-primary)]">
-                {{ poi.name }}
-              </span>
-              <span
-                v-if="poi.priority >= 5"
-                class="rounded-[4px] border border-[var(--semantic-warn-border)] bg-[var(--semantic-warn-bg)] px-1.5 py-0.5 text-xs font-medium leading-none text-[var(--semantic-warn)]"
-              >
-                必去
-              </span>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ink-muted)]">
-              <span>{{ CATEGORY_LABELS[poi.category] ?? poi.category }}</span>
-              <span>·</span>
-              <span>{{ poi.indoor ? '室内' : '室外' }}</span>
-              <template v-if="poi.rating != null">
-                <span>·</span>
-                <span class="font-mono-num inline-flex items-center gap-0.5 tabular-nums text-[var(--ink-secondary)]">
-                  <Star class="h-3 w-3 text-[var(--semantic-warn)]" :stroke-width="1.5" aria-hidden="true" />
-                  <span>{{ poi.rating.toFixed(1) }}</span>
+          <ul v-if="!collapsedGroups[grp.category]" class="divide-y divide-[var(--color-paper-200)]">
+            <li
+              v-for="poi in grp.items"
+              :key="poi.poi_id"
+              class="flex items-center justify-between gap-2 py-2"
+            >
+              <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                <input
+                  :checked="selectedPoiIds.includes(poi.poi_id)"
+                  type="checkbox"
+                  :disabled="isLocked"
+                  class="sr-only"
+                  @change="togglePoi(poi.poi_id)"
+                />
+                <!-- 自绘手绘勾复选框 -->
+                <span
+                  class="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border"
+                  :class="
+                    selectedPoiIds.includes(poi.poi_id)
+                      ? 'border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)]'
+                      : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)]'
+                  "
+                  aria-hidden="true"
+                >
+                  <svg
+                    v-if="selectedPoiIds.includes(poi.poi_id)"
+                    class="h-3.5 w-3.5 text-[var(--color-vermilion-600)]"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                  >
+                    <path
+                      d="M3 8.5L6.5 12L13 4.5"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
                 </span>
-              </template>
-              <span>·</span>
-              <span class="font-mono-num tabular-nums">{{ poi.suggested_duration_min }} 分钟</span>
-            </div>
-          </div>
-        </label>
+                <span class="min-w-0 truncate text-[13px] font-medium text-[var(--color-ink-900)]">
+                  {{ poi.name }}
+                </span>
+                <span class="shrink-0 text-xs text-[var(--color-ink-500)]">
+                  {{ CATEGORY_LABELS[poi.category] ?? poi.category }}
+                </span>
+              </label>
+
+              <div class="font-mono-id tabular-nums flex shrink-0 items-center gap-2 text-xs">
+                <span class="text-[var(--color-ink-700)]">
+                  {{ poi.rating != null ? `★${poi.rating.toFixed(1)}` : '—' }}
+                </span>
+                <span class="text-[var(--color-ink-500)]">{{ poi.suggested_duration_min }}m</span>
+                <span
+                  :title="poi.price_confidence === 'low' ? '价格为估算' : undefined"
+                  :class="[
+                    poi.price_confidence === 'high'
+                      ? 'text-[var(--color-ink-900)]'
+                      : poi.price_confidence === 'medium'
+                        ? 'text-[var(--color-ink-500)]'
+                        : 'text-[var(--color-ink-500)] underline decoration-dashed underline-offset-2',
+                  ]"
+                >
+                  {{ poi.estimated_cost_cny > 0 ? `¥${Math.round(poi.estimated_cost_cny)}` : '免费' }}<span
+                    v-if="poi.price_source === 'default_heuristic' && poi.estimated_cost_cny > 0"
+                    class="font-hand-journal ml-0.5 text-[11px]"
+                  >约</span>
+                </span>
+                <button
+                  type="button"
+                  title="在地图上看"
+                  aria-label="在地图上看"
+                  class="cursor-pointer text-[var(--color-indigo-700)] hover:text-[var(--color-vermilion-600)]"
+                  @click="emit('focus-poi', poi.poi_id)"
+                >
+                  <MapPin class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
+                </button>
+              </div>
+            </li>
+          </ul>
+        </div>
       </div>
 
-      <!-- 自定义景点 -->
-      <div class="space-y-1 pt-1">
-        <label for="hitl2-custom-pois" class="block text-xs font-medium text-[var(--ink-secondary)]">
-          追加自定义景点（逗号或换行分隔，将校验高德真值）
-        </label>
-        <input
-          id="hitl2-custom-pois"
-          v-model="customPoisText"
-          data-testid="hitl2-custom-pois-input"
-          type="text"
-          :disabled="disabled"
-          placeholder="如：灵隐寺, 九溪烟树"
-          class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus-visible:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20 disabled:cursor-not-allowed disabled:bg-[var(--bg-raised)]"
-        />
+      <!-- ≤8 项直接清单展示 -->
+      <ul v-else class="divide-y divide-[var(--color-paper-200)]">
+        <li
+          v-for="poi in payload.pois"
+          :key="poi.poi_id"
+          class="flex items-center justify-between gap-2 py-2"
+        >
+          <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+            <input
+              v-model="selectedPoiIds"
+              type="checkbox"
+              :value="poi.poi_id"
+              :disabled="isLocked"
+              class="sr-only"
+            />
+            <span
+              class="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border"
+              :class="
+                selectedPoiIds.includes(poi.poi_id)
+                  ? 'border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)]'
+                  : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)]'
+              "
+              aria-hidden="true"
+            >
+              <svg
+                v-if="selectedPoiIds.includes(poi.poi_id)"
+                class="h-3.5 w-3.5 text-[var(--color-vermilion-600)]"
+                viewBox="0 0 16 16"
+                fill="none"
+              >
+                <path
+                  d="M3 8.5L6.5 12L13 4.5"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <span class="min-w-0 truncate text-[13px] font-medium text-[var(--color-ink-900)]">
+              {{ poi.name }}
+            </span>
+            <span class="shrink-0 text-xs text-[var(--color-ink-500)]">
+              {{ CATEGORY_LABELS[poi.category] ?? poi.category }}
+            </span>
+          </label>
+
+          <div class="font-mono-id tabular-nums flex shrink-0 items-center gap-2 text-xs">
+            <span class="text-[var(--color-ink-700)]">
+              {{ poi.rating != null ? `★${poi.rating.toFixed(1)}` : '—' }}
+            </span>
+            <span class="text-[var(--color-ink-500)]">{{ poi.suggested_duration_min }}m</span>
+            <span
+              :title="poi.price_confidence === 'low' ? '价格为估算' : undefined"
+              :class="[
+                poi.price_confidence === 'high'
+                  ? 'text-[var(--color-ink-900)]'
+                  : poi.price_confidence === 'medium'
+                    ? 'text-[var(--color-ink-500)]'
+                    : 'text-[var(--color-ink-500)] underline decoration-dashed underline-offset-2',
+              ]"
+            >
+              {{ poi.estimated_cost_cny > 0 ? `¥${Math.round(poi.estimated_cost_cny)}` : '免费' }}<span
+                v-if="poi.price_source === 'default_heuristic' && poi.estimated_cost_cny > 0"
+                class="font-hand-journal ml-0.5 text-[11px]"
+              >约</span>
+            </span>
+            <button
+              type="button"
+              title="在地图上看"
+              aria-label="在地图上看"
+              class="cursor-pointer text-[var(--color-indigo-700)] hover:text-[var(--color-vermilion-600)]"
+              @click="emit('focus-poi', poi.poi_id)"
+            >
+              <MapPin class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
+            </button>
+          </div>
+        </li>
+      </ul>
+
+      <!-- 自定义想去的地点 -->
+      <div class="space-y-2 pt-1">
+        <div class="flex items-center gap-2">
+          <input
+            v-model="customPoiDraft"
+            data-testid="hitl2-custom-pois-input"
+            type="text"
+            :disabled="isLocked"
+            aria-label="追加自定义景点"
+            placeholder="添加一行想去的地方（如：灵隐寺, 九溪烟树），回车加入"
+            class="lined-input h-8 min-w-0 flex-1 px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+            @keydown.enter.prevent="addCustomPoiFromDraft"
+          />
+          <InkButton
+            size="sm"
+            :disabled="isLocked || !customPoiDraft.trim()"
+            @click="addCustomPoiFromDraft"
+          >
+            加入
+          </InkButton>
+        </div>
+
+        <div v-if="customPoisList.length > 0" class="flex flex-wrap gap-1.5">
+          <Chip
+            v-for="name in customPoisList"
+            :key="name"
+            removable
+            :disabled="isLocked"
+            @remove="removeCustomPoi(name)"
+          >
+            {{ name }}
+          </Chip>
+        </div>
+
+        <Annotation
+          v-if="customPoiErrors.length > 0"
+          data-testid="hitl2-validation-errors"
+          tone="error"
+          role="alert"
+        >
+          <ul class="space-y-0.5">
+            <li v-for="(err, idx) in customPoiErrors" :key="idx">{{ err }}</li>
+          </ul>
+        </Annotation>
       </div>
     </div>
 
-    <!-- 锚定酒店单选 -->
-    <div class="mb-5 space-y-2">
-      <span class="block text-xs font-medium text-[var(--ink-secondary)]">锚定住宿酒店</span>
+    <!-- 二、酒店锚点（横向滑动小票） -->
+    <div class="mb-5 space-y-2.5">
+      <div class="flex items-center gap-2">
+        <span class="font-serif-journal shrink-0 text-xs font-semibold text-[var(--color-ink-900)]">二、酒店锚点</span>
+        <span class="shrink-0 text-[11px] text-[var(--color-ink-500)]">按评分、价格与位置综合排序</span>
+        <span class="h-px flex-1 border-t border-dashed border-[var(--color-paper-300)]" aria-hidden="true" />
+      </div>
 
-      <div v-if="payload.hotels.length > 0" class="space-y-2">
+      <div v-if="payload.hotels.length > 0" class="flex gap-2.5 overflow-x-auto pb-1">
         <div
-          v-for="hotel in payload.hotels"
+          v-for="(hotel, hotelIdx) in payload.hotels"
           :key="hotel.poi_id"
-          class="ui-transition rounded-[8px] border p-3"
+          role="radio"
+          :aria-checked="selectedHotelId === hotel.poi_id && !customHotel.trim()"
+          :aria-disabled="isLocked"
+          tabindex="0"
+          class="journal-transition flex min-w-[220px] shrink-0 cursor-pointer flex-col justify-between gap-2 rounded-[4px] border p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
           :class="
             selectedHotelId === hotel.poi_id && !customHotel.trim()
-              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-              : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]'
+              ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30'
+              : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)] hover:bg-[var(--color-paper-100)]'
           "
+          @click="selectHotelCard(hotel.poi_id)"
+          @keydown.enter.space.prevent="selectHotelCard(hotel.poi_id)"
         >
-          <label class="flex cursor-pointer items-start gap-2.5">
-            <input
-              v-model="selectedHotelId"
-              type="radio"
-              name="hitl2-hotel"
-              :value="hotel.poi_id"
-              :disabled="disabled"
-              class="mt-0.5 h-4 w-4 cursor-pointer accent-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-not-allowed"
-            />
+          <input
+            v-model="selectedHotelId"
+            type="radio"
+            name="hitl2-hotel"
+            :value="hotel.poi_id"
+            :disabled="isLocked"
+            class="sr-only"
+          />
 
-            <div class="min-w-0 flex-1 space-y-1">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-[13px] font-medium text-[var(--ink-primary)]">{{ hotel.name }}</span>
-                <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-secondary)]">
-                  <span v-if="hotel.rating != null" class="font-mono-num inline-flex items-center gap-0.5 tabular-nums">
-                    <Star class="h-3 w-3 text-[var(--semantic-warn)]" :stroke-width="1.5" aria-hidden="true" />
-                    <span>{{ hotel.rating.toFixed(1) }}</span>
-                  </span>
-                  <span
-                    data-testid="hitl2-hotel-price"
-                    class="font-mono-num tabular-nums font-medium text-[var(--ink-primary)]"
-                  >
-                    {{ formatHotelPrice(hotel).priceText }}
-                  </span>
-                  <span
-                    class="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]"
-                  >
-                    {{ formatHotelPrice(hotel).sourceLabel }}
-                  </span>
-                </div>
-              </div>
-              <p v-if="hotel.address" class="truncate text-xs text-[var(--ink-muted)]">
-                {{ hotel.address }}
-              </p>
+          <div class="space-y-1">
+            <div class="flex items-start justify-between gap-2">
+              <span class="font-serif-journal line-clamp-2 text-sm font-semibold text-[var(--color-ink-900)]">
+                {{ hotel.name }}
+              </span>
+              <span
+                v-if="getHotelBadge(hotel, hotelIdx, payload.default_hotel_id)"
+                class="font-hand-journal shrink-0 text-xs text-[var(--color-vermilion-600)]"
+              >
+                {{ getHotelBadge(hotel, hotelIdx, payload.default_hotel_id) }}
+              </span>
             </div>
-          </label>
 
-          <div
-            v-if="getHotelLinkPair(hotel).amapUrl || getHotelLinkPair(hotel).bookingUrl"
-            class="mt-2 flex flex-wrap items-center gap-2 pl-6 text-xs"
-          >
-            <a
-              v-if="getHotelLinkPair(hotel).amapUrl"
-              :href="getHotelLinkPair(hotel).amapUrl!"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="hitl2-hotel-amap-link"
-              class="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            <div class="font-mono-id tabular-nums flex items-center gap-2 text-xs text-[var(--color-ink-700)]">
+              <span>{{ hotel.rating != null ? `★${hotel.rating.toFixed(1)}` : '—' }}</span>
+              <span v-if="getHotelDistanceText(hotel)" class="text-[var(--color-ink-500)]">
+                {{ getHotelDistanceText(hotel) }}
+              </span>
+            </div>
+          </div>
+
+          <div class="space-y-1.5 border-t border-dashed border-[var(--color-paper-200)] pt-2">
+            <div class="flex items-center justify-between gap-2">
+              <span data-testid="hitl2-hotel-price" class="font-mono-id tabular-nums text-xs font-semibold text-[var(--color-ink-900)]">
+                {{ formatHotelPrice(hotel).priceText }}<span
+                  v-if="hotel.price_source === 'default_heuristic'"
+                  class="font-hand-journal ml-0.5 font-normal text-[var(--color-ink-500)]"
+                >约</span>
+              </span>
+              <span
+                class="rounded-[2px] border px-1.5 py-0.5 text-[11px]"
+                :class="
+                  hotel.source === 'amap_mcp'
+                    ? 'border-solid border-[var(--color-moss-600)] text-[var(--color-moss-600)]'
+                    : 'border-dashed border-[var(--color-ochre-500)] text-[var(--color-ink-700)]'
+                "
+              >
+                {{ formatHotelPrice(hotel).sourceLabel }}
+              </span>
+            </div>
+
+            <div
+              v-if="getHotelLinkPair(hotel).amapUrl || getHotelLinkPair(hotel).bookingUrl"
+              class="flex items-center gap-3 text-xs"
             >
-              <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
-              <span>高德详情</span>
-            </a>
-            <a
-              v-if="getHotelLinkPair(hotel).bookingUrl"
-              :href="getHotelLinkPair(hotel).bookingUrl!"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="hitl2-hotel-booking-link"
-              class="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            >
-              <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
-              <span>携程查价</span>
-            </a>
+              <a
+                v-if="getHotelLinkPair(hotel).amapUrl"
+                :href="getHotelLinkPair(hotel).amapUrl!"
+                target="_blank"
+                rel="noopener noreferrer"
+                referrerpolicy="no-referrer"
+                data-testid="hitl2-hotel-amap-link"
+                class="inline-flex items-center gap-0.5 text-[var(--color-indigo-700)] hover:underline"
+                @click.stop
+              >
+                <span>高德</span>
+                <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+              </a>
+              <a
+                v-if="getHotelLinkPair(hotel).bookingUrl"
+                :href="getHotelLinkPair(hotel).bookingUrl!"
+                target="_blank"
+                rel="noopener noreferrer"
+                referrerpolicy="no-referrer"
+                data-testid="hitl2-hotel-booking-link"
+                class="inline-flex items-center gap-0.5 text-[var(--color-indigo-700)] hover:underline"
+                @click.stop
+              >
+                <span>查价</span>
+                <ExternalLink class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+              </a>
+            </div>
           </div>
         </div>
       </div>
 
-      <div class="space-y-1 pt-1">
-        <label for="hitl2-custom-hotel" class="block text-xs font-medium text-[var(--ink-secondary)]">
-          或指定自定义酒店（可选，优先于上方列表）
-        </label>
-        <input
-          id="hitl2-custom-hotel"
-          v-model="customHotel"
-          data-testid="hitl2-custom-hotel-input"
-          type="text"
-          :disabled="disabled"
-          placeholder="如：杭州西湖银泰酒店"
-          class="ui-transition h-9 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus-visible:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20 disabled:cursor-not-allowed disabled:bg-[var(--bg-raised)]"
-        />
-      </div>
+      <input
+        v-model="customHotel"
+        data-testid="hitl2-custom-hotel-input"
+        type="text"
+        :disabled="isLocked"
+        aria-label="指定自定义酒店"
+        placeholder="或自填酒店名称（如：杭州西湖银泰酒店）"
+        class="lined-input h-8 w-full px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+      />
+
+      <Annotation v-if="customHotelErrors.length > 0" tone="error" role="alert">
+        <ul class="space-y-0.5">
+          <li v-for="(err, idx) in customHotelErrors" :key="idx">{{ err }}</li>
+        </ul>
+      </Annotation>
     </div>
 
-    <!-- 饮食忌口快捷开关 -->
-    <div class="mb-5 space-y-2">
-      <span class="block text-xs font-medium text-[var(--ink-secondary)]">饮食忌口与偏好</span>
+    <!-- 三、饮食忌口 -->
+    <div class="mb-5 space-y-2.5">
+      <div class="flex items-center gap-2">
+        <span class="font-serif-journal text-xs font-semibold text-[var(--color-ink-900)]">三、饮食忌口</span>
+        <span class="h-px flex-1 border-t border-dashed border-[var(--color-paper-300)]" aria-hidden="true" />
+      </div>
 
-      <div class="flex flex-wrap gap-2">
-        <button
+      <div class="flex flex-wrap gap-1.5">
+        <Chip
           v-for="tag in allDietaryOptions"
           :key="tag"
-          type="button"
           data-testid="hitl2-dietary-chip"
-          :disabled="disabled"
-          :aria-pressed="selectedDietary.includes(tag)"
-          class="ui-transition ui-press cursor-pointer rounded-[8px] border px-3 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
-          :class="
-            selectedDietary.includes(tag)
-              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-              : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]'
-          "
+          :selected="selectedDietary.includes(tag)"
+          :disabled="isLocked"
           @click="toggleDietary(tag)"
         >
           {{ tag }}
-        </button>
+        </Chip>
       </div>
 
-      <div class="flex items-center gap-2 pt-1">
+      <div class="flex items-center gap-2">
         <input
-          v-model="customDietaryInput"
+          v-model="customDietaryDraft"
           type="text"
-          :disabled="disabled"
-          aria-label="添加自定义忌口标签"
+          :disabled="isLocked"
+          aria-label="补充饮食忌口"
           placeholder="补充其他忌口（如：海鲜过敏、少油）"
-          class="ui-transition h-9 min-w-0 flex-1 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus-visible:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20 disabled:cursor-not-allowed disabled:bg-[var(--bg-raised)]"
+          class="lined-input h-8 min-w-0 flex-1 px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
           @keydown.enter.prevent="addCustomDietary"
         />
-        <button
-          type="button"
-          :disabled="disabled || !customDietaryInput.trim()"
-          class="ui-transition ui-press inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-raised)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+        <InkButton
+          size="sm"
+          :disabled="isLocked || !customDietaryDraft.trim()"
           @click="addCustomDietary"
         >
-          <Plus class="h-4 w-4 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
-          <span>添加</span>
-        </button>
+          添加
+        </InkButton>
       </div>
     </div>
 
-    <!-- 确认提交 -->
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
+    <!-- 撕口与提交 -->
+    <div class="ticket-perforation pt-4">
       <p
         v-if="!hasAnySelectedPoi"
         data-testid="hitl2-empty-poi-hint"
-        class="text-xs font-medium text-[var(--semantic-danger)]"
+        class="mb-2 text-xs font-medium text-[var(--color-vermilion-600)]"
       >
         请至少保留 1 个推荐景点或填写 1 个自定义景点
       </p>
-      <span v-else />
-      <button
-        type="button"
-        data-testid="hitl2-confirm-btn"
-        :disabled="disabled || !hasAnySelectedPoi"
-        class="ui-transition ui-press inline-flex h-9 cursor-pointer items-center gap-2 rounded-[8px] bg-[var(--accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-        @click="handleConfirm"
-      >
-        <Check class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
-        <span>确认候选并优化排程</span>
-      </button>
-    </div>
 
-    <!-- 按域自然语言修订栏 -->
-    <form class="mt-4 flex items-center gap-2" @submit.prevent="handleRevise">
-      <input
-        v-model="reviseMessage"
-        data-testid="hitl2-revise-input"
-        type="text"
-        :disabled="disabled"
-        aria-label="按域自然语言修改候选"
-        placeholder="局部重选（如：酒店换湖滨地铁附近，或增加博物馆）"
-        class="ui-transition h-9 min-w-0 flex-1 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus-visible:border-[var(--accent)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20 disabled:cursor-not-allowed disabled:opacity-60"
-      />
-      <button
-        type="button"
-        data-testid="hitl2-revise-btn"
-        :disabled="disabled || !reviseMessage.trim()"
-        class="ui-transition ui-press inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-raised)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
-        @click="handleRevise"
-      >
-        <RefreshCw class="h-4 w-4 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
-        <span>局部重选</span>
-      </button>
-    </form>
-  </section>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <InkButton
+          variant="text"
+          :disabled="isLocked"
+          @click="reviseOpen = !reviseOpen"
+        >
+          我想换个想法…
+        </InkButton>
+
+        <InkButton
+          variant="primary"
+          data-testid="hitl2-confirm-btn"
+          :disabled="isLocked || !hasAnySelectedPoi"
+          @click="handleConfirm"
+        >
+          盖章，开始排程
+        </InkButton>
+      </div>
+
+      <Annotation v-if="reviseOpen" tone="info" class="mt-3">
+        <form class="flex items-center gap-2 font-sans" @submit.prevent="handleRevise">
+          <input
+            v-model="reviseMessage"
+            data-testid="hitl2-revise-input"
+            type="text"
+            :disabled="isLocked"
+            aria-label="按域自然语言修改候选"
+            placeholder="局部重选（如：酒店换湖滨地铁附近，或增加博物馆）"
+            class="lined-input h-8 min-w-0 flex-1 px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
+          />
+          <InkButton
+            type="button"
+            size="sm"
+            data-testid="hitl2-revise-btn"
+            :disabled="isLocked || !reviseMessage.trim()"
+            @click="handleRevise"
+          >
+            局部重选
+          </InkButton>
+        </form>
+      </Annotation>
+    </div>
+  </PaperCard>
 </template>

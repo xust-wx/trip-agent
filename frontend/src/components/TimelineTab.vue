@@ -1,47 +1,155 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  AlertCircle,
-  AlertTriangle,
   Bus,
   Car,
   CloudRain,
   ExternalLink,
   Footprints,
-  MapPin,
+  Star,
   Sun,
 } from 'lucide-vue-next'
 import type {
+  ConstraintViolation,
   DayPlan,
   POICategory,
+  ScheduledStop,
   TransportMode,
   TripItinerary,
-  WeatherConfidence,
+  WeatherDay,
 } from '../types/api'
 import { detectSourcePlatform, sanitizeExternalUrl, type SourcePlatformMeta } from '../utils/safeRender'
+import PinIcon from './ui/PinIcon.vue'
 import SafeMarkdown from './SafeMarkdown.vue'
 
-const props = defineProps<{
-  itinerary: TripItinerary | null
-  selectedDayIndex: number
-  selectedPoiId: string | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    itinerary: TripItinerary | null
+    selectedDayIndex: number
+    selectedPoiId: string | null
+    compactInStrip?: boolean
+  }>(),
+  {
+    compactInStrip: false,
+  },
+)
 
 const emit = defineEmits<{
   (e: 'select-day', dayIndex: number): void
   (e: 'select-poi', poiId: string, dayIndex: number): void
 }>()
 
-const visibleDays = computed<DayPlan[]>(() => {
-  if (!props.itinerary) return []
-  if (props.selectedDayIndex <= 0) {
-    return props.itinerary.days
+const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
+
+const activeDay = computed<DayPlan | null>(() => {
+  if (!props.itinerary || props.itinerary.days.length === 0) return null
+  if (props.selectedDayIndex > 0) {
+    const matched = props.itinerary.days.find((d) => d.day_index === props.selectedDayIndex)
+    if (matched) return matched
   }
-  const filtered = props.itinerary.days.filter(
-    (day) => day.day_index === props.selectedDayIndex,
-  )
-  return filtered.length > 0 ? filtered : props.itinerary.days
+  return props.itinerary.days[0]
 })
+
+const weatherByDate = computed<Map<string, WeatherDay>>(() => {
+  const map = new Map<string, WeatherDay>()
+  for (const w of props.itinerary?.weather ?? []) {
+    if (w.date) map.set(w.date, w)
+  }
+  return map
+})
+
+function getDayWeather(day: DayPlan): WeatherDay | null {
+  if (day.date && weatherByDate.value.has(day.date)) {
+    return weatherByDate.value.get(day.date) ?? null
+  }
+  return props.itinerary?.weather?.[day.day_index - 1] ?? null
+}
+
+function formatDayShortDate(day: DayPlan): string {
+  if (!day.date) return ''
+  const parts = day.date.split('-')
+  if (parts.length !== 3) return day.date
+  return `${Number(parts[1])}/${Number(parts[2])}`
+}
+
+function getWeekdayLabel(day: DayPlan): string {
+  if (typeof day.weekday === 'number' && day.weekday >= 0 && day.weekday <= 6) {
+    return WEEKDAY_NAMES[day.weekday]
+  }
+  if (day.date) {
+    const d = new Date(`${day.date}T00:00:00`)
+    if (!Number.isNaN(d.getTime())) {
+      return WEEKDAY_NAMES[d.getDay()]
+    }
+  }
+  return ''
+}
+
+function formatMinute(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes))
+  const normalized = safe % 1440
+  const hour = String(Math.floor(normalized / 60)).padStart(2, '0')
+  const minute = String(normalized % 60).padStart(2, '0')
+  return `${hour}:${minute}`
+}
+
+function formatDistance(distanceM: number): string {
+  if (distanceM >= 1000) {
+    return `${(distanceM / 1000).toFixed(1)} km`
+  }
+  return `${Math.round(distanceM)} m`
+}
+
+function getTransportLabel(mode: TransportMode): string {
+  if (mode === 'driving') return '驾车'
+  if (mode === 'walking') return '步行'
+  return '公交'
+}
+
+const CATEGORY_LABELS: Record<POICategory, string> = {
+  scenic: '景点',
+  museum: '文博',
+  food: '餐饮',
+  shopping: '商圈',
+  nature: '自然',
+  nightlife: '夜景',
+  hotel: '住宿',
+  other: '其他',
+}
+
+function getStopPinType(stop: ScheduledStop): 'scenic' | 'food' | 'hotel' | 'other' {
+  if (stop.meal_slot !== null || stop.poi.category === 'food') return 'food'
+  if (stop.poi.category === 'hotel') return 'hotel'
+  if (
+    stop.poi.category === 'scenic' ||
+    stop.poi.category === 'museum' ||
+    stop.poi.category === 'nature' ||
+    stop.poi.category === 'nightlife'
+  ) {
+    return 'scenic'
+  }
+  return 'other'
+}
+
+function getStopPinLabel(stop: ScheduledStop, idx: number): string | number {
+  if (stop.meal_slot === 'lunch') return 'L'
+  if (stop.meal_slot === 'dinner') return 'D'
+  if (stop.poi.category === 'food') return ''
+  return idx + 1
+}
+
+function getStopViolation(dayIndex: number, poiName: string): ConstraintViolation | null {
+  for (const v of props.itinerary?.violations ?? []) {
+    if (
+      (v.day_index === null || v.day_index === dayIndex) &&
+      v.poi_name &&
+      v.poi_name === poiName
+    ) {
+      return v
+    }
+  }
+  return null
+}
 
 interface NormalizedSourceItem {
   title: string
@@ -71,9 +179,8 @@ const safeSources = computed<NormalizedSourceItem[]>(() => {
     const safeUrl = sanitizeExternalUrl(rawUrl)
     const snippet = (src.snippet || '').trim()
     const displayTitle = rawTitle || safeUrl || ''
-    if (!displayTitle && !snippet) {
-      return
-    }
+    if (!displayTitle && !snippet) return
+
     const platformMeta = detectSourcePlatform({
       url: rawUrl,
       title: displayTitle || `参考来源 ${index + 1}`,
@@ -94,395 +201,251 @@ const hasSocialSource = computed<boolean>(() =>
     (src) => src.platformMeta.platform === 'xiaohongshu' || src.platformMeta.platform === 'douyin',
   ),
 )
-
-function formatMinute(totalMinutes: number): string {
-  const safe = Math.max(0, Math.round(totalMinutes))
-  const normalized = safe % 1440
-  const hour = String(Math.floor(normalized / 60)).padStart(2, '0')
-  const minute = String(normalized % 60).padStart(2, '0')
-  return `${hour}:${minute}`
-}
-
-function formatDistance(distanceM: number): string {
-  if (distanceM >= 1000) {
-    return `${(distanceM / 1000).toFixed(1)} km`
-  }
-  return `${Math.round(distanceM)} m`
-}
-
-function getWeatherConfidenceMeta(confidence: WeatherConfidence): {
-  label: string
-  badgeClass: string
-} {
-  if (confidence === 'medium') {
-    return {
-      label: '远期气象参考',
-      badgeClass:
-        'border-[var(--semantic-warn-border)] bg-[var(--semantic-warn-bg)] text-[var(--semantic-warn)]',
-    }
-  }
-  if (confidence === 'climate_only') {
-    return {
-      label: '气候特征参考',
-      badgeClass:
-        'border-[var(--border-hairline)] bg-[var(--bg-raised)] text-[var(--ink-secondary)]',
-    }
-  }
-  return {
-    label: '精准气象预报',
-    badgeClass:
-      'border-[var(--semantic-positive-border)] bg-[var(--semantic-positive-bg)] text-[var(--semantic-positive)]',
-  }
-}
-
-function getTransportLabel(mode: TransportMode): string {
-  if (mode === 'driving') return '驾车'
-  if (mode === 'walking') return '步行'
-  return '公交/地铁'
-}
-
-const CATEGORY_LABELS: Record<POICategory, string> = {
-  scenic: '景点',
-  museum: '文博',
-  food: '餐饮',
-  shopping: '商圈',
-  nature: '自然',
-  nightlife: '夜景',
-  hotel: '住宿',
-  other: '其他',
-}
-
-function getCategoryLabel(category: POICategory): string {
-  return CATEGORY_LABELS[category] ?? '地点'
-}
 </script>
 
 <template>
-  <section class="flex h-full flex-col gap-4 overflow-y-auto p-4" aria-label="每日时间轴">
-    <!-- 安静的纸面空态 -->
+  <section class="flex flex-col gap-5 px-5 py-4" aria-label="每日时间轴">
+    <!-- 空状态 -->
     <div
       v-if="!itinerary"
-      class="flex flex-1 flex-col items-center justify-center rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-6 py-12 text-center shadow-[var(--shadow-subtle)]"
+      class="flex flex-col items-center justify-center rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-6 py-10 text-center"
     >
-      <!-- 路书三节点虚线示意（Signature） -->
-      <svg class="mb-4 h-7 w-40 text-[var(--border-strong)]" viewBox="0 0 160 28" fill="none" aria-hidden="true">
-        <line x1="20" y1="14" x2="140" y2="14" stroke="currentColor" stroke-width="1.25" stroke-dasharray="4 4" />
-        <circle cx="20" cy="14" r="4" fill="#FFFFFF" stroke="#0F6E66" stroke-width="1.5" />
-        <circle cx="80" cy="14" r="4" fill="#FFFFFF" stroke="currentColor" stroke-width="1.5" />
-        <circle cx="140" cy="14" r="4" fill="#FFFFFF" stroke="currentColor" stroke-width="1.5" />
-      </svg>
-      <p class="text-[15px] font-semibold text-[var(--ink-primary)]">暂无行程时间轴</p>
-      <p class="mt-1.5 max-w-sm text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
-        在左侧发起对话并确认目的地后，将在这里按天呈现时间窗、气象参考与站间交通衔接。
+      <p class="font-serif-journal text-base font-semibold text-[var(--color-ink-900)]">
+        暂无行程时间轴
+      </p>
+      <p class="mt-1.5 text-[13px] text-[var(--color-ink-500)]">
+        确认目的地并排程后，将在这里按天呈现时间窗、气象参考与交通衔接。
       </p>
     </div>
 
     <template v-else>
-      <!-- 日期切换 Bar（与地图按天筛选完全统一圆角与高度） -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="按天筛选行程">
-          <button
-            type="button"
-            data-day-tab="0"
-            class="ui-transition ui-press h-8 cursor-pointer rounded-[8px] border px-3 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            :class="
-              selectedDayIndex <= 0
-                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
-            "
-            @click="emit('select-day', 0)"
-          >
-            全部（{{ itinerary.days.length }} 天）
-          </button>
-          <button
-            v-for="day in itinerary.days"
-            :key="day.day_index"
-            type="button"
-            :data-day-tab="day.day_index"
-            class="ui-transition ui-press font-mono-num tabular-nums h-8 cursor-pointer rounded-[8px] border px-3 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            :class="
-              selectedDayIndex === day.day_index
-                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
-            "
-            @click="emit('select-day', day.day_index)"
-          >
-            Day {{ day.day_index }}
-          </button>
-        </div>
-
-        <span class="font-mono-num tabular-nums text-xs text-[var(--ink-muted)]">
-          出发 {{ itinerary.request.start_date }} · {{ itinerary.request.traveler_count }} 人
-        </span>
-      </div>
-
-      <!-- 气象预报条带 -->
-      <div v-if="itinerary.weather.length > 0" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <div
-          v-for="w in itinerary.weather"
-          :key="w.date"
-          class="flex items-start justify-between gap-2 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-subtle)]"
-        >
-          <div class="min-w-0 space-y-1">
-            <div class="flex items-center gap-2">
-              <CloudRain
-                v-if="w.is_rainy"
-                class="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
-                :stroke-width="1.5"
-                aria-hidden="true"
-              />
-              <Sun
-                v-else
-                class="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
-                :stroke-width="1.5"
-                aria-hidden="true"
-              />
-              <span class="font-mono-num tabular-nums text-[13px] font-medium text-[var(--ink-primary)]">
-                {{ w.date }}
-              </span>
-            </div>
-            <p class="text-[13px] text-[var(--ink-secondary)]">
-              {{ w.day_weather }} / {{ w.night_weather }} ·
-              <span class="font-mono-num tabular-nums text-[var(--ink-primary)]">
-                {{ w.night_temp }}°C – {{ w.day_temp }}°C
-              </span>
-            </p>
-            <p class="font-mono-num tabular-nums text-xs text-[var(--ink-muted)]">
-              降水 {{ w.precipitation_prob }}% · 适宜度 {{ Math.round(w.suitability_score) }}
-            </p>
-          </div>
-          <span
-            class="shrink-0 rounded-[4px] border px-2 py-0.5 text-xs font-medium"
-            :class="getWeatherConfidenceMeta(w.confidence).badgeClass"
-          >
-            {{ getWeatherConfidenceMeta(w.confidence).label }}
-          </span>
-        </div>
-      </div>
-
-      <!-- 约束告警列表 -->
-      <div v-if="itinerary.violations.length > 0" class="space-y-2" aria-label="行程约束提示">
-        <div
-          v-for="(violation, idx) in itinerary.violations"
-          :key="`${violation.code}-${idx}`"
-          class="flex items-start gap-3 rounded-[10px] border px-4 py-3 text-[13px]"
-          :class="
-            violation.severity === 'error'
-              ? 'border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)] text-[var(--semantic-danger)]'
-              : 'border-[var(--semantic-warn-border)] bg-[var(--semantic-warn-bg)] text-[var(--semantic-warn)]'
-          "
-        >
-          <AlertCircle
-            v-if="violation.severity === 'error'"
-            class="mt-0.5 h-4 w-4 shrink-0"
-            :stroke-width="1.5"
-            aria-hidden="true"
-          />
-          <AlertTriangle
-            v-else
-            class="mt-0.5 h-4 w-4 shrink-0"
-            :stroke-width="1.5"
-            aria-hidden="true"
-          />
-          <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap items-center gap-1.5 font-medium">
-              <span>{{ violation.severity === 'error' ? '冲突告警' : '提醒' }}</span>
-              <span v-if="violation.day_index" class="font-mono-num tabular-nums">
-                · Day {{ violation.day_index }}
-              </span>
-              <span v-if="violation.poi_name">· {{ violation.poi_name }}</span>
-            </div>
-            <p class="mt-0.5 leading-[1.6]">{{ violation.message }}</p>
-          </div>
-        </div>
-      </div>
-
-      <!-- 每日路书时间轴卡片（Moment #2） -->
-      <div class="space-y-4">
-        <article
-          v-for="day in visibleDays"
+      <!-- 横向书签日选择器 -->
+      <div
+        class="flex items-stretch gap-2 overflow-x-auto pb-1"
+        role="group"
+        aria-label="按天筛选行程"
+      >
+        <button
+          v-for="day in itinerary.days"
           :key="day.day_index"
-          class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-subtle)]"
+          type="button"
+          :data-day-tab="day.day_index"
+          class="journal-transition flex shrink-0 cursor-pointer flex-col items-start gap-0.5 border-b-2 px-3 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+          :class="
+            activeDay?.day_index === day.day_index
+              ? 'border-[var(--color-vermilion-600)] text-[var(--color-ink-900)]'
+              : 'border-transparent text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]'
+          "
+          @click="emit('select-day', day.day_index)"
         >
-          <header class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
-            <div class="flex flex-wrap items-center gap-2.5">
+          <div class="flex items-center gap-1.5">
+            <span
+              class="text-[13px]"
+              :class="
+                activeDay?.day_index === day.day_index
+                  ? 'font-serif-journal font-bold'
+                  : 'font-medium'
+              "
+            >
+              Day {{ day.day_index }}
+            </span>
+            <CloudRain
+              v-if="getDayWeather(day)?.is_rainy"
+              class="h-3.5 w-3.5 text-[var(--color-rain-500)]"
+              :stroke-width="1.5"
+              aria-hidden="true"
+            />
+            <Sun
+              v-else-if="getDayWeather(day)"
+              class="h-3.5 w-3.5 text-[var(--color-ochre-500)]"
+              :stroke-width="1.5"
+              aria-hidden="true"
+            />
+          </div>
+          <span class="font-mono-id text-[11px] text-[var(--color-ink-500)]">
+            {{ formatDayShortDate(day) }} {{ getWeekdayLabel(day) }}
+          </span>
+        </button>
+      </div>
+
+      <!-- 当日翻页内容 -->
+      <div
+        v-if="activeDay"
+        :key="`day-panel-${activeDay.day_index}`"
+        class="journal-animate-page space-y-4"
+      >
+        <!-- 日标题与等宽摘要 -->
+        <header class="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--color-paper-200)] pb-3">
+          <h3 class="font-serif-journal text-[22px] font-semibold leading-tight text-[var(--color-ink-900)]">
+            {{ activeDay.theme || `第 ${activeDay.day_index} 天` }}
+          </h3>
+          <span class="font-mono-id tabular-nums text-xs text-[var(--color-ink-500)]">
+            通勤 {{ activeDay.total_transit_min }} min · {{ formatDistance(activeDay.total_distance_m) }} · ¥{{ Math.round(activeDay.estimated_cost_cny) }}
+          </span>
+        </header>
+
+        <!-- 空日 -->
+        <div
+          v-if="activeDay.stops.length === 0"
+          class="flex flex-col items-center gap-2 rounded-[4px] border border-dashed border-[var(--color-paper-300)] py-8 text-center"
+        >
+          <p class="font-hand-journal text-sm text-[var(--color-ink-500)]">这一天还空着</p>
+        </div>
+
+        <!-- 竖向时间轴 -->
+        <ol v-else class="space-y-1">
+          <li
+            v-for="(stop, stopIdx) in activeDay.stops"
+            :key="`${activeDay.day_index}-${stop.poi.poi_id}-${stopIdx}`"
+          >
+            <!-- 站间通勤虚线 -->
+            <div
+              v-if="stop.transit_from_prev"
+              class="ml-[74px] flex flex-wrap items-center gap-2 border-l border-dashed border-[var(--color-paper-300)] py-2 pl-5 text-xs text-[var(--color-ink-500)]"
+            >
+              <Car
+                v-if="stop.transit_from_prev.mode === 'driving'"
+                class="h-3.5 w-3.5"
+                :stroke-width="1.5"
+                aria-hidden="true"
+              />
+              <Footprints
+                v-else-if="stop.transit_from_prev.mode === 'walking'"
+                class="h-3.5 w-3.5"
+                :stroke-width="1.5"
+                aria-hidden="true"
+              />
+              <Bus v-else class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
+              <span>{{ getTransportLabel(stop.transit_from_prev.mode) }}</span>
+              <span class="font-mono-id tabular-nums">
+                {{ stop.transit_from_prev.duration_min }} min · {{ formatDistance(stop.transit_from_prev.distance_m) }}
+              </span>
               <span
-                class="font-mono-num tabular-nums inline-flex h-6 items-center rounded-[6px] bg-[var(--ink-primary)] px-2 text-xs font-medium text-white"
+                v-if="stop.wait_minute > 0"
+                class="font-hand-journal text-[var(--color-ochre-500)]"
               >
-                Day {{ day.day_index }}
-              </span>
-              <h3 class="text-[15px] font-semibold text-[var(--ink-primary)]">
-                {{ day.theme || '行程安排' }}
-              </h3>
-              <span v-if="day.date" class="font-mono-num tabular-nums text-xs text-[var(--ink-muted)]">
-                {{ day.date }}
+                等待 {{ stop.wait_minute }} 分钟（未开门）
               </span>
             </div>
 
-            <div class="font-mono-num tabular-nums flex items-center gap-4 text-xs text-[var(--ink-secondary)]">
-              <span>通勤 {{ day.total_transit_min }} 分钟</span>
-              <span>{{ formatDistance(day.total_distance_m) }}</span>
-              <span class="font-medium text-[var(--ink-primary)]">
-                ¥{{ Math.round(day.estimated_cost_cny) }}
-              </span>
-            </div>
-          </header>
-
-          <ol class="mt-4 space-y-2">
-            <li v-for="(stop, stopIdx) in day.stops" :key="`${day.day_index}-${stop.poi.poi_id}-${stopIdx}`">
-              <!-- 上一段交通连接：制图虚线脊线 -->
-              <div
-                v-if="stop.transit_from_prev"
-                class="my-1 ml-3 flex items-center gap-2 border-l border-dashed border-[var(--border-strong)] py-1.5 pl-5 text-xs text-[var(--ink-muted)]"
-              >
-                <Car
-                  v-if="stop.transit_from_prev.mode === 'driving'"
-                  class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
-                  :stroke-width="1.5"
-                  aria-hidden="true"
-                />
-                <Footprints
-                  v-else-if="stop.transit_from_prev.mode === 'walking'"
-                  class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
-                  :stroke-width="1.5"
-                  aria-hidden="true"
-                />
-                <Bus
-                  v-else
-                  class="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
-                  :stroke-width="1.5"
-                  aria-hidden="true"
-                />
-                <span>{{ getTransportLabel(stop.transit_from_prev.mode) }}</span>
-                <span class="font-mono-num tabular-nums font-medium text-[var(--ink-secondary)]">
-                  {{ stop.transit_from_prev.duration_min }} 分钟
+            <!-- 站点行 -->
+            <button
+              type="button"
+              :data-poi-id="stop.poi.poi_id"
+              :data-selected="selectedPoiId === stop.poi.poi_id ? 'true' : 'false'"
+              :aria-current="selectedPoiId === stop.poi.poi_id ? 'true' : undefined"
+              class="journal-transition group flex w-full cursor-pointer items-stretch gap-3 rounded-[4px] border px-2 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+              :class="[
+                selectedPoiId === stop.poi.poi_id
+                  ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30'
+                  : 'border-transparent hover:border-[var(--color-paper-200)] hover:bg-[var(--color-paper-100)]/60',
+                getStopViolation(activeDay.day_index, stop.poi.name)?.severity === 'error'
+                  ? 'border-l-2 border-l-[var(--color-vermilion-600)]'
+                  : getStopViolation(activeDay.day_index, stop.poi.name)
+                    ? 'border-l-2 border-l-[var(--color-ochre-500)]'
+                    : '',
+              ]"
+              @click="emit('select-poi', stop.poi.poi_id, activeDay.day_index)"
+            >
+              <!-- 左列：到达 / 离开等宽时间 -->
+              <div class="font-mono-id tabular-nums flex w-14 shrink-0 flex-col justify-start pt-0.5 text-right">
+                <span class="text-sm font-medium leading-tight text-[var(--color-ink-900)]">
+                  {{ formatMinute(stop.arrival_minute) }}
                 </span>
-                <span class="font-mono-num tabular-nums">
-                  · {{ formatDistance(stop.transit_from_prev.distance_m) }}
+                <span class="mt-0.5 text-xs leading-tight text-[var(--color-ink-400)]">
+                  {{ formatMinute(stop.departure_minute) }}
                 </span>
               </div>
 
-              <!-- 站点卡片 -->
-              <button
-                type="button"
-                :data-poi-id="stop.poi.poi_id"
-                :data-selected="selectedPoiId === stop.poi.poi_id ? 'true' : 'false'"
-                :aria-current="selectedPoiId === stop.poi.poi_id ? 'true' : undefined"
-                class="ui-transition w-full cursor-pointer rounded-[10px] border p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                :class="
-                  selectedPoiId === stop.poi.poi_id
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]'
-                "
-                @click="emit('select-poi', stop.poi.poi_id, day.day_index)"
-              >
-                <div class="flex flex-wrap items-start justify-between gap-3">
-                  <div class="flex min-w-0 items-start gap-3">
-                    <span
-                      class="font-mono-num tabular-nums mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-medium text-white"
-                      :class="
-                        stop.meal_slot
-                          ? 'bg-[var(--map-meal)]'
-                          : stop.poi.category === 'hotel'
-                            ? 'bg-[var(--map-hotel)]'
-                            : 'bg-[var(--accent)]'
-                      "
-                    >
-                      {{ stopIdx + 1 }}
-                    </span>
+              <!-- 中线：1px 墨线贯穿 + 同款 PinIcon -->
+              <div class="relative flex w-7 shrink-0 flex-col items-center">
+                <span
+                  class="pointer-events-none absolute inset-y-[-10px] left-1/2 w-px -translate-x-1/2 bg-[var(--color-ink-700)]/35"
+                  aria-hidden="true"
+                />
+                <div class="relative z-10 bg-[var(--color-paper-50)] py-0.5">
+                  <PinIcon
+                    :type="getStopPinType(stop)"
+                    :label="getStopPinLabel(stop, stopIdx)"
+                    :selected="selectedPoiId === stop.poi.poi_id"
+                    size="sm"
+                  />
+                </div>
+              </div>
 
-                    <div class="min-w-0 space-y-1">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <span class="text-sm font-semibold text-[var(--ink-primary)]">
-                          {{ stop.poi.name }}
-                        </span>
-                        <span
-                          v-if="stop.meal_slot"
-                          class="rounded-[4px] border border-[var(--semantic-warn-border)] bg-[var(--semantic-warn-bg)] px-2 py-0.5 text-xs font-medium text-[var(--semantic-warn)]"
-                        >
-                          {{ stop.meal_slot === 'lunch' ? '午餐' : '晚餐' }}
-                        </span>
-                        <span
-                          v-else-if="stop.poi.category === 'hotel'"
-                          class="rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-raised)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
-                        >
-                          住宿
-                        </span>
-                        <span
-                          v-else
-                          class="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]"
-                        >
-                          {{ getCategoryLabel(stop.poi.category) }}
-                        </span>
-                      </div>
+              <!-- 右侧内容 -->
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex items-start justify-between gap-2">
+                  <span class="font-serif-journal line-clamp-2 text-base font-semibold leading-snug text-[var(--color-ink-900)]">
+                    {{ stop.poi.name }}
+                  </span>
 
-                      <p class="flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                        <MapPin class="h-3.5 w-3.5 shrink-0" :stroke-width="1.5" aria-hidden="true" />
-                        <span class="truncate">{{ stop.poi.address || stop.poi.city }}</span>
-                      </p>
-                    </div>
-                  </div>
-
-                  <!-- 右对齐等宽时刻与费用（Signature） -->
-                  <div class="font-mono-num tabular-nums shrink-0 text-right">
-                    <div class="text-[13px] font-medium text-[var(--ink-primary)]">
-                      {{ formatMinute(stop.arrival_minute) }} – {{ formatMinute(stop.departure_minute) }}
-                    </div>
-                    <div class="mt-0.5 text-xs text-[var(--ink-muted)]">
-                      <span v-if="stop.wait_minute > 0" class="mr-2 text-[var(--semantic-warn)]">
-                        候场 {{ stop.wait_minute }} 分钟
-                      </span>
-                      <span>
-                        {{
-                          stop.poi.estimated_cost_cny > 0
-                            ? `¥${Math.round(stop.poi.estimated_cost_cny)}`
-                            : '免费'
-                        }}
-                      </span>
-                    </div>
-                  </div>
+                  <span
+                    v-if="stop.meal_slot"
+                    class="stamp-surface font-hand-journal shrink-0 rounded-full border border-[var(--color-ochre-500)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-ink-900)]"
+                  >
+                    {{ stop.meal_slot === 'lunch' ? '午' : '晚' }}
+                  </span>
                 </div>
 
-                <p v-if="stop.notes" class="mt-2.5 pl-9 text-[13px] leading-[1.6] text-[var(--ink-secondary)]">
+                <div class="font-mono-id tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--color-ink-500)]">
+                  <span class="font-sans">{{ CATEGORY_LABELS[stop.poi.category] ?? '地点' }}</span>
+                  <span>·</span>
+                  <span class="inline-flex items-center gap-0.5">
+                    <Star class="h-3 w-3 text-[var(--color-ochre-500)]" :stroke-width="1.5" aria-hidden="true" />
+                    <span>{{ stop.poi.rating != null ? stop.poi.rating.toFixed(1) : '—' }}</span>
+                  </span>
+                  <span>·</span>
+                  <span>{{ stop.poi.suggested_duration_min }} min</span>
+                  <span v-if="stop.poi.estimated_cost_cny > 0">
+                    · ¥{{ Math.round(stop.poi.estimated_cost_cny) }}<span
+                      v-if="stop.poi.price_source === 'default_heuristic'"
+                      class="font-hand-journal ml-0.5"
+                    >约</span>
+                  </span>
+                </div>
+
+                <p v-if="stop.notes" class="font-hand-journal text-xs leading-relaxed text-[var(--color-ink-500)]">
                   {{ stop.notes }}
                 </p>
-              </button>
-            </li>
-          </ol>
-        </article>
+              </div>
+            </button>
+          </li>
+        </ol>
       </div>
 
-      <!-- 攻略摘要（移除 Sparkles 装饰，回归清爽文档排版） -->
+      <!-- 攻略摘要（底部日程带精简模式下跳过冗余长文渲染以保流畅） -->
       <section
-        v-if="itinerary.summary_markdown"
-        class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-subtle)]"
+        v-if="itinerary.summary_markdown && !props.compactInStrip"
+        class="border-t border-dashed border-[var(--color-paper-300)] pt-4"
         aria-label="行程攻略摘要"
       >
-        <h3 class="mb-3 text-sm font-semibold text-[var(--ink-primary)]">行程攻略摘要</h3>
+        <h3 class="font-serif-journal mb-2 text-sm font-semibold text-[var(--color-ink-900)]">
+          随行笔录
+        </h3>
         <SafeMarkdown :content="itinerary.summary_markdown" variant="compact" />
       </section>
 
-      <!-- 参考来源与小红书/抖音推荐摘要 -->
+      <!-- 参考来源 -->
       <section
-        v-if="safeSources.length > 0"
-        class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-subtle)]"
+        v-if="safeSources.length > 0 && !props.compactInStrip"
+        class="border-t border-dashed border-[var(--color-paper-300)] pt-4"
         aria-label="参考信息来源"
       >
-        <h3 class="mb-3 text-sm font-semibold text-[var(--ink-primary)]">
-          {{ hasSocialSource ? '小红书 / 抖音与攻略推荐摘要' : '参考信息来源' }}
+        <h3 class="font-serif-journal mb-2.5 text-sm font-semibold text-[var(--color-ink-900)]">
+          {{ hasSocialSource ? '小红书 / 抖音与攻略参考' : '参考来源' }}
         </h3>
-        <ul class="divide-y divide-[var(--border-hairline)] text-[13px]">
+        <ul class="space-y-2 text-xs">
           <li
             v-for="(src, idx) in safeSources"
             :key="`${src.title}-${idx}`"
-            class="space-y-1.5 py-3 first:pt-0 last:pb-0"
+            class="space-y-1 border-l-2 border-[var(--color-paper-300)] pl-3"
           >
             <div class="flex items-center justify-between gap-2">
               <div class="flex min-w-0 items-center gap-2">
                 <span
                   data-testid="source-platform-badge"
-                  class="shrink-0 rounded-[4px] border px-2 py-0.5 text-xs font-medium"
-                  :class="src.platformMeta.badgeClass"
+                  class="shrink-0 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-1.5 py-0.5 text-[11px] text-[var(--color-ink-700)]"
                 >
                   {{ src.platformMeta.label }}
                 </span>
@@ -491,21 +454,20 @@ function getCategoryLabel(category: POICategory): string {
                   :href="src.safeUrl"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="ui-transition inline-flex min-w-0 items-center gap-1 font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2 hover:text-[var(--accent-hover)]"
+                  referrerpolicy="no-referrer"
+                  class="inline-flex min-w-0 items-center gap-1 font-medium text-[var(--color-indigo-700)] underline underline-offset-2 hover:text-[var(--color-indigo-500)]"
                 >
                   <span class="truncate">{{ src.title }}</span>
-                  <ExternalLink class="h-3.5 w-3.5 shrink-0" :stroke-width="1.5" aria-hidden="true" />
+                  <ExternalLink class="h-3 w-3 shrink-0" :stroke-width="1.5" aria-hidden="true" />
                 </a>
-                <span v-else class="truncate text-[var(--ink-secondary)]">
-                  {{ src.title }}
-                </span>
+                <span v-else class="truncate text-[var(--color-ink-700)]">{{ src.title }}</span>
               </div>
-              <span v-if="!src.safeUrl" class="shrink-0 text-xs text-[var(--ink-muted)]">纯文本来源</span>
+              <span v-if="!src.safeUrl" class="shrink-0 text-[var(--color-ink-500)]">纯文本来源</span>
             </div>
             <p
               v-if="src.snippet"
               data-testid="source-snippet"
-              class="line-clamp-2 text-xs leading-[1.6] text-[var(--ink-secondary)]"
+              class="line-clamp-2 text-xs text-[var(--color-ink-500)]"
             >
               {{ src.snippet }}
             </p>

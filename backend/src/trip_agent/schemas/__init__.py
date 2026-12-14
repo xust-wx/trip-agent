@@ -1,6 +1,9 @@
 from trip_agent.schemas.models import (
     BaselineMetrics,
     BudgetScope,
+    ConflictMediationPayload,
+    ConflictOptionAction,
+    ConflictResolutionOption,
     ConstraintViolation,
     DateWindowOption,
     DayPlan,
@@ -37,6 +40,9 @@ from trip_agent.schemas.models import (
 __all__ = [
     "BaselineMetrics",
     "BudgetScope",
+    "ConflictMediationPayload",
+    "ConflictOptionAction",
+    "ConflictResolutionOption",
     "ConstraintViolation",
     "DateWindowOption",
     "DayPlan",

@@ -1,14 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-  AlertTriangle,
-  GitBranch,
-  Loader2,
-  Plus,
-  Trash2,
-  X,
-} from 'lucide-vue-next'
+import { ref, watch } from 'vue'
+import { MoreHorizontal } from 'lucide-vue-next'
 import type { TripStatus, TripSummaryDTO } from '../types/api'
+import Annotation from './ui/Annotation.vue'
+import Drawer from './ui/Drawer.vue'
+import InkButton from './ui/InkButton.vue'
+import Stamp from './ui/Stamp.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -30,35 +27,43 @@ const emit = defineEmits<{
   (e: 'new-trip'): void
 }>()
 
+const menuOpenId = ref<string | null>(null)
 const pendingDeleteId = ref<string | null>(null)
 
 watch(
   () => props.open,
   (isOpen) => {
     if (!isOpen) {
+      menuOpenId.value = null
       pendingDeleteId.value = null
     }
   },
 )
 
-function handleWindowKeydown(event: KeyboardEvent): void {
-  if (!props.open) return
-  if (event.key === 'Escape') {
-    if (pendingDeleteId.value) {
-      pendingDeleteId.value = null
-      return
-    }
-    emit('close')
-  }
+const STATUS_STAMP: Record<TripStatus, { label: string; tone: 'indigo' | 'ochre' | 'moss' | 'vermilion' | 'ink' }> = {
+  planning: { label: '规划中', tone: 'indigo' },
+  waiting_hitl: { label: '待确认', tone: 'ochre' },
+  completed: { label: '已完成', tone: 'moss' },
+  failed: { label: '失败', tone: 'vermilion' },
+  cancelled: { label: '已取消', tone: 'ink' },
 }
 
-onMounted(() => {
-  window.addEventListener('keydown', handleWindowKeydown)
-})
+function formatDate(ts: number): string {
+  if (!ts) return ''
+  const d = new Date(ts > 1e12 ? ts : ts * 1000)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
 
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleWindowKeydown)
-})
+function toggleMenu(threadId: string): void {
+  if (menuOpenId.value === threadId) {
+    menuOpenId.value = null
+    pendingDeleteId.value = null
+  } else {
+    menuOpenId.value = threadId
+    pendingDeleteId.value = null
+  }
+}
 
 function requestDelete(threadId: string): void {
   pendingDeleteId.value = threadId
@@ -66,218 +71,172 @@ function requestDelete(threadId: string): void {
 
 function cancelDelete(): void {
   pendingDeleteId.value = null
+  menuOpenId.value = null
 }
 
 function confirmDelete(threadId: string): void {
   pendingDeleteId.value = null
+  menuOpenId.value = null
   emit('delete-trip', threadId)
-}
-
-const STATUS_META: Record<TripStatus, { label: string; dotClass: string; textClass: string }> = {
-  planning: {
-    label: '规划中',
-    dotClass: 'bg-[var(--map-hotel)]',
-    textClass: 'text-[var(--ink-secondary)]',
-  },
-  waiting_hitl: {
-    label: '待确认',
-    dotClass: 'bg-[var(--semantic-warn)]',
-    textClass: 'text-[var(--semantic-warn)]',
-  },
-  completed: {
-    label: '已完成',
-    dotClass: 'bg-[var(--accent)]',
-    textClass: 'text-[var(--ink-secondary)]',
-  },
-  failed: {
-    label: '失败',
-    dotClass: 'bg-[var(--semantic-danger)]',
-    textClass: 'text-[var(--semantic-danger)]',
-  },
-  cancelled: {
-    label: '已取消',
-    dotClass: 'bg-[var(--ink-muted)]',
-    textClass: 'text-[var(--ink-muted)]',
-  },
-}
-
-function formatUpdatedAt(ts: number): string {
-  if (!ts) return ''
-  const date = new Date(ts > 1e12 ? ts : ts * 1000)
-  if (Number.isNaN(date.getTime())) return ''
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  const hour = String(date.getHours()).padStart(2, '0')
-  const minute = String(date.getMinutes()).padStart(2, '0')
-  return `${month}-${day} ${hour}:${minute}`
 }
 </script>
 
 <template>
-  <div
-    v-if="open"
-    class="fixed inset-0 z-50 flex justify-start"
-    role="dialog"
-    aria-modal="true"
+  <Drawer
+    :open="props.open"
+    title="旧车票 · 历史行程"
     aria-label="历史行程抽屉"
+    close-label="关闭历史行程抽屉"
+    @close="emit('close')"
   >
-    <div
-      class="ui-backdrop-in fixed inset-0 bg-[#1C1917]/30"
-      aria-hidden="true"
-      @click="emit('close')"
-    />
+    <template #header-actions>
+      <InkButton variant="primary" size="sm" @click="emit('new-trip')">
+        新建行程
+      </InkButton>
+    </template>
 
-    <aside
-      class="ui-drawer-left-in relative z-10 flex h-full w-full max-w-sm flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
-    >
-      <header class="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-6">
-        <h2 class="text-[15px] font-semibold text-[var(--ink-primary)]">历史行程记录</h2>
-
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            class="ui-transition ui-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--accent)] px-3 text-xs font-medium text-white hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            @click="emit('new-trip')"
-          >
-            <Plus class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
-            <span>新建</span>
-          </button>
-
-          <button
-            type="button"
-            aria-label="关闭历史行程抽屉"
-            class="ui-transition inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] text-[var(--ink-muted)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            @click="emit('close')"
-          >
-            <X class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
-          </button>
-        </div>
-      </header>
-
-      <div
+    <div class="space-y-4 p-5">
+      <Annotation
         v-if="error"
         data-testid="history-error-alert"
+        tone="error"
         role="alert"
-        class="mx-4 mt-4 flex items-start gap-2.5 rounded-[8px] border border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-bg)] px-3 py-2.5 text-xs text-[var(--semantic-danger)]"
       >
-        <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" :stroke-width="1.5" aria-hidden="true" />
-        <p class="leading-[1.6]">{{ error }}</p>
+        {{ error }}
+      </Annotation>
+
+      <!-- 静态纸条加载骨架（不使用 shimmer） -->
+      <div v-if="loading && trips.length === 0" class="space-y-3" aria-label="正在加载历史行程">
+        <div
+          v-for="n in 3"
+          :key="n"
+          class="h-20 rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-100)]"
+        />
       </div>
 
-      <div class="flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-4">
-        <div
-          v-if="loading && trips.length === 0"
-          class="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--ink-secondary)]"
-        >
-          <Loader2 class="h-5 w-5 animate-spin text-[var(--accent)]" :stroke-width="1.5" aria-hidden="true" />
-          <span>正在加载历史行程…</span>
-        </div>
+      <!-- 线稿旅行箱空态 -->
+      <div
+        v-else-if="trips.length === 0"
+        class="flex flex-col items-center justify-center rounded-[4px] border border-dashed border-[var(--color-paper-300)] px-5 py-12 text-center"
+      >
+        <svg class="mb-3 h-12 w-12 text-[var(--color-ink-500)]" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <rect x="8" y="14" width="32" height="24" rx="2" stroke="currentColor" stroke-width="1.5" />
+          <path d="M18 14v-3a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v3" stroke="currentColor" stroke-width="1.5" />
+          <line x1="16" y1="14" x2="16" y2="38" stroke="#D6CBB0" stroke-width="1.5" />
+          <line x1="32" y1="14" x2="32" y2="38" stroke="#D6CBB0" stroke-width="1.5" />
+        </svg>
+        <p class="font-hand-journal text-sm text-[var(--color-ink-700)]">
+          还没有行程，去规划第一趟吧
+        </p>
+      </div>
 
-        <div
-          v-else-if="trips.length === 0"
-          class="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-10 text-center text-[13px] text-[var(--ink-secondary)]"
-        >
-          暂无历史行程记录，在左侧发送一段需求即可开启规划。
-        </div>
-
-        <ul v-else class="space-y-2">
-          <li v-for="trip in trips" :key="trip.thread_id">
-            <div
-              data-testid="history-trip-item"
-              class="ui-transition group relative flex items-start gap-2 rounded-[12px] border p-4"
-              :class="
-                trip.thread_id === activeThreadId
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                  : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
-              "
-            >
+      <!-- 旧车票/票根列表 -->
+      <ul v-else class="space-y-3">
+        <li v-for="trip in trips" :key="trip.thread_id">
+          <div
+            data-testid="history-trip-item"
+            class="journal-transition rounded-[4px] border p-3.5"
+            :class="
+              trip.thread_id === activeThreadId
+                ? 'paper-double-border bg-[var(--color-paper-100)]'
+                : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)] hover:bg-[var(--color-paper-100)]/60'
+            "
+          >
+            <div class="flex items-start justify-between gap-2">
               <button
                 type="button"
                 data-testid="history-trip-select-btn"
-                class="flex min-w-0 flex-1 cursor-pointer flex-col gap-2 rounded-[6px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                class="min-w-0 flex-1 cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
                 @click="emit('select-trip', trip.thread_id)"
               >
-                <p class="w-full truncate text-sm font-semibold text-[var(--ink-primary)]">
-                  {{ trip.title || trip.destination || '未命名行程' }}
-                </p>
-
-                <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-                  <span
-                    class="inline-flex items-center gap-1.5 font-medium"
-                    :class="STATUS_META[trip.status]?.textClass ?? STATUS_META.cancelled.textClass"
-                  >
-                    <span
-                      class="h-1.5 w-1.5 rounded-full"
-                      :class="STATUS_META[trip.status]?.dotClass ?? STATUS_META.cancelled.dotClass"
-                      aria-hidden="true"
-                    />
-                    <span>{{ STATUS_META[trip.status]?.label ?? trip.status }}</span>
+                <div class="flex items-baseline justify-between gap-2">
+                  <span class="font-serif-journal truncate text-lg font-semibold text-[var(--color-ink-900)]">
+                    {{ trip.destination || trip.title || '未名手账' }}
                   </span>
-
-                  <span v-if="trip.destination" class="text-[var(--ink-secondary)]">
-                    {{ trip.destination }}
-                  </span>
-
-                  <span
-                    v-if="trip.has_itinerary"
-                    class="rounded-[4px] bg-[var(--bg-raised)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]"
-                  >
-                    已生成攻略
-                  </span>
-
-                  <span
-                    v-if="trip.parent_thread_id"
-                    class="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]"
-                    :title="`派生自会话 ${trip.parent_thread_id}`"
-                  >
-                    <GitBranch class="h-3 w-3 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
-                    <span>重开派生</span>
+                  <span class="font-mono-id tabular-nums shrink-0 text-xs text-[var(--color-ink-500)]">
+                    {{ formatDate(trip.updated_at) }}
                   </span>
                 </div>
 
-                <div class="font-mono-id flex w-full items-center justify-between text-xs text-[var(--ink-muted)]">
-                  <span class="truncate">{{ trip.thread_id.slice(0, 12) }}</span>
-                  <span class="tabular-nums shrink-0">{{ formatUpdatedAt(trip.updated_at) }}</span>
+                <p v-if="trip.title && trip.destination" class="mt-0.5 truncate text-xs text-[var(--color-ink-700)]">
+                  {{ trip.title }}
+                </p>
+
+                <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                  <Stamp
+                    :text="STATUS_STAMP[trip.status]?.label ?? trip.status"
+                    :tone="STATUS_STAMP[trip.status]?.tone ?? 'ink'"
+                    :rotate="-2"
+                  />
+                  <span
+                    v-if="trip.parent_thread_id"
+                    class="font-hand-journal text-xs text-[var(--color-indigo-700)]"
+                  >
+                    重开派生
+                  </span>
+                  <span class="font-mono-id ml-auto text-[11px] text-[var(--color-ink-400)]">
+                    {{ trip.thread_id.slice(0, 10) }}
+                  </span>
                 </div>
               </button>
 
+              <!-- ⋯ 菜单触发器 -->
+              <button
+                type="button"
+                aria-label="更多操作"
+                class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-[var(--color-ink-500)] hover:bg-[var(--color-paper-200)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+                @click="toggleMenu(trip.thread_id)"
+              >
+                <MoreHorizontal class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <!-- 就地展开菜单与级联删除二次确认 -->
+            <div
+              v-if="menuOpenId === trip.thread_id"
+              class="ticket-perforation mt-3 pt-2.5"
+            >
               <div
                 v-if="pendingDeleteId === trip.thread_id"
                 data-testid="history-delete-confirm-bar"
-                class="flex shrink-0 items-center gap-1.5"
+                class="space-y-2"
               >
-                <button
-                  type="button"
-                  data-testid="history-delete-confirm-btn"
-                  class="ui-transition ui-press h-7 cursor-pointer rounded-[6px] bg-[var(--semantic-danger)] px-2 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--semantic-danger)]"
-                  @click="confirmDelete(trip.thread_id)"
-                >
-                  确认删除
-                </button>
-                <button
-                  type="button"
-                  data-testid="history-delete-cancel-btn"
-                  class="ui-transition h-7 cursor-pointer rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-raised)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                  @click="cancelDelete"
-                >
-                  取消
-                </button>
+                <p class="text-xs text-[var(--color-vermilion-600)]">
+                  将级联删除该行程的所有记录与追踪，确认继续？
+                </p>
+                <div class="flex items-center justify-end gap-2">
+                  <InkButton
+                    size="sm"
+                    data-testid="history-delete-cancel-btn"
+                    @click="cancelDelete"
+                  >
+                    取消
+                  </InkButton>
+                  <InkButton
+                    variant="primary"
+                    size="sm"
+                    data-testid="history-delete-confirm-btn"
+                    @click="confirmDelete(trip.thread_id)"
+                  >
+                    确认删除
+                  </InkButton>
+                </div>
               </div>
 
-              <button
-                v-else
-                type="button"
-                data-testid="history-delete-btn"
-                aria-label="删除行程"
-                class="ui-transition inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ink-muted)] hover:bg-[var(--semantic-danger-bg)] hover:text-[var(--semantic-danger)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--semantic-danger)]"
-                @click="requestDelete(trip.thread_id)"
-              >
-                <Trash2 class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
-              </button>
+              <div v-else class="flex justify-end">
+                <InkButton
+                  variant="danger"
+                  size="sm"
+                  data-testid="history-delete-btn"
+                  @click="requestDelete(trip.thread_id)"
+                >
+                  删除该行程
+                </InkButton>
+              </div>
             </div>
-          </li>
-        </ul>
-      </div>
-    </aside>
-  </div>
+          </div>
+        </li>
+      </ul>
+    </div>
+  </Drawer>
 </template>

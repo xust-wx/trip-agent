@@ -1,251 +1,270 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import {
-  Activity,
-  History,
-  Loader2,
-  Plus,
-  SlidersHorizontal,
-} from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { Activity, BookOpen, Menu, SlidersHorizontal, X } from 'lucide-vue-next'
 import type { HealthResponse } from '../types/api'
 
-interface ModeCapsule {
+interface ModeStamp {
   key: string
   label: string
-  mode: string
-  isMock: boolean
+  statusText: string
+  kind: 'live' | 'mock' | 'unknown'
 }
 
-const props = defineProps<{
-  tripTitle: string
-  destination: string | null
-  health: HealthResponse | null
-  mobilePane: 'copilot' | 'workspace'
-  isStreaming: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    tripTitle: string
+    health: HealthResponse | null
+    isStreaming: boolean
+    backendUnreachable?: boolean
+    reconnectAttempt?: number
+    maxReconnectAttempts?: number
+  }>(),
+  {
+    backendUnreachable: false,
+    reconnectAttempt: 0,
+    maxReconnectAttempts: 3,
+  },
+)
 
 const emit = defineEmits<{
   (e: 'open-history'): void
   (e: 'open-preferences'): void
   (e: 'open-traces'): void
   (e: 'new-trip'): void
-  (e: 'update:mobilePane', pane: 'copilot' | 'workspace'): void
 }>()
 
-const SERVICE_CAPSULE_LABELS: ReadonlyArray<{ key: string; label: string }> = [
+const mobileMenuOpen = ref<boolean>(false)
+const showCacheTooltip = ref<boolean>(false)
+
+const SERVICE_DEFS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'llm', label: 'LLM' },
-  { key: 'amap', label: '高德' },
+  { key: 'amap', label: '地图' },
   { key: 'weather', label: '天气' },
   { key: 'search', label: '搜索' },
 ]
 
-const modeCapsules = computed<ModeCapsule[]>(() => {
+const modeStamps = computed<ModeStamp[]>(() => {
   const modes = props.health?.modes
-  if (!modes) {
-    return []
-  }
-  return SERVICE_CAPSULE_LABELS.map((item) => {
-    const raw = (modes[item.key] ?? 'unknown').toLowerCase()
-    const isMock = raw === 'mock' || raw.includes('mock')
+  if (!modes) return []
+  return SERVICE_DEFS.map((item) => {
+    const raw = (modes[item.key] ?? '').toLowerCase().trim()
+    if (!raw) {
+      return { key: item.key, label: item.label, statusText: '未知', kind: 'unknown' }
+    }
+    if (raw === 'mock' || raw.includes('mock')) {
+      return { key: item.key, label: item.label, statusText: '模拟', kind: 'mock' }
+    }
+    return { key: item.key, label: item.label, statusText: '实时', kind: 'live' }
+  })
+})
+
+const cacheStatsRows = computed<Array<{ service: string; rateText: string }>>(() => {
+  const stats = props.health?.cache_stats
+  if (!stats) return []
+  return Object.entries(stats).map(([service, val]) => {
+    const pct = Number.isFinite(val.hit_rate) ? `${Math.round(val.hit_rate * 100)}%` : '—'
     return {
-      key: item.key,
-      label: item.label,
-      mode: isMock ? 'Mock' : raw === 'live' ? '实时' : raw,
-      isMock,
+      service,
+      rateText: `${pct} (${val.hits}/${val.total})`,
     }
   })
 })
 
-const hasMockMode = computed<boolean>(() => {
-  const modes = props.health?.modes
-  if (!modes) {
-    return false
-  }
-  return Object.values(modes).some((val) => {
-    if (!val) return false
-    const normalized = val.toLowerCase()
-    return normalized === 'mock' || normalized.includes('mock')
-  })
-})
-
-const modeSummaryTooltip = computed<string>(() =>
-  modeCapsules.value.map((cap) => `${cap.label}: ${cap.mode}`).join(' · '),
-)
+function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-traces'): void {
+  mobileMenuOpen.value = false
+  if (action === 'open-history') emit('open-history')
+  else if (action === 'open-preferences') emit('open-preferences')
+  else emit('open-traces')
+}
 </script>
 
 <template>
-  <header
-    class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 text-[var(--ink-primary)] lg:h-14 lg:flex-nowrap lg:px-6 lg:py-0"
-  >
-    <!-- 品牌与当前行程上下文 -->
-    <div class="flex min-w-0 flex-1 items-center gap-3">
-      <div class="flex shrink-0 items-center gap-2">
-        <!-- 平涂单色制图路线徽标 -->
-        <svg
-          class="h-6 w-6 shrink-0 text-[var(--accent)]"
-          viewBox="0 0 24 24"
-          fill="none"
+  <header class="relative z-40 shrink-0 bg-[var(--color-paper-50)]">
+    <!-- ① 顶部书脊（高 44px） -->
+    <div
+      class="flex h-11 items-center justify-between gap-3 border-b border-[var(--color-paper-200)] px-4 lg:px-5"
+    >
+      <!-- 左 Logo：字标 "旅程簿" + 朱砂小印章 -->
+      <button
+        type="button"
+        class="flex shrink-0 cursor-pointer items-center gap-2 rounded-[2px] py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+        title="返回封面 / 新建行程"
+        @click="emit('new-trip')"
+      >
+        <span class="font-serif-journal text-base font-bold tracking-tight text-[var(--color-ink-900)]">
+          旅程簿
+        </span>
+        <span
+          class="stamp-surface font-hand-journal inline-flex h-5 w-5 -rotate-3 items-center justify-center rounded-full border border-[var(--color-vermilion-600)] text-[11px] font-medium leading-none text-[var(--color-vermilion-600)]"
           aria-hidden="true"
         >
-          <rect
-            x="2.25"
-            y="2.25"
-            width="19.5"
-            height="19.5"
-            rx="5.5"
-            stroke="currentColor"
-            stroke-width="1.5"
-          />
-          <path
-            d="M7 16.5L10.5 11L14 13.5L17 7.5"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <circle cx="7" cy="16.5" r="1.5" fill="currentColor" />
-          <circle cx="17" cy="7.5" r="1.5" fill="currentColor" />
-        </svg>
-        <span class="hidden whitespace-nowrap text-base font-semibold leading-none text-[var(--ink-primary)] sm:inline">
-          TripAgent
+          行
         </span>
-      </div>
+      </button>
 
-      <span class="h-4 w-px shrink-0 bg-[var(--border-strong)]" aria-hidden="true" />
+      <!-- 中部：当前行程标题（仅展示） -->
+      <h1
+        class="font-serif-journal min-w-0 flex-1 truncate text-center text-sm font-semibold text-[var(--color-ink-700)]"
+      >
+        {{ props.tripTitle || '未名手账' }}
+      </h1>
 
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <h1 class="min-w-0 truncate text-sm font-medium text-[var(--ink-primary)]">
-          {{ tripTitle || '新行程规划' }}
-        </h1>
-        <span
-          v-if="destination"
-          class="inline-flex shrink-0 items-center whitespace-nowrap rounded-[6px] bg-[var(--bg-raised)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+      <!-- 右侧：三个入口按钮 + 四个小印章式服务模式徽标 -->
+      <div class="flex shrink-0 items-center gap-1 md:gap-2">
+        <nav class="hidden items-center gap-1 md:flex" aria-label="工作台工具栏">
+          <button
+            type="button"
+            aria-label="历史行程"
+            class="journal-transition inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[2px] px-2 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            @click="emit('open-history')"
+          >
+            <BookOpen class="h-3.5 w-3.5 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
+            <span>历史</span>
+          </button>
+
+          <button
+            type="button"
+            aria-label="偏好设置"
+            class="journal-transition inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[2px] px-2 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            @click="emit('open-preferences')"
+          >
+            <SlidersHorizontal
+              class="h-3.5 w-3.5 text-[var(--color-ink-500)]"
+              :stroke-width="1.5"
+              aria-hidden="true"
+            />
+            <span>偏好</span>
+          </button>
+
+          <button
+            type="button"
+            aria-label="运行观测"
+            class="journal-transition inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[2px] px-2 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            @click="emit('open-traces')"
+          >
+            <Activity class="h-3.5 w-3.5 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
+            <span>追踪</span>
+          </button>
+        </nav>
+
+        <!-- 服务模式小印章徽标（hover/focus 显示缓存命中率 tooltip） -->
+        <div
+          v-if="modeStamps.length > 0"
+          class="relative hidden items-center gap-1 border-l border-[var(--color-paper-200)] pl-2 lg:flex"
+          aria-label="数据源运行模式"
+          tabindex="0"
+          @mouseenter="showCacheTooltip = true"
+          @mouseleave="showCacheTooltip = false"
+          @focus="showCacheTooltip = true"
+          @blur="showCacheTooltip = false"
         >
-          {{ destination }}
-        </span>
-        <span
-          v-if="isStreaming"
-          class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[var(--accent)]"
+          <span
+            v-for="stamp in modeStamps"
+            :key="stamp.key"
+            class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none"
+            :class="
+              stamp.kind === 'mock'
+                ? 'border-dashed border-[var(--color-ochre-500)] text-[var(--color-ink-700)]'
+                : stamp.kind === 'live'
+                  ? 'border-solid border-[var(--color-moss-600)] text-[var(--color-moss-600)]'
+                  : 'border-solid border-[var(--color-paper-300)] text-[var(--color-ink-500)]'
+            "
+          >
+            <span>{{ stamp.label }}</span>
+            <span>{{ stamp.statusText }}</span>
+          </span>
+
+          <!-- Cache stats tooltip -->
+          <div
+            v-if="showCacheTooltip && cacheStatsRows.length > 0"
+            role="tooltip"
+            class="paper-shadow absolute top-full right-0 z-50 mt-2 w-52 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-2.5 text-xs text-[var(--color-ink-700)]"
+          >
+            <p class="mb-1.5 font-medium text-[var(--color-ink-900)]">缓存命中率</p>
+            <ul class="space-y-1">
+              <li
+                v-for="row in cacheStatsRows"
+                :key="row.service"
+                class="font-mono-id flex items-center justify-between text-xs"
+              >
+                <span class="text-[var(--color-ink-500)]">{{ row.service }}</span>
+                <span>{{ row.rateText }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- 手机端菜单按钮 -->
+        <button
+          type="button"
+          aria-label="打开导航菜单"
+          class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[2px] text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] md:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+          @click="mobileMenuOpen = !mobileMenuOpen"
         >
-          <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="1.5" aria-hidden="true" />
-          <span>规划执行中</span>
-        </span>
+          <X v-if="mobileMenuOpen" class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
+          <Menu v-else class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
+        </button>
       </div>
     </div>
 
-    <!-- 运行状态、移动端切换与操作组 -->
-    <div class="flex shrink-0 items-center gap-3 whitespace-nowrap">
-      <!-- 克制的数据源运行模式状态栏 -->
-      <div
-        v-if="modeCapsules.length > 0"
-        class="hidden shrink-0 items-center gap-3 md:flex"
-        aria-label="数据源运行模式"
-      >
-        <span
-          :title="modeSummaryTooltip"
-          class="inline-flex shrink-0 items-center gap-2 text-xs font-medium"
-          :class="hasMockMode ? 'text-[var(--semantic-warn)]' : 'text-[var(--ink-secondary)]'"
-        >
-          <span
-            class="h-1.5 w-1.5 rounded-full"
-            :class="hasMockMode ? 'bg-[var(--semantic-warn)]' : 'bg-[var(--accent)]'"
-            aria-hidden="true"
-          />
-          <span>{{ hasMockMode ? '离线 Mock 模式' : '实时在线模式' }}</span>
-        </span>
-
-        <div
-          class="hidden items-center gap-2 border-l border-[var(--border-hairline)] pl-3 font-mono-num text-xs text-[var(--ink-muted)] xl:inline-flex"
-        >
-          <span
-            v-for="cap in modeCapsules"
-            :key="cap.key"
-            class="inline-flex items-center gap-1"
-            :class="cap.isMock ? 'text-[var(--semantic-warn)]' : 'text-[var(--ink-muted)]'"
-          >
-            <span>{{ cap.label }}</span>
-            <span>{{ cap.mode }}</span>
-          </span>
-        </div>
-      </div>
-
-      <!-- 移动端双栏切换 -->
-      <div
-        class="inline-flex shrink-0 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-raised)] p-0.5 lg:hidden"
-        role="group"
-        aria-label="视图切换"
-      >
+    <!-- 手机端折叠菜单 -->
+    <div
+      v-if="mobileMenuOpen"
+      class="paper-shadow absolute inset-x-0 top-11 z-50 border-b border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3 md:hidden"
+    >
+      <div class="flex items-center justify-around gap-2">
         <button
           type="button"
-          class="ui-transition cursor-pointer rounded-[6px] px-3 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-          :class="
-            mobilePane === 'copilot'
-              ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-subtle)]'
-              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-          "
-          @click="emit('update:mobilePane', 'copilot')"
+          class="inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+          @click="handleMobileAction('open-history')"
         >
-          对话协同
+          <BookOpen class="h-4 w-4 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
+          <span>历史</span>
         </button>
         <button
           type="button"
-          class="ui-transition cursor-pointer rounded-[6px] px-3 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-          :class="
-            mobilePane === 'workspace'
-              ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-subtle)]'
-              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-          "
-          @click="emit('update:mobilePane', 'workspace')"
+          class="inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+          @click="handleMobileAction('open-preferences')"
         >
-          行程画布
+          <SlidersHorizontal class="h-4 w-4 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
+          <span>偏好</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+          @click="handleMobileAction('open-traces')"
+        >
+          <Activity class="h-4 w-4 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
+          <span>追踪</span>
         </button>
       </div>
+    </div>
 
-      <!-- 静谧工具操作组 -->
-      <div class="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          aria-label="历史行程"
-          class="ui-transition ui-press inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[8px] px-3 text-[13px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-          @click="emit('open-history')"
-        >
-          <History class="h-4 w-4 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
-          <span class="hidden sm:inline">历史行程</span>
-        </button>
+    <!-- 流式执行 2px 墨线不定长游走条 -->
+    <div
+      v-if="props.isStreaming"
+      class="relative h-0.5 w-full overflow-hidden bg-[var(--color-paper-200)]"
+      aria-hidden="true"
+    >
+      <div class="journal-animate-ink-bar h-full w-1/2 bg-[var(--color-ink-900)]" />
+    </div>
 
-        <button
-          type="button"
-          aria-label="偏好设置"
-          class="ui-transition ui-press inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[8px] px-3 text-[13px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-          @click="emit('open-preferences')"
-        >
-          <SlidersHorizontal
-            class="h-4 w-4 text-[var(--ink-muted)]"
-            :stroke-width="1.5"
-            aria-hidden="true"
-          />
-          <span class="hidden sm:inline">偏好设置</span>
-        </button>
+    <!-- 后端不可达提示条（28px 赭黄） -->
+    <div
+      v-if="props.backendUnreachable"
+      role="status"
+      class="flex h-7 items-center justify-center border-b border-[var(--color-paper-200)] bg-[#F7ECD6] px-4 text-xs font-medium text-[var(--color-ink-900)]"
+    >
+      后端未连接，正在重试
+    </div>
 
-        <button
-          type="button"
-          aria-label="运行观测"
-          class="ui-transition ui-press inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[8px] px-3 text-[13px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-          @click="emit('open-traces')"
-        >
-          <Activity class="h-4 w-4 text-[var(--ink-muted)]" :stroke-width="1.5" aria-hidden="true" />
-          <span class="hidden sm:inline">运行观测</span>
-        </button>
-
-        <button
-          type="button"
-          class="ui-transition ui-press ml-1 inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[8px] bg-[var(--accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2"
-          @click="emit('new-trip')"
-        >
-          <Plus class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
-          <span>新建行程</span>
-        </button>
-      </div>
+    <!-- 断线重连提示 -->
+    <div
+      v-else-if="props.reconnectAttempt > 0"
+      role="status"
+      class="flex h-7 items-center justify-center border-b border-[var(--color-paper-200)] bg-[var(--color-paper-100)] px-4 text-xs text-[var(--color-ink-700)]"
+    >
+      连接中断，正在补全（第 {{ props.reconnectAttempt }}/{{ props.maxReconnectAttempts }} 次）
     </div>
   </header>
 </template>

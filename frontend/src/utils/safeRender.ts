@@ -263,11 +263,171 @@ export interface HotelLinks {
   bookingUrl: string | null
 }
 
+export interface ResolveHotelLinksOptions {
+  checkIn?: string
+  checkOut?: string
+}
+
+const CTRIP_CITY_IDS: Record<string, number> = {
+  北京: 1,
+  上海: 2,
+  天津: 3,
+  重庆: 4,
+  哈尔滨: 5,
+  大连: 6,
+  青岛: 7,
+  西安: 10,
+  敦煌: 11,
+  南京: 12,
+  无锡: 13,
+  苏州: 14,
+  扬州: 15,
+  镇江: 16,
+  杭州: 17,
+  舟山: 19,
+  绍兴: 22,
+  黄山: 23,
+  厦门: 25,
+  张家界: 27,
+  成都: 28,
+  深圳: 30,
+  珠海: 31,
+  广州: 32,
+  桂林: 33,
+  昆明: 34,
+  西双版纳: 35,
+  大理: 36,
+  丽江: 37,
+  贵阳: 38,
+  乌鲁木齐: 39,
+  拉萨: 41,
+  海口: 42,
+  三亚: 43,
+  香港: 58,
+  澳门: 59,
+  银川: 99,
+  兰州: 100,
+  呼和浩特: 103,
+  太原: 105,
+  西宁: 124,
+  大同: 136,
+  济南: 144,
+  长春: 158,
+  吉林: 159,
+  威海: 179,
+  北海: 189,
+  长沙: 206,
+  常州: 213,
+  潮州: 215,
+  东莞: 223,
+  佛山: 251,
+  福州: 258,
+  合肥: 278,
+  惠州: 299,
+  金华: 308,
+  洛阳: 350,
+  开封: 351,
+  宁波: 375,
+  南昌: 376,
+  南宁: 380,
+  泉州: 406,
+  汕头: 447,
+  沈阳: 451,
+  武汉: 477,
+  温州: 491,
+  延吉: 523,
+  烟台: 533,
+  义乌: 536,
+  郑州: 559,
+  嘉兴: 571,
+  台州: 578,
+  台北: 617,
+  香格里拉: 648,
+  阳朔: 702,
+}
+
+const AUTONOMOUS_PREFECTURE_ALIASES: Record<string, string> = {
+  大理白族自治州: '大理',
+  西双版纳傣族自治州: '西双版纳',
+  迪庆藏族自治州: '香格里拉',
+  延边朝鲜族自治州: '延吉',
+  湘西土家族苗族自治州: '凤凰',
+  阿坝藏族羌族自治州: '九寨沟',
+}
+
+function normalizeCtripCityKey(city: string): string {
+  const clean = (city || '').trim()
+  if (AUTONOMOUS_PREFECTURE_ALIASES[clean]) {
+    return AUTONOMOUS_PREFECTURE_ALIASES[clean]
+  }
+  for (const suffix of ['特别行政区', '自治州', '地区', '市']) {
+    if (clean.length > suffix.length && clean.endsWith(suffix)) {
+      const trimmed = clean.slice(0, -suffix.length)
+      return AUTONOMOUS_PREFECTURE_ALIASES[trimmed] ?? trimmed
+    }
+  }
+  return clean
+}
+
+export function buildCtripHotelUrl(
+  city: string,
+  name: string,
+  options?: ResolveHotelLinksOptions,
+): string | null {
+  const cleanName = (name || '').trim()
+  if (!cleanName) return null
+  const cleanCity = normalizeCtripCityKey(city)
+  const params = new URLSearchParams()
+  const cityId = CTRIP_CITY_IDS[cleanCity]
+  if (cityId !== undefined) {
+    params.set('city', String(cityId))
+  } else if (cleanCity) {
+    params.set('cityName', cleanCity)
+  }
+  params.set('keyword', cleanName)
+  const checkIn = options?.checkIn?.trim()
+  const checkOut = options?.checkOut?.trim()
+  if (checkIn && /^\d{4}-\d{2}-\d{2}$/.test(checkIn)) {
+    params.set('checkin', checkIn)
+  }
+  if (checkOut && /^\d{4}-\d{2}-\d{2}$/.test(checkOut)) {
+    params.set('checkout', checkOut)
+  }
+  return sanitizeExternalUrl(`https://hotels.ctrip.com/hotels/list?${params.toString()}`)
+}
+
+function upgradeCtripUrlIfNeeded(
+  providedBooking: string | null,
+  city: string,
+  name: string,
+  options?: ResolveHotelLinksOptions,
+): string | null {
+  const built = buildCtripHotelUrl(city, name, options)
+  if (!providedBooking) return built
+  try {
+    const parsed = new URL(providedBooking)
+    if (parsed.hostname.endsWith('ctrip.com') && parsed.pathname.includes('/hotels/list')) {
+      const hasCityParam = parsed.searchParams.has('city') || parsed.searchParams.has('cityName')
+      const needsDates =
+        Boolean(options?.checkIn || options?.checkOut) &&
+        !parsed.searchParams.has('checkin') &&
+        !parsed.searchParams.has('checkout')
+      if (!hasCityParam || needsDates) {
+        return built ?? providedBooking
+      }
+    }
+  } catch {
+    return built ?? providedBooking
+  }
+  return providedBooking
+}
+
 /**
  * 统一解析酒店的高德地图详情/检索外链与携程实时查价搜索外链，全部通过 sanitizeExternalUrl 协议校验。
  */
 export function resolveHotelLinks(
   hotel: Pick<GroundedPOI, 'poi_id' | 'name' | 'city' | 'source' | 'detail_url' | 'booking_url'>,
+  options?: ResolveHotelLinksOptions,
 ): HotelLinks {
   const cleanName = (hotel.name || '').trim()
   const cleanCity = (hotel.city || '').trim().replace(/市$/, '')
@@ -286,13 +446,9 @@ export function resolveHotelLinks(
     )
   }
 
-  const fallbackBooking = query
-    ? sanitizeExternalUrl(`https://hotels.ctrip.com/hotels/list?keyword=${encodeURIComponent(query)}`)
-    : null
-
   return {
     amapUrl: providedDetail ?? fallbackDetail,
-    bookingUrl: providedBooking ?? fallbackBooking,
+    bookingUrl: upgradeCtripUrlIfNeeded(providedBooking, cleanCity, cleanName, options),
   }
 }
 

@@ -58,9 +58,9 @@ class ChatStreamRequest(BaseModel):
 
 
 class ResumeStreamRequest(BaseModel):
-    """HITL #1 / #2 恢复请求体，兼容结构化确认与自然语言修订。"""
+    """HITL #1 / #2 / 冲突调解恢复请求体，兼容结构化确认与自然语言修订。"""
 
-    action: Literal["confirm", "revise"] = "confirm"
+    action: Literal["confirm", "revise", "select_option", "keep_as_is", "custom"] = "confirm"
     destination: str | None = Field(default=None, max_length=64)
     start_date: str | None = Field(default=None, max_length=32)
     days: int | None = Field(default=None, ge=1, le=14)
@@ -70,6 +70,7 @@ class ResumeStreamRequest(BaseModel):
     selected_hotel_id: str | None = Field(default=None, max_length=128)
     custom_hotel: str | None = Field(default=None, max_length=128)
     dietary_restrictions: list[str] | None = Field(default=None, max_length=20)
+    option_id: str | None = Field(default=None, max_length=64)
     message: str | None = Field(default=None, max_length=2000)
 
     @field_validator("selected_poi_ids", "custom_pois", "dietary_restrictions")
@@ -114,7 +115,7 @@ class TripSummaryDTO(BaseModel):
 class PendingInterruptDTO(BaseModel):
     """待确认的 HITL 中断上下文。"""
 
-    interrupt_type: Literal["hitl1", "hitl2"]
+    interrupt_type: Literal["hitl1", "hitl2", "conflict"]
     payload: dict[str, Any] = Field(default_factory=dict)
     validation_errors: list[str] = Field(default_factory=list)
 

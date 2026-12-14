@@ -249,9 +249,43 @@ export interface HITL2Payload {
   selected_dietary?: string[] | null
 }
 
+export interface ConflictOptionAction {
+  kind:
+    | 'drop_pois'
+    | 'replace_poi'
+    | 'adjust_pace'
+    | 'extend_days'
+    | 'shift_start_date'
+    | 'relax_budget'
+    | 'keep_as_is'
+  remove_poi_ids?: string[]
+  replace_from_poi_id?: string | null
+  replace_to_poi_name?: string | null
+  new_pace?: PaceMode | null
+  new_days?: number | null
+  new_start_date?: string | null
+  new_budget_cny?: number | null
+}
+
+export interface ConflictResolutionOption {
+  option_id: string
+  title: string
+  description: string
+  impact_summary?: string
+  recommended?: boolean
+  patch: ConflictOptionAction
+}
+
+export interface ConflictMediationPayload {
+  conflict_summary: string
+  violations: ConstraintViolation[]
+  options: ConflictResolutionOption[]
+  prompt_message?: string
+}
+
 export interface PendingInterruptDTO {
-  interrupt_type: 'hitl1' | 'hitl2'
-  payload: HITL1Payload | HITL2Payload | Record<string, unknown>
+  interrupt_type: 'hitl1' | 'hitl2' | 'conflict'
+  payload: HITL1Payload | HITL2Payload | ConflictMediationPayload | Record<string, unknown>
   validation_errors: string[]
 }
 
@@ -398,7 +432,7 @@ export interface ChatStreamRequest {
 }
 
 export interface ResumeStreamRequest {
-  action?: 'confirm' | 'revise'
+  action?: 'confirm' | 'revise' | 'select_option' | 'keep_as_is' | 'custom'
   destination?: string | null
   start_date?: string | null
   days?: number | null
@@ -408,6 +442,7 @@ export interface ResumeStreamRequest {
   selected_hotel_id?: string | null
   custom_hotel?: string | null
   dietary_restrictions?: string[]
+  option_id?: string | null
   message?: string | null
 }
 
@@ -444,8 +479,8 @@ export interface SseHitlInterruptEvent {
   seq: number | null
   run_id: string
   thread_id: string
-  interrupt_type: 'hitl1' | 'hitl2'
-  payload: HITL1Payload | HITL2Payload
+  interrupt_type: 'hitl1' | 'hitl2' | 'conflict'
+  payload: HITL1Payload | HITL2Payload | ConflictMediationPayload
   validation_errors: string[]
 }
 

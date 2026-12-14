@@ -44,14 +44,18 @@ _PACE_KEYWORDS = ("relaxed", "intensive", "轻松", "慢", "悠闲", "紧凑", "
 _TRANSPORT_KEYWORDS = ("driving", "walking", "自驾", "打车", "开车", "步行", "徒步")
 
 _ROUTE_SYSTEM_PROMPT = (
-    "你是 TripAgent 2.0 入口意图路由器。请判断用户请求属于以下五类之一："
+    "你是 TripAgent 2.0 入口意图路由器。请判断用户请求属于以下六类之一："
     "new_trip（新规划）、partial_replan（在已有行程上局部微调）、"
     "restart_trip（更换目的地、调整总天数或整体出发日期）、"
+    "clarify（尚无明确目的地、且缺失天数/预算/出发地/出行方式等多项核心条件，"
+    "需先像真人旅行顾问一样温和追问 1~2 句）、"
     "general_qa（纯旅行常识咨询）、unsupported_region（境外目的地请求）。"
     "若消息前带有 [已有行程目的地:X]，请据此区分局部微调与重开新规划。"
-    "当用户请求推荐适合出游的国内城市、寻找旅行目的地灵感"
-    "（即使尚未说明天数或未出现“规划/安排行程”二字，如“帮我推荐近期适合人文美食游的国内城市”）时，"
-    "应判为 new_trip（进入多城推荐与气象窗口比选）；"
+    "若消息前带有 [多轮澄清上下文]，请结合全部上下文抽取 TripIntent；"
+    "只要用户已补充了核心条件即转入 new_trip。"
+    "当用户请求推荐适合出游的国内城市、寻找旅行目的地灵感或已给出游玩天数与具体方向"
+    "（如“帮我推荐近期适合人文美食游的国内城市”或“近期想找个暖和海边吃美食的地方玩3天”）时，"
+    "应直接判为 new_trip（进入多城推荐与气象窗口比选），不得反复追问。"
     "仅对纯景点介绍、门票/签证/交通政策、天气或美食常识等无选城/出行规划意图的提问判为 general_qa。"
 )
 _DEST_RECOMMEND_SYSTEM_PROMPT = (
@@ -303,6 +307,50 @@ async def _recommend_domestic_options(
     ]
 
 
+def _merge_clarify_intent(prev: TripIntent, curr: TripIntent) -> TripIntent:
+    """将多轮自然语言澄清中的前后两轮 TripIntent 增量融合成更完整的出行约束。"""
+    updates: dict[str, Any] = {}
+    if not curr.destination and prev.destination:
+        updates["destination"] = prev.destination
+    if curr.days is None and prev.days is not None:
+        updates["days"] = prev.days
+    if not curr.start_date and prev.start_date:
+        updates["start_date"] = prev.start_date
+    if not curr.raw_date_expr and prev.raw_date_expr:
+        updates["raw_date_expr"] = prev.raw_date_expr
+    if not curr.origin_city and prev.origin_city:
+        updates["origin_city"] = prev.origin_city
+    if curr.budget_cny is None and prev.budget_cny is not None:
+        updates["budget_cny"] = prev.budget_cny
+        updates["budget_scope"] = prev.budget_scope
+    if curr.pace == "balanced" and prev.pace != "balanced":
+        updates["pace"] = prev.pace
+    if curr.transport_mode == "transit" and prev.transport_mode != "transit":
+        updates["transport_mode"] = prev.transport_mode
+    if curr.travelers == "成人自由行" and prev.travelers != "成人自由行":
+        updates["travelers"] = prev.travelers
+    if curr.traveler_count == 1 and prev.traveler_count > 1:
+        updates["traveler_count"] = prev.traveler_count
+    updates["preferences"] = _dedupe_strs(prev.preferences, curr.preferences)
+    updates["dietary_restrictions"] = _dedupe_strs(
+        prev.dietary_restrictions, curr.dietary_restrictions
+    )
+    updates["avoid"] = _dedupe_strs(prev.avoid, curr.avoid)
+    updates["must_visit"] = _dedupe_strs(prev.must_visit, curr.must_visit)
+    return curr.model_copy(update=updates)
+
+
+def _has_clarify_progress(prev: TripIntent | None, curr: TripIntent) -> bool:
+    """判断本轮澄清回复是否有效补全了至少一项关键出行维度。"""
+    if curr.destination or curr.days is not None or curr.budget_cny is not None or curr.origin_city:
+        return True
+    if curr.transport_mode != "transit" and (
+        prev is None or prev.transport_mode != curr.transport_mode
+    ):
+        return True
+    return bool(prev is not None and len(curr.preferences) > len(prev.preferences))
+
+
 async def load_memory_and_route(
     state: TripGraphState,
     deps: GraphDependencies,
@@ -317,9 +365,17 @@ async def load_memory_and_route(
             prefs = await deps.app_db.get_user_preferences(user_id)
 
         current_itinerary = state.get("current_itinerary")
+        pending_clarification = bool(state.get("pending_clarification", False))
+        clarify_rounds = int(state.get("clarify_rounds") or 0)
+        clarify_history = list(state.get("clarify_history") or [])
+        prev_intent = state.get("intent")
+
         seed_intent = state.get("intent")
         is_seeded_new_trip = (
-            current_itinerary is None and state.get("route") is None and seed_intent is not None
+            current_itinerary is None
+            and not pending_clarification
+            and state.get("route") is None
+            and seed_intent is not None
         )
         if is_seeded_new_trip:
             assert seed_intent is not None
@@ -327,17 +383,26 @@ async def load_memory_and_route(
             route: RouteType = "new_trip"
             general_reply: str | None = None
         else:
-            routing_prompt = (
-                f"[已有行程目的地:{current_itinerary.request.destination}] {user_message}"
-                if current_itinerary is not None
-                else user_message
-            )
+            if current_itinerary is not None:
+                routing_prompt = (
+                    f"[已有行程目的地:{current_itinerary.request.destination}] {user_message}"
+                )
+            elif pending_clarification and clarify_history:
+                hist_block = " | ".join(clarify_history)
+                routing_prompt = (
+                    f"[多轮澄清上下文] 此前用户补充: {hist_block} || 本轮最新回复: {user_message}"
+                )
+            else:
+                routing_prompt = user_message
+
             decision = await deps.llm_client.complete_structured(
                 _ROUTE_SYSTEM_PROMPT,
                 routing_prompt,
                 IntentRouteDecision,
             )
             intent = decision.intent
+            if pending_clarification and prev_intent is not None:
+                intent = _merge_clarify_intent(prev_intent, intent)
             route = decision.route
             general_reply = decision.reply or None
 
@@ -382,12 +447,26 @@ async def load_memory_and_route(
             route = "new_trip"
             general_reply = None
 
+        # 多轮澄清收敛守卫：明确目的地/天数/直接推荐，或达到 2 轮上限、或已有新进展时进 new_trip
+        if route == "clarify":
+            should_converge = (
+                bool(dest_text)
+                or clarify_rounds >= 2
+                or current_itinerary is not None
+                or intent.days is not None
+                or _is_domestic_destination_recommendation_query(user_message)
+                or (pending_clarification and _has_clarify_progress(prev_intent, intent))
+            )
+            if should_converge:
+                route = "new_trip"
+                general_reply = None
+
         existing_committed = list(state.get("committed_user_messages") or [])
-        committed_user_messages = (
-            [*existing_committed, user_message]
-            if route == "new_trip" and user_message
-            else existing_committed
-        )
+        if route == "new_trip":
+            new_msgs = [*clarify_history, user_message] if pending_clarification else [user_message]
+            committed_user_messages = _dedupe_strs(existing_committed, [m for m in new_msgs if m])
+        else:
+            committed_user_messages = existing_committed
 
         span_ctx["summary"] = f"route={route}, dest={intent.destination or '待推荐'}"
         result: dict[str, Any] = {
@@ -409,8 +488,15 @@ async def load_memory_and_route(
                     "poi_keywords": [],
                     "selected_hotel": None,
                     "confirmed_pois": [],
+                    "conflict_mediation_done": False,
+                    "conflict_payload": None,
+                    "conflict_decision": None,
+                    "pending_clarification": False,
+                    "clarify_history": [],
                 }
             )
+        elif route != "clarify":
+            result.update({"pending_clarification": False, "clarify_history": []})
         return result
 
 
@@ -418,19 +504,67 @@ def route_from_entry(
     state: TripGraphState,
 ) -> Literal[
     "general_responder",
+    "clarify_responder",
     "mark_restart",
     "delta_planner",
     "destination_weather_advisor",
 ]:
-    """根据入口路由决策分发至问答拦截、子线程重开、局部微调或气象顾问。"""
+    """根据入口路由决策分发至问答拦截、自然追问澄清、子线程重开、局部微调或气象顾问。"""
     route = state.get("route")
     if route in ("unsupported_region", "general_qa"):
         return "general_responder"
+    if route == "clarify":
+        return "clarify_responder"
     if route == "restart_trip":
         return "mark_restart"
     if route == "partial_replan":
         return "delta_planner"
     return "destination_weather_advisor"
+
+
+async def clarify_responder(
+    state: TripGraphState,
+    deps: GraphDependencies,
+) -> dict[str, Any]:
+    """模糊需求多轮澄清节点：用 1~2 句自然追问收敛核心出行条件，待用户补充后再启动推荐。"""
+    async with _maybe_span(deps, "clarify_responder") as span_ctx:
+        user_message = str(state.get("user_message") or "").strip()
+        intent = state.get("intent") or TripIntent()
+        clarify_rounds = int(state.get("clarify_rounds") or 0) + 1
+        hist = _dedupe_strs(
+            list(state.get("clarify_history") or []), [user_message] if user_message else []
+        )
+
+        reply = str(state.get("general_reply") or "").strip()
+        if not reply:
+            missing_hints: list[str] = []
+            if intent.days is None:
+                missing_hints.append("大概计划玩几天")
+            if not intent.origin_city:
+                missing_hints.append("从哪座城市出发")
+            if intent.budget_cny is None:
+                missing_hints.append("人均或总预算范围")
+            missing_hints.append("出行更倾向高铁/飞机直达还是自驾")
+            date_note = f"（已记下{intent.raw_date_expr}出行）" if intent.raw_date_expr else ""
+            reply = (
+                f"明白您的想法{date_note}！为了帮您精准匹配最省心、合适的目的地，"
+                f"想再跟您确认一下：{'、'.join(missing_hints[:3])}？"
+            )
+
+        if deps.tracer is not None and reply:
+            await deps.tracer.emit_event("token_delta", {"delta": reply})
+
+        span_ctx["summary"] = f"clarify_round={clarify_rounds}"
+        return {
+            "general_reply": reply,
+            "clarify_rounds": clarify_rounds,
+            "clarify_history": hist,
+            "pending_clarification": True,
+            "committed_user_messages": _dedupe_strs(
+                list(state.get("committed_user_messages") or []),
+                hist,
+            ),
+        }
 
 
 async def mark_restart(

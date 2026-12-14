@@ -29,7 +29,10 @@ from trip_agent.api import create_app
 from trip_agent.core import Settings, SQLiteCache
 from trip_agent.llm.client import LLMUsage, UsageCallback
 from trip_agent.mcp_client import AMapAPIError, AMapMCPProvider, MapService, is_valid_scenic_poi
+from trip_agent.mcp_client.service import build_ctrip_hotel_url
 from trip_agent.optimizer import optimize_itinerary
+from trip_agent.optimizer.hotel_anchor import rank_hotels_by_centroid
+from trip_agent.optimizer.meals import _build_trial_nodes, _screen_top3_candidates, _TimelineNode
 from trip_agent.schemas import (
     GeoPoint,
     GroundedPOI,
@@ -983,3 +986,135 @@ async def test_new001_domestic_city_recommendation_routes_to_new_trip_entry_b(
         if "日本" not in qa_query:
             assert res["route"] == "general_qa", f"expected general_qa for {qa_query!r}"
             assert res["general_reply"] == "原始误落问答文本"
+
+
+def test_ctrip_hotel_url_includes_city_id_fallback_and_dates() -> None:
+    """携程查价链接包含标准城市 ID，冷门城市回退 cityName，支持日期参数且不误截断二字州名。"""
+    hz_url = build_ctrip_hotel_url(
+        city="杭州市",
+        name="杭州君悦酒店",
+        checkin="2026-05-01",
+        checkout="2026-05-03",
+    )
+    assert hz_url.startswith("https://hotels.ctrip.com/hotels/list?")
+    assert "city=17" in hz_url
+    assert "cityName=%E6%9D%AD&" not in hz_url
+    assert "keyword=" in hz_url
+    assert "checkin=2026-05-01" in hz_url
+    assert "checkout=2026-05-03" in hz_url
+
+    dali_url = build_ctrip_hotel_url(city="大理白族自治州", name="大理古城酒店")
+    assert "city=36" in dali_url
+
+    mohe_url = build_ctrip_hotel_url(city="漠河市", name="北极村山庄")
+    assert "cityName=%E6%BC%A0%E6%B2%B3" in mohe_url
+    assert "keyword=" in mohe_url
+
+
+def test_hotel_ranking_prioritizes_rating_and_price_value() -> None:
+    """酒店排序在相近区位下优先高评分与高性价比/高德核验酒店，预算紧张时避免超支溢价酒店。"""
+    scenic_anchor = _make_poi("S1", "西湖断桥", lng=120.150, lat=30.258)
+
+    high_value_hotel = _make_poi(
+        "H_GOOD",
+        "西湖湖滨高分精选酒店",
+        category="hotel",
+        lng=120.156,
+        lat=30.258,
+        cost=380.0,
+    ).model_copy(update={"rating": 4.8, "price_source": "amap_verified"})
+
+    low_rating_nearby_hotel = _make_poi(
+        "H_LOW",
+        "西湖近邻低分酒店",
+        category="hotel",
+        lng=120.152,
+        lat=30.258,
+        cost=420.0,
+    ).model_copy(update={"rating": 4.0, "price_source": "default_heuristic"})
+
+    overpriced_hotel = _make_poi(
+        "H_LUX",
+        "西湖奢华高溢价酒店",
+        category="hotel",
+        lng=120.151,
+        lat=30.258,
+        cost=1500.0,
+    ).model_copy(update={"rating": 4.7, "price_source": "amap_verified"})
+
+    # 1. 无预算上限：4.8 分 + ¥380 性价比高德核验酒店排在略近的 4.0 分及 ¥1500 高溢价酒店之前
+    ranked_no_budget, _ = rank_hotels_by_centroid(
+        pois=[scenic_anchor],
+        hotels=[low_rating_nearby_hotel, overpriced_hotel, high_value_hotel],
+    )
+    assert ranked_no_budget[0].poi_id == "H_GOOD"
+
+    # 2. 预算紧张（2 天 1 晚总预算 ¥900）：超预算豪华酒店受重罚，性价比优选酒店稳居第 1
+    ranked_tight_budget, _ = rank_hotels_by_centroid(
+        pois=[scenic_anchor],
+        hotels=[overpriced_hotel, low_rating_nearby_hotel, high_value_hotel],
+        budget_cny=900.0,
+        days=2,
+        budget_scope="total",
+        traveler_count=2,
+    )
+    assert ranked_tight_budget[0].poi_id == "H_GOOD"
+    assert ranked_tight_budget[-1].poi_id == "H_LUX"
+
+
+def test_social_hot_restaurants_and_signature_items_prioritized_in_meals() -> None:
+    """小红书/抖音热门爆款餐厅与招牌菜名在餐饮筛选中优先入选并在 notes 明确体现。"""
+    scenic_anchor = _make_poi("S1", "西湖景区", lng=120.150, lat=30.250)
+    day_nodes = [
+        _TimelineNode(
+            poi=scenic_anchor,
+            base_duration_min=120,
+            duration_min=120,
+            meal_slot=None,
+            notes="",
+            orig_notes="",
+        )
+    ]
+
+    plain_rest = _make_poi(
+        "R_PLAIN",
+        "普通路边小馆",
+        category="food",
+        lng=120.1505,
+        lat=30.2505,
+        cost=60.0,
+    ).model_copy(update={"rating": 4.0, "raw_metadata": {}})
+
+    social_hot_rest = _make_poi(
+        "R_HOT",
+        "外婆家湖滨热门店",
+        category="food",
+        lng=120.1540,
+        lat=30.2520,
+        cost=85.0,
+    ).model_copy(
+        update={
+            "rating": 4.8,
+            "raw_metadata": {
+                "social_hot": True,
+                "social_source": "小红书/抖音热门",
+                "signature_items": ["西湖醋鱼", "龙井虾仁", "麻婆豆腐"],
+            },
+        }
+    )
+
+    top3 = _screen_top3_candidates(
+        candidates=[plain_rest, social_hot_rest],
+        nodes=day_nodes,
+        positions=[1],
+        start_anchor=scenic_anchor,
+        end_anchor=scenic_anchor,
+        meal_preference=None,
+    )
+    assert top3[0].poi_id == "R_HOT"
+
+    trial = _build_trial_nodes(day_nodes, 1, top3[0], "lunch")
+    meal_node = trial[1]
+    assert "小红书/抖音热门" in meal_node.notes
+    assert "西湖醋鱼" in meal_node.notes
+    assert "龙井虾仁" in meal_node.notes

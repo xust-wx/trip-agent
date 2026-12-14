@@ -1,0 +1,75 @@
+/* 纸张质感、双线票据框、撕口、印章、批注工具类 */
+
+.paper-shadow {
+  box-shadow: 0 1px 0 rgba(31, 27, 22, 0.06), 0 8px 24px -12px rgba(31, 27, 22, 0.25);
+}
+
+.paper-double-border {
+  border: 1px solid var(--color-paper-300);
+  outline: 1px solid var(--color-paper-300);
+  outline-offset: -4px;
+}
+
+.ticket-perforation {
+  position: relative;
+  border-top: 1px dashed var(--color-paper-300);
+}
+
+.ticket-perforation::before,
+.ticket-perforation::after {
+  content: "";
+  position: absolute;
+  top: -7px;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background-color: var(--color-paper-50);
+  border: 1px solid var(--color-paper-300);
+}
+
+.ticket-perforation::before {
+  left: -7px;
+}
+
+.ticket-perforation::after {
+  right: -7px;
+}
+
+.stamp-surface {
+  mix-blend-mode: multiply;
+  filter: url(#journal-stamp-edge);
+}
+
+.lined-input {
+  background-color: transparent;
+  border: none;
+  border-bottom: 1px solid var(--color-ink-700);
+  border-radius: 0;
+}
+
+.lined-input:focus {
+  outline: none;
+  border-bottom-color: var(--color-vermilion-600);
+  box-shadow: 0 1px 0 0 var(--color-vermilion-600);
+}
+
+.rain-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 3px,
+    rgba(79, 127, 168, 0.28) 3px,
+    rgba(79, 127, 168, 0.28) 4.5px
+  );
+}
+
+.tape-strip {
+  background-color: rgba(233, 225, 207, 0.72);
+  border: 1px solid rgba(214, 203, 176, 0.65);
+}
+
+.journal-card-surface {
+  background-color: var(--color-paper-50);
+  border: 1px solid var(--color-paper-300);
+  border-radius: 4px;
+}

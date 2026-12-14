@@ -200,6 +200,14 @@ class POICandidate(BaseModel):
     estimated_cost_cny: float = Field(default=0.0, ge=0.0)
     priority: int = Field(default=3, ge=1, le=5, description="1-5，5 为必去最高优先级")
     preferred_time_slot: Literal["morning", "noon", "afternoon", "evening", "any"] = "any"
+    signature_items: list[str] = Field(
+        default_factory=list,
+        description="推荐招牌菜品/必吃小吃或核心必体验项目（主要用于餐厅与热门打卡点）",
+    )
+    social_recommended: bool = Field(
+        default=False,
+        description="是否来源于小红书/抖音等社媒热门口碑推荐",
+    )
 
 
 class GroundedPOI(BaseModel):
@@ -424,3 +432,44 @@ class TripItinerary(BaseModel):
     metrics: ItineraryMetrics = Field(default_factory=ItineraryMetrics)
     sources: list[dict[str, str]] = Field(default_factory=list)
     summary_markdown: str = ""
+
+
+class ConflictOptionAction(BaseModel):
+    """硬约束冲突调解中可被确定性执行的修补动作。"""
+
+    kind: Literal[
+        "drop_pois",
+        "replace_poi",
+        "adjust_pace",
+        "extend_days",
+        "shift_start_date",
+        "relax_budget",
+        "keep_as_is",
+    ]
+    remove_poi_ids: list[str] = Field(default_factory=list)
+    replace_from_poi_id: str | None = None
+    replace_to_poi_name: str | None = None
+    new_pace: PaceMode | None = None
+    new_days: int | None = Field(default=None, ge=1, le=14)
+    new_start_date: str | None = None
+    new_budget_cny: float | None = Field(default=None, ge=0.0)
+
+
+class ConflictResolutionOption(BaseModel):
+    """提供给用户点选的单条硬约束妥协/替代方案。"""
+
+    option_id: str
+    title: str
+    description: str
+    impact_summary: str = ""
+    recommended: bool = False
+    patch: ConflictOptionAction
+
+
+class ConflictMediationPayload(BaseModel):
+    """硬约束冲突调解交互载荷（当自动局部修复耗尽后触发）。"""
+
+    conflict_summary: str
+    violations: list[ConstraintViolation] = Field(default_factory=list)
+    options: list[ConflictResolutionOption] = Field(default_factory=list)
+    prompt_message: str = ""

@@ -32,21 +32,21 @@ export default defineComponent({
             {
               key: idx,
               class: props.inverse
-                ? 'font-semibold text-white'
-                : 'font-semibold text-[var(--ink-primary)]',
+                ? 'font-semibold text-[var(--color-paper-50)]'
+                : 'font-semibold text-[var(--color-ink-900)]',
             },
             seg.children && seg.children.length > 0 ? renderSegments(seg.children) : seg.text,
           )
         }
         if (seg.type === 'italic') {
-          // 中文无真实斜体，遵循 CJK 排版规范用字重或颜色区分强调
+          // 禁用中文斜体，以字重和墨色区分强调
           return h(
             'em',
             {
               key: idx,
               class: props.inverse
-                ? 'not-italic font-medium text-white/95'
-                : 'not-italic font-medium text-[var(--ink-primary)]',
+                ? 'not-italic font-medium text-[var(--color-paper-50)]'
+                : 'not-italic font-medium text-[var(--color-ink-900)]',
             },
             seg.text,
           )
@@ -57,8 +57,8 @@ export default defineComponent({
             {
               key: idx,
               class: props.inverse
-                ? 'rounded-[4px] bg-white/15 px-1.5 py-0.5 font-mono-id text-xs text-white'
-                : 'rounded-[4px] bg-[var(--bg-raised)] px-1.5 py-0.5 font-mono-id text-xs text-[var(--ink-primary)]',
+                ? 'rounded-[2px] bg-white/15 px-1.5 py-0.5 font-mono-id text-xs text-[var(--color-paper-50)]'
+                : 'rounded-[2px] border border-[var(--color-paper-200)] bg-[var(--color-paper-100)] px-1.5 py-0.5 font-mono-id text-xs text-[var(--color-ink-900)]',
             },
             seg.text,
           )
@@ -71,9 +71,10 @@ export default defineComponent({
               href: seg.href,
               target: '_blank',
               rel: 'noopener noreferrer',
+              referrerpolicy: 'no-referrer',
               class: props.inverse
                 ? 'underline decoration-white/70 underline-offset-2 hover:text-white/90'
-                : 'font-medium text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2 hover:text-[var(--accent-hover)]',
+                : 'font-medium text-[var(--color-indigo-700)] underline decoration-[var(--color-indigo-500)]/50 underline-offset-2 hover:text-[var(--color-indigo-500)]',
             },
             seg.text,
           )
@@ -85,8 +86,8 @@ export default defineComponent({
       const lines = parseSafeMarkdownLines(props.content)
       const rootClass =
         props.variant === 'compact'
-          ? 'space-y-2 text-[13px] leading-[1.65] text-[var(--ink-secondary)]'
-          : 'space-y-2 text-sm leading-[1.65]'
+          ? 'space-y-1.5 text-[13px] leading-[1.65] text-[var(--color-ink-700)]'
+          : 'space-y-2 text-sm leading-[1.65] text-[var(--color-ink-900)]'
 
       return h(
         'div',
@@ -104,7 +105,7 @@ export default defineComponent({
               key: idx,
               class: props.inverse
                 ? 'my-3 border-white/25'
-                : 'my-3 border-[var(--border-hairline)]',
+                : 'my-3 border-dashed border-[var(--color-paper-300)]',
             })
           }
           if (line.kind === 'h1') {
@@ -113,10 +114,8 @@ export default defineComponent({
               {
                 key: idx,
                 class: props.inverse
-                  ? 'pt-1 text-base font-semibold text-white'
-                  : props.variant === 'compact'
-                    ? 'pt-1 text-sm font-semibold text-[var(--ink-primary)]'
-                    : 'pt-1 text-base font-semibold text-[var(--ink-primary)]',
+                  ? 'font-serif-journal pt-1 text-base font-semibold text-[var(--color-paper-50)]'
+                  : 'font-serif-journal pt-1 text-base font-semibold text-[var(--color-ink-900)]',
               },
               children,
             )
@@ -127,8 +126,8 @@ export default defineComponent({
               {
                 key: idx,
                 class: props.inverse
-                  ? 'pt-1 text-sm font-semibold text-white'
-                  : 'pt-1 text-sm font-semibold text-[var(--ink-primary)]',
+                  ? 'font-serif-journal pt-1 text-[15px] font-semibold text-[var(--color-paper-50)]'
+                  : 'font-serif-journal pt-1 text-[15px] font-semibold text-[var(--color-ink-900)]',
               },
               children,
             )
@@ -139,8 +138,8 @@ export default defineComponent({
               {
                 key: idx,
                 class: props.inverse
-                  ? 'pt-0.5 text-sm font-medium text-white'
-                  : 'pt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]',
+                  ? 'font-serif-journal pt-0.5 text-sm font-semibold text-[var(--color-paper-50)]'
+                  : 'font-serif-journal pt-0.5 text-sm font-semibold text-[var(--color-ink-900)]',
               },
               children,
             )
@@ -151,8 +150,8 @@ export default defineComponent({
               {
                 key: idx,
                 class: props.inverse
-                  ? 'pt-0.5 text-[13px] font-semibold text-white'
-                  : 'pt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]',
+                  ? 'font-serif-journal pt-0.5 text-[13px] font-semibold text-[var(--color-paper-50)]'
+                  : 'font-serif-journal pt-0.5 text-[13px] font-semibold text-[var(--color-ink-900)]',
               },
               children,
             )
@@ -164,7 +163,7 @@ export default defineComponent({
                 key: idx,
                 class: props.inverse
                   ? 'border-l-2 border-white/50 pl-3 text-white/90'
-                  : 'rounded-r-[6px] border-l-2 border-[var(--accent)]/60 bg-[var(--bg-raised)]/70 py-1.5 pl-3 pr-3 text-[var(--ink-secondary)]',
+                  : 'rounded-r-[2px] border-l-2 border-[var(--color-vermilion-600)] bg-[var(--color-paper-100)] py-1.5 pl-3 pr-3 text-[var(--color-ink-700)]',
               },
               children,
             )
@@ -174,7 +173,7 @@ export default defineComponent({
               'div',
               {
                 key: idx,
-                class: 'my-2 overflow-x-auto rounded-[8px] border border-[var(--border-hairline)]',
+                class: 'my-2 overflow-x-auto rounded-[4px] border border-[var(--color-paper-300)]',
               },
               [
                 h('table', { class: 'w-full border-collapse text-left text-xs' }, [
@@ -183,7 +182,7 @@ export default defineComponent({
                     {
                       class: props.inverse
                         ? 'bg-white/10 text-white'
-                        : 'bg-[var(--bg-raised)] text-[var(--ink-secondary)]',
+                        : 'bg-[var(--color-paper-100)] text-[var(--color-ink-700)]',
                     },
                     [
                       h(
@@ -194,7 +193,7 @@ export default defineComponent({
                             {
                               key: cIdx,
                               class:
-                                'border-b border-[var(--border-hairline)] px-3 py-2 font-medium whitespace-nowrap',
+                                'border-b border-[var(--color-paper-300)] px-3 py-2 font-medium whitespace-nowrap',
                             },
                             renderSegments(headerSegs),
                           ),
@@ -204,7 +203,7 @@ export default defineComponent({
                   ),
                   h(
                     'tbody',
-                    { class: 'divide-y divide-[var(--border-hairline)]' },
+                    { class: 'divide-y divide-[var(--color-paper-200)]' },
                     (line.tableRows ?? []).map((row, rIdx) =>
                       h(
                         'tr',
@@ -231,7 +230,7 @@ export default defineComponent({
               h('span', {
                 class: props.inverse
                   ? 'mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-white/80'
-                  : 'mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]',
+                  : 'mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-vermilion-600)]',
                 'aria-hidden': 'true',
               }),
               h('p', { class: 'min-w-0 flex-1' }, children),
@@ -243,8 +242,8 @@ export default defineComponent({
                 'span',
                 {
                   class: props.inverse
-                    ? 'font-mono-num shrink-0 font-medium text-white'
-                    : 'font-mono-num shrink-0 font-medium text-[var(--accent)]',
+                    ? 'font-mono-id shrink-0 font-medium text-white'
+                    : 'font-mono-id shrink-0 font-medium text-[var(--color-vermilion-600)]',
                 },
                 line.marker ?? '',
               ),

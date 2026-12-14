@@ -11,7 +11,12 @@ import {
   updateTripOrigin,
 } from '../client'
 import { USER_ID_STORAGE_KEY, getOrCreateUserId } from '../../utils/userId'
-import { parseSafeMarkdownLines, sanitizeExternalUrl } from '../../utils/safeRender'
+import {
+  buildCtripHotelUrl,
+  parseSafeMarkdownLines,
+  resolveHotelLinks,
+  sanitizeExternalUrl,
+} from '../../utils/safeRender'
 import type { SseEvent } from '../../types/api'
 
 function createChunkedResponse(
@@ -375,5 +380,38 @@ describe('SSE client, API client & safe renderer', () => {
       expect(dangerBold.children?.some((c) => c.type === 'link')).toBe(false)
       expect(dangerBold.text).toBe('危险脚本')
     }
+  })
+
+  it('test_ctrip_hotel_url_city_mapping_upgrade_and_dates', () => {
+    const hzUrl = buildCtripHotelUrl('杭州市', '西湖国宾馆', {
+      checkIn: '2026-05-01',
+      checkOut: '2026-05-03',
+    })
+    expect(hzUrl).toContain('https://hotels.ctrip.com/hotels/list?')
+    expect(hzUrl).toContain('city=17')
+    expect(hzUrl).toContain('checkin=2026-05-01')
+    expect(hzUrl).toContain('checkout=2026-05-03')
+
+    const daliUrl = buildCtripHotelUrl('大理白族自治州', '大理古城酒店')
+    expect(daliUrl).toContain('city=36')
+
+    const fallbackUrl = buildCtripHotelUrl('漠河市', '北极村山庄')
+    expect(fallbackUrl).toContain('cityName=')
+    expect(fallbackUrl).not.toContain('cityName=%E6%BC%A0%E6%B2%B3%E5%B8%82')
+
+    const upgraded = resolveHotelLinks(
+      {
+        poi_id: 'H1',
+        name: '杭州君悦酒店',
+        city: '杭州',
+        source: 'amap_mcp',
+        detail_url: '',
+        booking_url: 'https://hotels.ctrip.com/hotels/list?keyword=old',
+      },
+      { checkIn: '2026-06-01', checkOut: '2026-06-02' },
+    )
+    expect(upgraded.bookingUrl).toContain('city=17')
+    expect(upgraded.bookingUrl).toContain('checkin=2026-06-01')
+    expect(upgraded.bookingUrl).toContain('checkout=2026-06-02')
   })
 })

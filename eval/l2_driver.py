@@ -176,6 +176,10 @@ class AutoHITLDriver:
         if kind == "hitl1":
             queue = self._hitl1_queue
             had_scripts = self._hitl1_had_scripts
+        elif kind == "conflict":
+            built = self._build_default_confirm(kind, payload_data)
+            self.hitl_steps += 1
+            return False, built
         else:
             queue = self._hitl2_queue
             had_scripts = self._hitl2_had_scripts
@@ -207,6 +211,8 @@ class AutoHITLDriver:
     def _build_default_confirm(kind: str, interrupt_payload: dict[str, Any]) -> dict[str, Any]:
         if kind == "hitl1":
             return {"action": "confirm"}
+        if kind == "conflict":
+            return {"action": "keep_as_is"}
         pois = list(interrupt_payload.get("pois") or [])
         resume: dict[str, Any] = {"action": "confirm"}
         if pois:
