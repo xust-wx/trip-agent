@@ -515,6 +515,27 @@ describe('TabsAndDrawers', () => {
     expect(wrapper.find('form[data-testid="origin-form"]').exists()).toBe(false)
   })
 
+  it('test_logistics_tab_renders_ctrip_reference_hotel_price_and_legend', () => {
+    const itinerary = makeItinerary()
+    if (itinerary.hotel_anchor) {
+      itinerary.hotel_anchor.estimated_cost_cny = 468
+      itinerary.hotel_anchor.price_source = 'ctrip_reference'
+      itinerary.hotel_anchor.price_confidence = 'high'
+    }
+
+    const wrapper = mount(LogisticsTab, {
+      props: {
+        itinerary,
+        updating: false,
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('¥468/晚')
+    expect(text).toContain('携程参考')
+    expect(text).toContain('携程参考/高德核验')
+  })
+
   it('test_optimization_tab_renders_metrics_and_baseline_comparison', () => {
     const itinerary = makeItinerary()
     const baselines: BaselineMetrics[] = itinerary.metrics.baselines

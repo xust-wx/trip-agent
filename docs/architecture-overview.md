@@ -91,7 +91,7 @@ flowchart TB
 | Worker | 核心流程与 Agent 化增强 |
 | :--- | :--- |
 | **`worker_pois`** | 结合高德 MCP 与小红书/抖音口碑攻略召回景点；对必去景点或核心候选若遇别名/网红俗称（如“小冰岛”“小瑞士”）对齐失败，触发**最多 2 轮自主改写重试**；若有效景点不足以支撑天数，自动补足景区避免“空天/自由活动”。 |
-| **`worker_hotels`** | **以携程（Ctrip）评分与口碑榜为主，彻底不参考高德地图评分**：联网搜携程榜并由 LLM 抽取 `CandidateHotelList`，高德仅做坐标/地址锚定（高德原评分隔离标记为 `rating_source="amap"`）；结合 `detect_chain_hotel_brand` 识别主流连锁酒店，候选不足 6 家时按每晚参考预算分档用连锁品牌词补齐。同时生成携带 `countryId=1`、`cityId`、`optionId`、`searchWord`、`searchType=CT`、`directSearch=1`、`old=1` 的**新版携程直达查价链接**（冷门城市自动前置城市名兜底）与高德定位链接。 |
+| **`worker_hotels`** | **以携程（Ctrip）评分、口碑榜与参考房价为第一优先级**：联网搜携程榜并由 LLM 抽取 `CandidateHotelList`（配合邻近窗口摘要正则兜底提取 `ctrip_price_cny`，标记 `price_source="ctrip_reference"` 并无条件覆盖高德价格，原高德价留存 `raw_metadata["amap_cost_cny"]`），高德仅做坐标/地址锚定与携程无价格时的兜底（高德原评分隔离标记为 `rating_source="amap"`）；结合 `detect_chain_hotel_brand` 识别主流连锁酒店，候选不足 6 家时按每晚参考预算分档用连锁品牌词补齐。同时生成携带 `countryId=1`、`cityId`、`optionId`、`searchWord`、`searchType=CT`、`directSearch=1`、`old=1` 的**新版携程直达查价链接**（冷门城市自动前置城市名兜底）与高德定位链接。 |
 | **`worker_restaurants`** | 检索当地小红书/抖音热门餐厅与地道必吃美食，与高德餐饮 POI 锚定后交由优化器按忌口过滤并插入每日午/晚餐窗口。 |
 | **`pool_merger`** | 对三路结果去重并记录来源标签；结合真实城市机场校验与城际距离生成 `LogisticsAdvice`（高铁/航班/自驾建议），排除无机场城市误推航班；对距离景点重心超过 6 km 的情形自动补充周边连锁酒店。 |
 

@@ -144,11 +144,13 @@ def rank_hotels_by_centroid(
 
     def _no_poi_sort_key(h: GroundedPOI) -> tuple[float, float, float, str]:
         rating_tie, rating_penalty, ctrip_bonus, chain_bonus = _hotel_score_components(h)
+        ctrip_price_bonus = -0.3 if h.price_source == "ctrip_reference" else 0.0
         total = (
             _price_value_penalty(h.estimated_cost_cny, nightly_guideline)
             + rating_penalty
             + ctrip_bonus
             + chain_bonus
+            + ctrip_price_bonus
         )
         return total, -rating_tie, h.estimated_cost_cny, h.poi_id
 
@@ -169,7 +171,16 @@ def rank_hotels_by_centroid(
             k in hotel_type for k in ("宾馆酒店", "星级", "连锁")
         )
         formal_bonus = -0.6 if is_formal_hotel else 0.0
-        total_cost = dist_km + rating_penalty + p_penalty + formal_bonus + ctrip_bonus + chain_bonus
+        ctrip_price_bonus = -0.3 if hotel.price_source == "ctrip_reference" else 0.0
+        total_cost = (
+            dist_km
+            + rating_penalty
+            + p_penalty
+            + formal_bonus
+            + ctrip_bonus
+            + chain_bonus
+            + ctrip_price_bonus
+        )
         sort_key = (total_cost, dist_km, -rating_tie, hotel.estimated_cost_cny, hotel.poi_id)
         scored.append((sort_key, hotel))
 

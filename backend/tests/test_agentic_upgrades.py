@@ -612,7 +612,305 @@ async def test_worker_hotels_recalls_ctrip_chain_hotels_and_isolates_amap_rating
     assert ctrip_hit is not None
     assert ctrip_hit.raw_metadata.get("rating_source") == "ctrip"
     assert ctrip_hit.raw_metadata.get("chain_brand") == "全季"
+    assert ctrip_hit.estimated_cost_cny == 420.0
+    assert ctrip_hit.price_source == "ctrip_reference"
+    assert ctrip_hit.price_confidence == "high"
 
     fallback_hotels = [h for h in pool if "全季酒店(北京天安门前门店)" not in h.name]
     assert fallback_hotels, "不足 6 家时应触发高德连锁兜底补齐"
     assert all(h.raw_metadata.get("rating_source") == "amap" for h in fallback_hotels)
+
+
+@pytest.mark.asyncio
+async def test_worker_hotels_ctrip_price_overrides_amap_verified(tmp_path: Path) -> None:
+    """携程提取价优先：即使高德返回 lowest_price(amap_verified) 也必须覆盖并留存溯源。"""
+    deps = _make_deps(tmp_path)
+
+    async def _ctrip_search(query: str, max_results: int = 5) -> SearchResponse:
+        _ = (query, max_results)
+        return SearchResponse(
+            results=[
+                SearchResult(
+                    title="携程北京高分酒店：北京王府井希尔顿酒店 4.8分 ¥468/晚",
+                    url="https://hotels.ctrip.com/hotels/list?cityId=1&searchWord=hilton",
+                    snippet="携程参考价 ¥468/晚起，住客评分4.8分，紧邻王府井。",
+                    source_provider="mock",
+                )
+            ],
+            provider="mock",
+            degraded=False,
+            degrade_reason="",
+        )
+
+    orig_complete = deps.llm_client.complete_structured
+    orig_ground = deps.map_service.ground_candidates
+
+    async def _extract_hilton(
+        system_prompt: str, user_prompt: str, response_model: Any, **kw: Any
+    ) -> Any:
+        if response_model is CandidateHotelList:
+            return CandidateHotelList(
+                candidates=[
+                    HotelCandidate(
+                        name="北京王府井希尔顿酒店",
+                        brand="希尔顿",
+                        ctrip_rating=4.8,
+                        ctrip_price_cny=468.0,
+                        ctrip_recommended=True,
+                        is_chain=True,
+                        reason="携程口碑榜高分连锁酒店",
+                    )
+                ]
+            )
+        return await orig_complete(system_prompt, user_prompt, response_model, **kw)
+
+    async def _ground_with_amap_price(candidates: Any, city: str) -> list[GroundedPOI]:
+        grounded = await orig_ground(candidates, city)
+        return [
+            h.model_copy(
+                update={
+                    "estimated_cost_cny": 288.0,
+                    "price_source": "amap_verified",
+                    "price_confidence": "high",
+                }
+            )
+            for h in grounded
+        ]
+
+    deps.search_service.search = _ctrip_search  # type: ignore[method-assign]
+    deps.llm_client.complete_structured = _extract_hilton  # type: ignore[method-assign]
+    deps.map_service.ground_candidates = _ground_with_amap_price  # type: ignore[method-assign]
+
+    out = await worker_hotels(
+        {"trip_request": TripRequest(destination="北京", days=2, start_date="2026-12-20")},
+        deps,
+    )
+    hit = next((h for h in out["hotel_pool"] if "北京王府井希尔顿酒店" in h.name), None)
+    assert hit is not None
+    assert hit.estimated_cost_cny == 468.0
+    assert hit.price_source == "ctrip_reference"
+    assert hit.price_confidence == "high"
+    assert hit.raw_metadata.get("amap_cost_cny") == 288.0
+    assert hit.raw_metadata.get("ctrip_price_cny") == 468.0
+    assert hit.raw_metadata.get("price_source_platform") == "ctrip"
+
+
+@pytest.mark.asyncio
+async def test_worker_hotels_extracts_ctrip_price_from_snippet_and_falls_back_to_amap(
+    tmp_path: Path,
+) -> None:
+    """LLM 未填 ctrip_price_cny 时从摘要窗口正则提取并覆盖高德价，无房价绝不误抓年份/评分。"""
+    deps = _make_deps(tmp_path)
+
+    async def _search_with_price_snippet(query: str, max_results: int = 5) -> SearchResponse:
+        _ = (query, max_results)
+        return SearchResponse(
+            results=[
+                SearchResult(
+                    title="携程北京酒店推荐榜单",
+                    url="https://hotels.ctrip.com/hotels/list?cityId=1",
+                    snippet=(
+                        "2026年口碑榜：全季酒店(北京天安门前门店) 4.8分 ¥458/晚起，交通便利；"
+                        "北京王府井希尔顿酒店 4.9分 2026年点评300条，位置极佳。"
+                    ),
+                    source_provider="mock",
+                )
+            ],
+            provider="mock",
+            degraded=False,
+            degrade_reason="",
+        )
+
+    orig_complete = deps.llm_client.complete_structured
+    orig_ground = deps.map_service.ground_candidates
+
+    async def _extract_no_price(
+        system_prompt: str, user_prompt: str, response_model: Any, **kw: Any
+    ) -> Any:
+        if response_model is CandidateHotelList:
+            return CandidateHotelList(
+                candidates=[
+                    HotelCandidate(
+                        name="全季酒店(北京天安门前门店)",
+                        brand="全季",
+                        ctrip_rating=4.8,
+                        ctrip_price_cny=None,
+                        ctrip_recommended=True,
+                        is_chain=True,
+                        reason="携程口碑榜推荐",
+                    ),
+                    HotelCandidate(
+                        name="北京王府井希尔顿酒店",
+                        brand="希尔顿",
+                        ctrip_rating=4.9,
+                        ctrip_price_cny=None,
+                        ctrip_recommended=True,
+                        is_chain=True,
+                        reason="携程口碑榜推荐",
+                    ),
+                ]
+            )
+        return await orig_complete(system_prompt, user_prompt, response_model, **kw)
+
+    async def _ground_with_amap_prices(candidates: Any, city: str) -> list[GroundedPOI]:
+        grounded = await orig_ground(candidates, city)
+        out_list: list[GroundedPOI] = []
+        for h in grounded:
+            amap_price = 310.0 if "全季" in h.name else 899.0
+            out_list.append(
+                h.model_copy(
+                    update={
+                        "estimated_cost_cny": amap_price,
+                        "price_source": "amap_verified",
+                        "price_confidence": "high",
+                    }
+                )
+            )
+        return out_list
+
+    deps.search_service.search = _search_with_price_snippet  # type: ignore[method-assign]
+    deps.llm_client.complete_structured = _extract_no_price  # type: ignore[method-assign]
+    deps.map_service.ground_candidates = _ground_with_amap_prices  # type: ignore[method-assign]
+
+    out = await worker_hotels(
+        {"trip_request": TripRequest(destination="北京", days=2, start_date="2026-12-20")},
+        deps,
+    )
+    pool = out["hotel_pool"]
+    quanji = next((h for h in pool if "全季酒店(北京天安门前门店)" in h.name), None)
+    assert quanji is not None
+    assert quanji.estimated_cost_cny == 458.0
+    assert quanji.price_source == "ctrip_reference"
+    assert quanji.price_confidence == "high"
+    assert quanji.raw_metadata.get("amap_cost_cny") == 310.0
+
+    hilton = next((h for h in pool if "北京王府井希尔顿酒店" in h.name), None)
+    assert hilton is not None
+    assert hilton.estimated_cost_cny == 899.0
+    assert hilton.price_source == "amap_verified"
+    assert hilton.price_confidence == "high"
+
+
+@pytest.mark.asyncio
+async def test_worker_hotels_preferred_name_retains_ctrip_price_on_dedupe(tmp_path: Path) -> None:
+    """用户指定 hotel_name 时，同 poi_id 不得因高德先命中而被去重吞掉携程评分与价格。"""
+    deps = _make_deps(tmp_path)
+
+    async def _search_preferred(query: str, max_results: int = 5) -> SearchResponse:
+        _ = (query, max_results)
+        return SearchResponse(
+            results=[
+                SearchResult(
+                    title="携程 北京王府井希尔顿酒店 4.9分 房价 ¥988/晚",
+                    url="https://hotels.ctrip.com/hotels/list?cityId=1&searchWord=hilton",
+                    snippet="携程参考价 ¥988/晚，真实住客评价 4.9分。",
+                    source_provider="mock",
+                )
+            ],
+            provider="mock",
+            degraded=False,
+            degrade_reason="",
+        )
+
+    orig_complete = deps.llm_client.complete_structured
+    orig_ground_raw = deps.map_service.ground_raw_item
+    orig_ground_cands = deps.map_service.ground_candidates
+
+    async def _extract_preferred(
+        system_prompt: str, user_prompt: str, response_model: Any, **kw: Any
+    ) -> Any:
+        if response_model is CandidateHotelList:
+            return CandidateHotelList(
+                candidates=[
+                    HotelCandidate(
+                        name="北京王府井希尔顿酒店",
+                        brand="希尔顿",
+                        ctrip_rating=4.9,
+                        ctrip_price_cny=988.0,
+                        ctrip_recommended=True,
+                        is_chain=True,
+                        reason="用户指定携程高分酒店",
+                    )
+                ]
+            )
+        return await orig_complete(system_prompt, user_prompt, response_model, **kw)
+
+    async def _ground_raw_amap(*args: Any, **kwargs: Any) -> GroundedPOI | None:
+        item = await orig_ground_raw(*args, **kwargs)
+        if item is None:
+            return None
+        return item.model_copy(
+            update={
+                "estimated_cost_cny": 720.0,
+                "price_source": "amap_verified",
+                "price_confidence": "high",
+            }
+        )
+
+    async def _ground_cands_amap(candidates: Any, city: str) -> list[GroundedPOI]:
+        items = await orig_ground_cands(candidates, city)
+        return [
+            item.model_copy(
+                update={
+                    "estimated_cost_cny": 720.0,
+                    "price_source": "amap_verified",
+                    "price_confidence": "high",
+                }
+            )
+            for item in items
+        ]
+
+    deps.search_service.search = _search_preferred  # type: ignore[method-assign]
+    deps.llm_client.complete_structured = _extract_preferred  # type: ignore[method-assign]
+    deps.map_service.ground_raw_item = _ground_raw_amap  # type: ignore[method-assign]
+    deps.map_service.ground_candidates = _ground_cands_amap  # type: ignore[method-assign]
+
+    out = await worker_hotels(
+        {
+            "trip_request": TripRequest(
+                destination="北京",
+                days=2,
+                start_date="2026-12-20",
+                hotel_name="北京王府井希尔顿酒店",
+            )
+        },
+        deps,
+    )
+    pool = out["hotel_pool"]
+    assert pool, "酒店池不应为空"
+    first = pool[0]
+    assert "北京王府井希尔顿酒店" in first.name
+    assert first.priority == 5
+    assert first.estimated_cost_cny == 988.0
+    assert first.price_source == "ctrip_reference"
+    assert first.price_confidence == "high"
+    assert first.rating == 4.9
+    assert first.raw_metadata.get("rating_source") == "ctrip"
+    assert first.raw_metadata.get("amap_cost_cny") == 720.0
+
+
+def test_synthesizer_prompt_marks_ctrip_reference_price() -> None:
+    """攻略合成 prompt 应优先标注携程参考价。"""
+    from trip_agent.agent.nodes_plan_synth import _build_synthesizer_prompt
+    from trip_agent.schemas import GeoPoint, TimeWindow, TripItinerary
+
+    hotel = GroundedPOI(
+        poi_id="H_CTRIP_1",
+        name="全季酒店(西湖湖滨店)",
+        city="杭州",
+        location=GeoPoint(lng=120.16, lat=30.25),
+        category="hotel",
+        rating=4.8,
+        open_window=TimeWindow(open_minute=0, close_minute=1440),
+        estimated_cost_cny=420.0,
+        price_source="ctrip_reference",
+        price_confidence="high",
+        raw_metadata={"rating_source": "ctrip", "ctrip_rating": 4.8, "is_chain_hotel": True},
+    )
+    itinerary = TripItinerary(
+        request=TripRequest(destination="杭州", days=2, start_date="2026-12-20"),
+        hotel_anchor=hotel,
+        days=[],
+    )
+    prompt = _build_synthesizer_prompt(itinerary, logistics=None, sources=[])
+    assert "¥420/晚（携程参考价，实时房价以携程查价页为准）" in prompt

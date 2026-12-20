@@ -10,7 +10,11 @@ export type POICategory =
   | 'hotel'
   | 'other'
 export type BudgetScope = 'total' | 'per_person'
-export type PriceSource = 'amap_verified' | 'llm_estimated' | 'default_heuristic'
+export type PriceSource =
+  | 'ctrip_reference'
+  | 'amap_verified'
+  | 'llm_estimated'
+  | 'default_heuristic'
 export type PriceConfidence = 'high' | 'medium' | 'low'
 export type WeatherConfidence = 'high' | 'medium' | 'climate_only'
 export type TripStatus = 'planning' | 'waiting_hitl' | 'completed' | 'failed' | 'cancelled'

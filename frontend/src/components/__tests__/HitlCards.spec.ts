@@ -980,4 +980,48 @@ describe('Hitl2Card ctrip rating & chain hotel priority', () => {
     expect(amapCardText).toContain('待查携程评分')
     expect(amapCardText).not.toContain('4.9')
   })
+
+  it('displays ctrip_reference price badge without amap label or approximate suffix', () => {
+    const payload: HITL2Payload = {
+      pois: [],
+      hotels: [
+        {
+          poi_id: 'H_CTRIP_PRICE',
+          name: '全季酒店(西湖湖滨店)',
+          city: '杭州',
+          address: '延安路100号',
+          location: { lng: 120.16, lat: 30.25 },
+          category: 'hotel',
+          rating: 4.8,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 30,
+          estimated_cost_cny: 420,
+          price_source: 'ctrip_reference',
+          price_confidence: 'high',
+          priority: 5,
+          indoor: true,
+          source: 'amap_mcp',
+          detail_url: 'https://ditu.amap.com/place/H_CTRIP_PRICE',
+          booking_url: 'https://hotels.ctrip.com/hotels/list?cityId=17&searchWord=%E5%85%A8%E5%AD%A3',
+          raw_metadata: {
+            rating_source: 'ctrip',
+            ctrip_rating: 4.8,
+            is_chain_hotel: true,
+            chain_brand: '全季',
+          },
+        },
+      ],
+      default_hotel_id: 'H_CTRIP_PRICE',
+      dietary_options: [],
+      validation_errors: [],
+    }
+
+    const wrapper = mount(Hitl2Card, { props: { payload } })
+    const priceText = wrapper.get('[data-testid="hitl2-hotel-price"]').text()
+    expect(priceText).toBe('¥420/晚')
+    expect(priceText).not.toContain('约')
+    expect(wrapper.text()).toContain('携程参考')
+    expect(wrapper.text()).not.toContain('高德核验')
+  })
 })

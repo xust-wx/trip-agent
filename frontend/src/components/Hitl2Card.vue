@@ -638,9 +638,11 @@ function handleRevise(): void {
               <span
                 class="rounded-[2px] border px-1.5 py-0.5 text-[11px]"
                 :class="
-                  hotel.source === 'amap_mcp'
-                    ? 'border-solid border-[var(--color-moss-600)] text-[var(--color-moss-600)]'
-                    : 'border-dashed border-[var(--color-ochre-500)] text-[var(--color-ink-700)]'
+                  hotel.price_source === 'ctrip_reference'
+                    ? 'border-solid border-[var(--color-indigo-600)] text-[var(--color-indigo-700)]'
+                    : hotel.price_source === 'amap_verified'
+                      ? 'border-solid border-[var(--color-moss-600)] text-[var(--color-moss-600)]'
+                      : 'border-dashed border-[var(--color-ochre-500)] text-[var(--color-ink-700)]'
                 "
               >
                 {{ formatHotelPrice(hotel).sourceLabel }}

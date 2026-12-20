@@ -476,6 +476,7 @@ export function resolveHotelLinks(
 }
 
 export function getPriceSourceShortLabel(source: PriceSource): string {
+  if (source === 'ctrip_reference') return '携程参考'
   if (source === 'amap_verified') return '高德核验'
   if (source === 'llm_estimated') return '智能估算'
   return '参考区间(非实时)'
@@ -488,7 +489,7 @@ export interface HotelPriceDisplay {
 }
 
 /**
- * 将酒店房价与置信来源格式化为诚实展示文本，区分高德核验实时价与档位估算区间。
+ * 将酒店房价与置信来源格式化为诚实展示文本，携程参考价优先，其次高德核验与档位估算区间。
  */
 export function formatHotelPrice(
   hotel: Pick<GroundedPOI, 'estimated_cost_cny' | 'price_source' | 'price_confidence'>,
@@ -498,6 +499,13 @@ export function formatHotelPrice(
     return {
       priceText: '待查实时价',
       sourceLabel: '暂未报价',
+      isEstimatedRange: false,
+    }
+  }
+  if (hotel.price_source === 'ctrip_reference') {
+    return {
+      priceText: `¥${Math.round(cost)}/晚`,
+      sourceLabel: '携程参考',
       isEstimatedRange: false,
     }
   }

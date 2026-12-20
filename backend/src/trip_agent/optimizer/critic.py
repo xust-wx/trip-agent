@@ -421,7 +421,9 @@ def _pick_cheaper_hotel(
     cheaper.sort(
         key=lambda h: (
             h.estimated_cost_cny,
-            0 if h.price_confidence in ("high", "medium") else 1,
+            0
+            if h.price_source == "ctrip_reference"
+            else (1 if h.price_confidence in ("high", "medium") else 2),
             -(h.rating if h.rating is not None else 0.0),
             h.poi_id,
         )

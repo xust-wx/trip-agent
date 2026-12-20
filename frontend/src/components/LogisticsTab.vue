@@ -261,6 +261,7 @@ const intercityOptions = computed<NormalizedIntercityOption[]>(() => {
 })
 
 function getPriceSourceLabel(source: PriceSource): string {
+  if (source === 'ctrip_reference') return '携程参考'
   if (source === 'amap_verified') return '高德核验'
   if (source === 'llm_estimated') return '智能估算'
   return '基准参考'
@@ -502,9 +503,11 @@ function handleOriginSubmit(): void {
                 <span
                   class="rounded-[2px] border px-1.5 py-0.5 text-[11px]"
                   :class="
-                    itinerary.hotel_anchor.source === 'amap_mcp'
-                      ? 'border-solid border-[var(--color-moss-600)] text-[var(--color-moss-600)]'
-                      : 'border-dashed border-[var(--color-ochre-500)] text-[var(--color-ink-700)]'
+                    itinerary.hotel_anchor.price_source === 'ctrip_reference'
+                      ? 'border-solid border-[var(--color-indigo-600)] text-[var(--color-indigo-700)]'
+                      : itinerary.hotel_anchor.price_source === 'amap_verified'
+                        ? 'border-solid border-[var(--color-moss-600)] text-[var(--color-moss-600)]'
+                        : 'border-dashed border-[var(--color-ochre-500)] text-[var(--color-ink-700)]'
                   "
                 >
                   {{ formatHotelPrice(itinerary.hotel_anchor).sourceLabel }}
@@ -741,7 +744,7 @@ function handleOriginSubmit(): void {
 
         <!-- 价格置信度图例 -->
         <p class="font-hand-journal mt-4 border-t border-dashed border-[var(--color-paper-200)] pt-2.5 text-xs text-[var(--color-ink-500)]">
-          价格置信度：实线为高德核验，淡色为智能估算，虚线下划线标「约」为基准参考。
+          价格置信度：实线为携程参考/高德核验，淡色为智能估算，虚线下划线标「约」为基准参考。
         </p>
       </section>
     </template>

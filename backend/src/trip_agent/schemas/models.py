@@ -79,7 +79,7 @@ POICategory = Literal[
     "scenic", "museum", "food", "shopping", "nature", "nightlife", "hotel", "other"
 ]
 BudgetScope = Literal["total", "per_person"]
-PriceSource = Literal["amap_verified", "llm_estimated", "default_heuristic"]
+PriceSource = Literal["ctrip_reference", "amap_verified", "llm_estimated", "default_heuristic"]
 PriceConfidence = Literal["high", "medium", "low"]
 WeatherConfidence = Literal["high", "medium", "climate_only"]
 ReviseScope = Literal["pois", "hotels", "restaurants", "all"]

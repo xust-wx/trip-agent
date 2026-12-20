@@ -1162,8 +1162,10 @@ def _build_synthesizer_prompt(
         h = itinerary.hotel_anchor
         if h.estimated_cost_cny <= 0:
             price_part = "待查实时挂牌价"
+        elif h.price_source == "ctrip_reference":
+            price_part = f"¥{h.estimated_cost_cny:.0f}/晚（携程参考价，实时房价以携程查价页为准）"
         elif h.price_source == "amap_verified":
-            price_part = f"¥{h.estimated_cost_cny:.0f}/晚（高德核验价）"
+            price_part = f"¥{h.estimated_cost_cny:.0f}/晚（高德参考价）"
         elif h.price_source == "llm_estimated":
             price_part = f"约 ¥{h.estimated_cost_cny:.0f}/晚（智能估算价）"
         else:

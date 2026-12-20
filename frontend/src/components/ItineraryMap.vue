@@ -9,7 +9,7 @@ import type {
   TripItinerary,
 } from '../types/api'
 import { getEffectiveAMapConfig, loadAMapSdk } from '../utils/amapLoader'
-import { resolveHotelLinks } from '../utils/safeRender'
+import { formatHotelPrice, resolveHotelLinks } from '../utils/safeRender'
 import PinIcon from './ui/PinIcon.vue'
 
 interface AMapPolylineLike {
@@ -589,9 +589,10 @@ const selectedPoiDetails = computed(() => {
     const hotel = props.itinerary.hotel_anchor
     if (hotel && hotel.poi_id === props.selectedPoiId) {
       const links = resolveHotelLinks(hotel)
+      const hotelPrice = formatHotelPrice(hotel)
       const priceLabel =
         hotel.estimated_cost_cny > 0
-          ? `约 ¥${Math.round(hotel.estimated_cost_cny)}/晚`
+          ? `${hotelPrice.priceText}（${hotelPrice.sourceLabel}）`
           : '全程住宿锚点'
       return {
         name: hotel.name,
@@ -1063,8 +1064,11 @@ function renderAMapOverlays(): void {
             name: hotel.name,
             categoryText: '酒店锚点',
             timeRange: '全程住宿基准点',
-            costText:
-              hotel.estimated_cost_cny > 0 ? `约 ¥${Math.round(hotel.estimated_cost_cny)}/晚` : '',
+            costText: (() => {
+              if (hotel.estimated_cost_cny <= 0) return ''
+              const hp = formatHotelPrice(hotel)
+              return `${hp.priceText}（${hp.sourceLabel}）`
+            })(),
             address: hotel.address || hotel.city,
             pinType: 'hotel',
             amapUrl: hotelLinks.amapUrl,
