@@ -126,7 +126,7 @@ const marginNotes = computed(() =>
     aria-label="页边铅笔笔记"
   >
     <!-- 主图页边注列表 -->
-    <div v-if="nodes.length === 0 && isStreaming" class="font-hand-journal text-[var(--color-ink-500)]">
+    <div v-if="nodes.length === 0 && isStreaming" class="font-sans text-[var(--color-ink-500)]">
       · 正在翻开地图册…
     </div>
 
@@ -134,7 +134,7 @@ const marginNotes = computed(() =>
       <li
         v-for="note in marginNotes"
         :key="note.id"
-        class="font-hand-journal flex items-baseline justify-between gap-2 text-xs leading-relaxed"
+        class="font-sans flex items-baseline justify-between gap-2 text-xs leading-relaxed"
         :class="
           note.status === 'completed'
             ? 'text-[var(--color-ink-500)]'
@@ -157,7 +157,7 @@ const marginNotes = computed(() =>
         :key="worker.key"
         class="flex items-center gap-2.5"
       >
-        <span class="font-hand-journal w-8 shrink-0 text-xs text-[var(--color-ink-500)]">
+        <span class="font-sans w-8 shrink-0 text-xs text-[var(--color-ink-500)]">
           {{ worker.label }}
         </span>
 
@@ -206,7 +206,7 @@ const marginNotes = computed(() =>
         </div>
       </div>
 
-      <p v-if="parallelSummaryText" class="font-hand-journal text-xs text-[var(--color-ink-500)]">
+      <p v-if="parallelSummaryText" class="font-sans text-xs text-[var(--color-ink-500)]">
         {{ parallelSummaryText }}
       </p>
     </div>

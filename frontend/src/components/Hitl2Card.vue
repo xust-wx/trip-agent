@@ -371,98 +371,109 @@ function handleRevise(): void {
             <li
               v-for="poi in grp.items"
               :key="poi.poi_id"
-              class="flex items-center justify-between gap-2 py-2"
+              class="py-2"
             >
-              <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
-                <input
-                  :checked="selectedPoiIds.includes(poi.poi_id)"
-                  type="checkbox"
-                  :disabled="isLocked"
-                  class="sr-only"
-                  @change="togglePoi(poi.poi_id)"
-                />
-                <!-- 自绘手绘勾复选框 -->
-                <span
-                  class="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border"
-                  :class="
-                    selectedPoiIds.includes(poi.poi_id)
-                      ? 'border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)]'
-                      : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)]'
-                  "
-                  aria-hidden="true"
-                >
-                  <svg
-                    v-if="selectedPoiIds.includes(poi.poi_id)"
-                    class="h-3.5 w-3.5 text-[var(--color-vermilion-600)]"
-                    viewBox="0 0 16 16"
-                    fill="none"
+              <div class="flex items-start justify-between gap-2">
+                <label class="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                  <input
+                    :checked="selectedPoiIds.includes(poi.poi_id)"
+                    type="checkbox"
+                    :disabled="isLocked"
+                    class="sr-only"
+                    @change="togglePoi(poi.poi_id)"
+                  />
+                  <!-- 自绘手绘勾复选框 -->
+                  <span
+                    class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border"
+                    :class="
+                      selectedPoiIds.includes(poi.poi_id)
+                        ? 'border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)]'
+                        : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)]'
+                    "
+                    aria-hidden="true"
                   >
-                    <path
-                      d="M3 8.5L6.5 12L13 4.5"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                </span>
-                <span class="min-w-0 truncate text-[13px] font-medium text-[var(--color-ink-900)]">
-                  {{ poi.name }}
-                </span>
-                <span class="shrink-0 text-xs text-[var(--color-ink-500)]">
-                  {{ CATEGORY_LABELS[poi.category] ?? poi.category }}
-                </span>
-                <span
-                  v-if="poi.indoor && payload.has_rainy_days"
-                  data-testid="poi-indoor-rain-badge"
-                  class="shrink-0 rounded-[2px] border border-[var(--color-rain-500)]/50 bg-[var(--color-indigo-100)]/80 px-1 py-0 text-[10px] leading-tight text-[var(--color-indigo-700)]"
-                >
-                  室内·雨天优先
-                </span>
-                <span
-                  v-else
-                  class="shrink-0 rounded-[2px] border border-[var(--color-paper-300)] px-1 py-0 text-[10px] leading-tight text-[var(--color-ink-500)]"
-                >
-                  {{ poi.indoor ? '室内' : '室外' }}
-                </span>
-                <span
-                  v-if="formatClosedWeekdays(poi.closed_weekdays)"
-                  data-testid="poi-closed-badge"
-                  class="shrink-0 rounded-[2px] border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1 py-0 text-[10px] leading-tight text-[var(--color-vermilion-600)]"
-                >
-                  {{ formatClosedWeekdays(poi.closed_weekdays) }}
-                </span>
-              </label>
+                    <svg
+                      v-if="selectedPoiIds.includes(poi.poi_id)"
+                      class="h-3.5 w-3.5 text-[var(--color-vermilion-600)]"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                    >
+                      <path
+                        d="M3 8.5L6.5 12L13 4.5"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </span>
+                  <span
+                    data-testid="hitl2-poi-name"
+                    class="min-w-0 flex-1 break-words text-[13px] font-medium leading-snug text-[var(--color-ink-900)]"
+                  >
+                    {{ poi.name }}
+                  </span>
+                </label>
 
-              <div class="font-mono-id tabular-nums flex shrink-0 items-center gap-2 text-xs">
-                <span class="text-[var(--color-ink-700)]">
-                  {{ poi.rating != null ? `★${poi.rating.toFixed(1)}` : '—' }}
-                </span>
-                <span class="text-[var(--color-ink-500)]">{{ poi.suggested_duration_min }}m</span>
-                <span
-                  :title="poi.price_confidence === 'low' ? '价格为估算' : undefined"
-                  :class="[
-                    poi.price_confidence === 'high'
-                      ? 'text-[var(--color-ink-900)]'
-                      : poi.price_confidence === 'medium'
-                        ? 'text-[var(--color-ink-500)]'
-                        : 'text-[var(--color-ink-500)] underline decoration-dashed underline-offset-2',
-                  ]"
-                >
-                  {{ poi.estimated_cost_cny > 0 ? `¥${Math.round(poi.estimated_cost_cny)}` : '免费' }}<span
-                    v-if="poi.price_source === 'default_heuristic' && poi.estimated_cost_cny > 0"
-                    class="font-hand-journal ml-0.5 text-[11px]"
-                  >约</span>
-                </span>
                 <button
                   type="button"
                   title="在地图上看"
                   aria-label="在地图上看"
-                  class="cursor-pointer text-[var(--color-indigo-700)] hover:text-[var(--color-vermilion-600)]"
+                  class="mt-0.5 shrink-0 cursor-pointer text-[var(--color-indigo-700)] hover:text-[var(--color-vermilion-600)]"
                   @click="emit('focus-poi', poi.poi_id)"
                 >
                   <MapPin class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
                 </button>
+              </div>
+
+              <div class="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pl-6">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="shrink-0 text-xs text-[var(--color-ink-500)]">
+                    {{ CATEGORY_LABELS[poi.category] ?? poi.category }}
+                  </span>
+                  <span
+                    v-if="poi.indoor && payload.has_rainy_days"
+                    data-testid="poi-indoor-rain-badge"
+                    class="shrink-0 rounded border border-[var(--color-rain-500)]/45 bg-[var(--color-indigo-100)]/75 px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-indigo-700)]"
+                  >
+                    室内·雨天优先
+                  </span>
+                  <span
+                    v-else
+                    class="shrink-0 rounded border border-[var(--color-paper-200)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-ink-500)]"
+                  >
+                    {{ poi.indoor ? '室内' : '室外' }}
+                  </span>
+                  <span
+                    v-if="formatClosedWeekdays(poi.closed_weekdays)"
+                    data-testid="poi-closed-badge"
+                    class="shrink-0 rounded border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-vermilion-600)]"
+                  >
+                    {{ formatClosedWeekdays(poi.closed_weekdays) }}
+                  </span>
+                </div>
+
+                <div class="font-mono-id tabular-nums flex shrink-0 items-center gap-2 text-xs">
+                  <span class="text-[var(--color-ink-700)]">
+                    {{ poi.rating != null ? `★${poi.rating.toFixed(1)}` : '—' }}
+                  </span>
+                  <span class="text-[var(--color-ink-500)]">{{ poi.suggested_duration_min }}m</span>
+                  <span
+                    :title="poi.price_confidence === 'low' ? '价格为估算' : undefined"
+                    :class="[
+                      poi.price_confidence === 'high'
+                        ? 'text-[var(--color-ink-900)]'
+                        : poi.price_confidence === 'medium'
+                          ? 'text-[var(--color-ink-500)]'
+                          : 'text-[var(--color-ink-500)] underline decoration-dashed underline-offset-2',
+                    ]"
+                  >
+                    {{ poi.estimated_cost_cny > 0 ? `¥${Math.round(poi.estimated_cost_cny)}` : '免费' }}<span
+                      v-if="poi.price_source === 'default_heuristic' && poi.estimated_cost_cny > 0"
+                      class="font-hand-journal ml-0.5 text-[11px]"
+                    >约</span>
+                  </span>
+                </div>
               </div>
             </li>
           </ul>
@@ -474,97 +485,108 @@ function handleRevise(): void {
         <li
           v-for="poi in payload.pois"
           :key="poi.poi_id"
-          class="flex items-center justify-between gap-2 py-2"
+          class="py-2"
         >
-          <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
-            <input
-              v-model="selectedPoiIds"
-              type="checkbox"
-              :value="poi.poi_id"
-              :disabled="isLocked"
-              class="sr-only"
-            />
-            <span
-              class="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border"
-              :class="
-                selectedPoiIds.includes(poi.poi_id)
-                  ? 'border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)]'
-                  : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)]'
-              "
-              aria-hidden="true"
-            >
-              <svg
-                v-if="selectedPoiIds.includes(poi.poi_id)"
-                class="h-3.5 w-3.5 text-[var(--color-vermilion-600)]"
-                viewBox="0 0 16 16"
-                fill="none"
+          <div class="flex items-start justify-between gap-2">
+            <label class="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+              <input
+                v-model="selectedPoiIds"
+                type="checkbox"
+                :value="poi.poi_id"
+                :disabled="isLocked"
+                class="sr-only"
+              />
+              <span
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border"
+                :class="
+                  selectedPoiIds.includes(poi.poi_id)
+                    ? 'border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)]'
+                    : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)]'
+                "
+                aria-hidden="true"
               >
-                <path
-                  d="M3 8.5L6.5 12L13 4.5"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            </span>
-            <span class="min-w-0 truncate text-[13px] font-medium text-[var(--color-ink-900)]">
-              {{ poi.name }}
-            </span>
-            <span class="shrink-0 text-xs text-[var(--color-ink-500)]">
-              {{ CATEGORY_LABELS[poi.category] ?? poi.category }}
-            </span>
-            <span
-              v-if="poi.indoor && payload.has_rainy_days"
-              data-testid="poi-indoor-rain-badge"
-              class="shrink-0 rounded-[2px] border border-[var(--color-rain-500)]/50 bg-[var(--color-indigo-100)]/80 px-1 py-0 text-[10px] leading-tight text-[var(--color-indigo-700)]"
-            >
-              室内·雨天优先
-            </span>
-            <span
-              v-else
-              class="shrink-0 rounded-[2px] border border-[var(--color-paper-300)] px-1 py-0 text-[10px] leading-tight text-[var(--color-ink-500)]"
-            >
-              {{ poi.indoor ? '室内' : '室外' }}
-            </span>
-            <span
-              v-if="formatClosedWeekdays(poi.closed_weekdays)"
-              data-testid="poi-closed-badge"
-              class="shrink-0 rounded-[2px] border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1 py-0 text-[10px] leading-tight text-[var(--color-vermilion-600)]"
-            >
-              {{ formatClosedWeekdays(poi.closed_weekdays) }}
-            </span>
-          </label>
+                <svg
+                  v-if="selectedPoiIds.includes(poi.poi_id)"
+                  class="h-3.5 w-3.5 text-[var(--color-vermilion-600)]"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                >
+                  <path
+                    d="M3 8.5L6.5 12L13 4.5"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+              <span
+                data-testid="hitl2-poi-name"
+                class="min-w-0 flex-1 break-words text-[13px] font-medium leading-snug text-[var(--color-ink-900)]"
+              >
+                {{ poi.name }}
+              </span>
+            </label>
 
-          <div class="font-mono-id tabular-nums flex shrink-0 items-center gap-2 text-xs">
-            <span class="text-[var(--color-ink-700)]">
-              {{ poi.rating != null ? `★${poi.rating.toFixed(1)}` : '—' }}
-            </span>
-            <span class="text-[var(--color-ink-500)]">{{ poi.suggested_duration_min }}m</span>
-            <span
-              :title="poi.price_confidence === 'low' ? '价格为估算' : undefined"
-              :class="[
-                poi.price_confidence === 'high'
-                  ? 'text-[var(--color-ink-900)]'
-                  : poi.price_confidence === 'medium'
-                    ? 'text-[var(--color-ink-500)]'
-                    : 'text-[var(--color-ink-500)] underline decoration-dashed underline-offset-2',
-              ]"
-            >
-              {{ poi.estimated_cost_cny > 0 ? `¥${Math.round(poi.estimated_cost_cny)}` : '免费' }}<span
-                v-if="poi.price_source === 'default_heuristic' && poi.estimated_cost_cny > 0"
-                class="font-hand-journal ml-0.5 text-[11px]"
-              >约</span>
-            </span>
             <button
               type="button"
               title="在地图上看"
               aria-label="在地图上看"
-              class="cursor-pointer text-[var(--color-indigo-700)] hover:text-[var(--color-vermilion-600)]"
+              class="mt-0.5 shrink-0 cursor-pointer text-[var(--color-indigo-700)] hover:text-[var(--color-vermilion-600)]"
               @click="emit('focus-poi', poi.poi_id)"
             >
               <MapPin class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
             </button>
+          </div>
+
+          <div class="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pl-6">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="shrink-0 text-xs text-[var(--color-ink-500)]">
+                {{ CATEGORY_LABELS[poi.category] ?? poi.category }}
+              </span>
+              <span
+                v-if="poi.indoor && payload.has_rainy_days"
+                data-testid="poi-indoor-rain-badge"
+                class="shrink-0 rounded border border-[var(--color-rain-500)]/45 bg-[var(--color-indigo-100)]/75 px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-indigo-700)]"
+              >
+                室内·雨天优先
+              </span>
+              <span
+                v-else
+                class="shrink-0 rounded border border-[var(--color-paper-200)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-ink-500)]"
+              >
+                {{ poi.indoor ? '室内' : '室外' }}
+              </span>
+              <span
+                v-if="formatClosedWeekdays(poi.closed_weekdays)"
+                data-testid="poi-closed-badge"
+                class="shrink-0 rounded border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-vermilion-600)]"
+              >
+                {{ formatClosedWeekdays(poi.closed_weekdays) }}
+              </span>
+            </div>
+
+            <div class="font-mono-id tabular-nums flex shrink-0 items-center gap-2 text-xs">
+              <span class="text-[var(--color-ink-700)]">
+                {{ poi.rating != null ? `★${poi.rating.toFixed(1)}` : '—' }}
+              </span>
+              <span class="text-[var(--color-ink-500)]">{{ poi.suggested_duration_min }}m</span>
+              <span
+                :title="poi.price_confidence === 'low' ? '价格为估算' : undefined"
+                :class="[
+                  poi.price_confidence === 'high'
+                    ? 'text-[var(--color-ink-900)]'
+                    : poi.price_confidence === 'medium'
+                      ? 'text-[var(--color-ink-500)]'
+                      : 'text-[var(--color-ink-500)] underline decoration-dashed underline-offset-2',
+                ]"
+              >
+                {{ poi.estimated_cost_cny > 0 ? `¥${Math.round(poi.estimated_cost_cny)}` : '免费' }}<span
+                  v-if="poi.price_source === 'default_heuristic' && poi.estimated_cost_cny > 0"
+                  class="font-hand-journal ml-0.5 text-[11px]"
+                >约</span>
+              </span>
+            </div>
           </div>
         </li>
       </ul>
@@ -632,7 +654,7 @@ function handleRevise(): void {
           :aria-checked="selectedHotelId === hotel.poi_id && !customHotel.trim()"
           :aria-disabled="isLocked"
           tabindex="0"
-          class="journal-transition flex min-w-[220px] shrink-0 cursor-pointer flex-col justify-between gap-2 rounded-[4px] border p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+          class="journal-transition flex min-w-[228px] shrink-0 cursor-pointer flex-col justify-between gap-2 rounded-lg border p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
           :class="
             selectedHotelId === hotel.poi_id && !customHotel.trim()
               ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30'
@@ -668,7 +690,7 @@ function handleRevise(): void {
               <span
                 v-if="getHotelChainBrand(hotel)"
                 data-testid="hitl2-hotel-chain-tag"
-                class="rounded-[2px] border border-[var(--color-indigo-500)]/40 bg-[var(--color-paper-100)] px-1 py-0.2 font-sans text-[10px] text-[var(--color-indigo-700)]"
+                class="rounded border border-[var(--color-indigo-500)]/40 bg-[var(--color-paper-100)] px-1.5 py-0.5 font-sans text-[11px] leading-none text-[var(--color-indigo-700)]"
               >
                 {{ getHotelChainBrand(hotel) }}
               </span>

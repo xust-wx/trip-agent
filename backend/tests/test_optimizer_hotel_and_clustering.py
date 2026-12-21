@@ -205,7 +205,8 @@ async def test_select_or_enrich_hotels_degrades_on_around_and_detail_errors(
     assert failed_once
     assert len(res_detail_fail) >= 2
     assert res_detail_fail[0].poi_id != "H_FAR"
-    assert any(h.poi_id == "H_FAR" for h in res_detail_fail)
+    # 存在 <=10km 城区酒店时硬淘汰 >10km 远郊酒店
+    assert all(h.poi_id != "H_FAR" for h in res_detail_fail)
 
 
 def test_clustering_avoids_closed_monday_and_assigns_indoor_to_rainy_day() -> None:

@@ -21,7 +21,7 @@ const emit = defineEmits<{
 <template>
   <span
     v-if="props.removable"
-    class="inline-flex items-center gap-1.5 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-2 py-0.5 text-xs font-medium text-[var(--color-ink-900)]"
+    class="inline-flex items-center gap-1.5 rounded-md border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-2.5 py-1 text-xs font-medium text-[var(--color-ink-900)]"
   >
     <span><slot /></span>
     <button
@@ -39,7 +39,7 @@ const emit = defineEmits<{
     type="button"
     :disabled="props.disabled"
     :aria-pressed="props.selected"
-    class="journal-transition inline-flex cursor-pointer items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)] disabled:cursor-not-allowed disabled:opacity-50"
+    class="journal-transition inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)] disabled:cursor-not-allowed disabled:opacity-50"
     :class="
       props.selected
         ? 'border-[var(--color-ink-900)] bg-[var(--color-ink-900)] text-[var(--color-paper-50)]'

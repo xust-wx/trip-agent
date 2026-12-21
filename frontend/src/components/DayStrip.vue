@@ -128,21 +128,21 @@ function handleHandleKeydown(ev: KeyboardEvent): void {
 
 <template>
   <section
-    class="paper-shadow flex flex-col rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] [contain:layout_style]"
+    class="paper-shadow flex flex-col rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] [contain:layout_style]"
     :class="props.expanded ? 'h-[60vh]' : 'h-[168px]'"
     aria-label="底部横向日程带"
   >
     <!-- 把手栏 -->
     <div
-      class="flex h-9 shrink-0 touch-none items-center justify-between border-b border-[var(--color-paper-200)] px-4"
+      class="flex h-10 shrink-0 touch-none items-center justify-between border-b border-[var(--color-paper-200)] px-4"
       @pointerdown="handlePointerDown"
       @pointerup="handlePointerUp"
     >
-      <div class="flex items-center gap-3">
-        <span class="font-serif-journal text-xs font-semibold text-[var(--color-ink-900)]">
+      <div class="flex min-w-0 flex-1 items-center gap-3">
+        <span class="font-serif-journal shrink-0 whitespace-nowrap text-xs font-semibold text-[var(--color-ink-900)]">
           Day {{ activeDay?.day_index ?? 1 }} 日程带
         </span>
-        <span v-if="activeDay?.theme" class="font-hand-journal truncate text-xs text-[var(--color-ink-500)]">
+        <span v-if="activeDay?.theme" class="font-sans truncate text-xs text-[var(--color-ink-500)]">
           {{ activeDay.theme }}
         </span>
       </div>
@@ -152,7 +152,7 @@ function handleHandleKeydown(ev: KeyboardEvent): void {
         data-testid="daystrip-toggle-btn"
         :aria-expanded="props.expanded"
         :aria-label="props.expanded ? '收起日程带' : '展开日程带'"
-        class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-2 text-xs text-[var(--color-ink-700)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+        class="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-[var(--color-paper-200)] bg-[var(--color-paper-100)] px-2.5 text-xs text-[var(--color-ink-700)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
         @click="emit('update:expanded', !props.expanded)"
         @keydown="handleHandleKeydown"
       >
@@ -182,7 +182,7 @@ function handleHandleKeydown(ev: KeyboardEvent): void {
             :key="item.stop.poi.poi_id"
             type="button"
             data-testid="daystrip-block"
-            class="journal-transition absolute top-1.5 flex h-11 cursor-pointer flex-col justify-center rounded-[2px] border px-2 text-left text-[var(--color-paper-50)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ink-900)]"
+            class="journal-transition absolute top-1.5 flex h-11 cursor-pointer flex-col justify-center rounded border px-2 text-left text-[var(--color-paper-50)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ink-900)]"
             :class="
               selectedPoiId === item.stop.poi.poi_id
                 ? 'z-20 border-[var(--color-ink-900)] ring-1 ring-[var(--color-ink-900)]'
@@ -200,14 +200,14 @@ function handleHandleKeydown(ev: KeyboardEvent): void {
             <span class="truncate text-xs font-medium leading-tight">
               {{ item.stop.poi.name }}
             </span>
-            <span class="font-mono-id truncate text-[10px] opacity-90">
+            <span class="font-mono-id truncate text-[11px] opacity-90">
               {{ formatMinute(item.stop.arrival_minute) }}
             </span>
 
             <!-- 餐次角标 -->
             <span
               v-if="item.mealBadge"
-              class="font-hand-journal absolute -top-2 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--color-ochre-500)] bg-[var(--color-paper-50)] text-[10px] text-[var(--color-ink-900)]"
+              class="font-sans absolute -top-2 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--color-ochre-500)] bg-[var(--color-paper-50)] text-[11px] leading-none text-[var(--color-ink-900)]"
             >
               {{ item.mealBadge }}
             </span>
@@ -216,7 +216,7 @@ function handleHandleKeydown(ev: KeyboardEvent): void {
             <div
               v-if="hoveredStopId === item.stop.poi.poi_id"
               role="tooltip"
-              class="paper-shadow pointer-events-none absolute bottom-full left-0 z-30 mb-2 w-44 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-2 text-xs text-[var(--color-ink-900)]"
+              class="paper-shadow pointer-events-none absolute bottom-full left-0 z-30 mb-2 w-44 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-2.5 text-xs text-[var(--color-ink-900)]"
             >
               <p class="font-serif-journal truncate font-semibold">{{ item.stop.poi.name }}</p>
               <p class="font-mono-id text-[11px] text-[var(--color-ink-500)]">

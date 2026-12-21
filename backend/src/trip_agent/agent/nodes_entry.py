@@ -452,9 +452,7 @@ async def load_memory_and_route(
             and seed_intent is not None
         )
         greeting_reply = (
-            None
-            if (pending_clarification or current_itinerary is not None)
-            else _match_greeting_or_capability_query(user_message)
+            None if pending_clarification else _match_greeting_or_capability_query(user_message)
         )
         if is_seeded_new_trip:
             assert seed_intent is not None

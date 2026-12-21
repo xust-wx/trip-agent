@@ -222,7 +222,7 @@ const workerMaxMs = computed<number>(() => {
           id="trace-run-select"
           v-model="selectedRunId"
           data-testid="trace-run-select"
-          class="font-mono-id h-8 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-2 text-xs text-[var(--color-ink-900)] focus:border-[var(--color-vermilion-600)] focus:outline-none"
+          class="font-mono-id h-8 rounded-md border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-2.5 text-xs text-[var(--color-ink-900)] focus:border-[var(--color-vermilion-600)] focus:outline-none"
         >
           <option
             v-if="latestTrace && !tracesHistory.some((h) => h.run_id === latestTrace!.run_id)"
@@ -247,32 +247,32 @@ const workerMaxMs = computed<number>(() => {
       </div>
 
       <template v-else>
-        <!-- 顶部 4 个 40px 衬线大数字 -->
+        <!-- 顶部 4 个衬线大数字 -->
         <div class="grid grid-cols-2 gap-3">
-          <div class="rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3">
+          <div class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4">
             <span class="text-xs text-[var(--color-ink-500)]">总耗时</span>
-            <p class="font-serif-journal tabular-nums mt-1 text-[34px] font-bold leading-none text-[var(--color-ink-900)]">
+            <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-semibold leading-none text-[var(--color-ink-900)]">
               {{ activeTrace.total_elapsed_ms }}<span class="ml-1 font-mono-id text-xs font-normal text-[var(--color-ink-500)]">ms</span>
             </p>
           </div>
 
-          <div class="rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3">
+          <div class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4">
             <span class="text-xs text-[var(--color-ink-500)]">LLM 调用次数</span>
-            <p class="font-serif-journal tabular-nums mt-1 text-[34px] font-bold leading-none text-[var(--color-ink-900)]">
+            <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-semibold leading-none text-[var(--color-ink-900)]">
               {{ activeTrace.llm_calls }}
             </p>
           </div>
 
-          <div class="rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3">
+          <div class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4">
             <span class="text-xs text-[var(--color-ink-500)]">总 Tokens</span>
-            <p class="font-serif-journal tabular-nums mt-1 text-[34px] font-bold leading-none text-[var(--color-ink-900)]">
+            <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-semibold leading-none text-[var(--color-ink-900)]">
               {{ activeTrace.total_tokens }}
             </p>
           </div>
 
-          <div class="rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3">
+          <div class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4">
             <span class="text-xs text-[var(--color-ink-500)]">缓存命中率</span>
-            <p class="font-serif-journal tabular-nums mt-1 text-[34px] font-bold leading-none text-[var(--color-ink-900)]">
+            <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-semibold leading-none text-[var(--color-ink-900)]">
               {{ (activeTrace.cache_hit_rate * 100).toFixed(1) }}%
             </p>
           </div>
@@ -282,12 +282,12 @@ const workerMaxMs = computed<number>(() => {
         <section
           v-if="showParallelEfficiency"
           data-testid="trace-parallel-efficiency"
-          class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3.5"
+          class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4"
           aria-label="并行加速比"
         >
           <div class="mb-2 flex items-baseline justify-between gap-2">
             <h3 class="font-serif-journal text-sm font-semibold text-[var(--color-ink-900)]">并行效率</h3>
-            <span class="font-hand-journal text-xs text-[var(--color-vermilion-600)]">
+            <span class="font-sans text-xs font-medium text-[var(--color-vermilion-600)]">
               并行加速 ×{{ activeTrace.parallel_speedup.toFixed(1) }}
             </span>
           </div>
@@ -322,7 +322,7 @@ const workerMaxMs = computed<number>(() => {
         </section>
 
         <!-- 瀑布图（并行 worker 同组左括号标注"并行"，条上不放字） -->
-        <section class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3.5" aria-label="节点耗时瀑布图">
+        <section class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4" aria-label="节点耗时瀑布图">
           <h3 class="font-serif-journal mb-3 text-sm font-semibold text-[var(--color-ink-900)]">
             节点 Span 瀑布图
           </h3>
@@ -390,7 +390,7 @@ const workerMaxMs = computed<number>(() => {
         <section
           v-if="baselines.length > 0"
           data-testid="trace-baseline-summary"
-          class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3.5"
+          class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4"
           aria-label="基线对比摘要"
         >
           <h3 class="font-serif-journal mb-2 text-sm font-semibold text-[var(--color-ink-900)]">
@@ -414,7 +414,7 @@ const workerMaxMs = computed<number>(() => {
         </section>
 
         <!-- 账本两列表格 -->
-        <section class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3.5" aria-label="系统运行账本">
+        <section class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4" aria-label="系统运行账本">
           <h3 class="font-serif-journal mb-2 text-sm font-semibold text-[var(--color-ink-900)]">
             数据源与修复账本
           </h3>

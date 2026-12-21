@@ -1589,4 +1589,64 @@ describe('useTripWorkspace composable', () => {
     })
     expect(ws.itineraryUpdatedInRun.value).toBe(true)
   })
+
+  it('test_bootstrap_skips_empty_off_topic_shells', async () => {
+    vi.mocked(apiClient.listTrips).mockResolvedValueOnce({
+      items: [
+        makeSummary({
+          thread_id: 'shell-1',
+          title: '新行程',
+          destination: null,
+          status: 'completed',
+          has_itinerary: false,
+        }),
+        makeSummary({
+          thread_id: 'real-2',
+          title: '杭州三日游',
+          destination: '杭州',
+          status: 'completed',
+          has_itinerary: true,
+        }),
+      ],
+      total: 2,
+    })
+    vi.mocked(apiClient.getTripDetail).mockResolvedValueOnce({
+      thread_id: 'real-2',
+      parent_thread_id: null,
+      title: '杭州三日游',
+      destination: '杭州',
+      status: 'completed',
+      active_run_id: null,
+      latest_run_id: 'run-2',
+      pending_interrupt: null,
+      messages: [{ role: 'user', content: '去杭州' }],
+      itinerary: makeItinerary('杭州', '北京'),
+      created_at: 1700000000,
+      updated_at: 1700000200,
+    })
+
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+    await ws.bootstrap()
+    expect(apiClient.getTripDetail).toHaveBeenCalledWith('real-2')
+    expect(ws.activeThreadId.value).toBe('real-2')
+
+    // 列表全为空壳时留在封面页，不拉详情
+    vi.mocked(apiClient.getTripDetail).mockClear()
+    vi.mocked(apiClient.listTrips).mockResolvedValueOnce({
+      items: [
+        makeSummary({
+          thread_id: 'shell-only',
+          title: '新行程',
+          destination: null,
+          status: 'completed',
+          has_itinerary: false,
+        }),
+      ],
+      total: 1,
+    })
+    const ws2 = useTripWorkspace({ retryBaseDelayMs: 0 })
+    await ws2.bootstrap()
+    expect(apiClient.getTripDetail).not.toHaveBeenCalled()
+    expect(ws2.activeThreadId.value).toBeNull()
+  })
 })

@@ -212,7 +212,7 @@ function handleClearAllConfirm(): void {
       </Annotation>
 
       <PaperCard variant="note" padding="sm">
-        <p class="font-hand-journal text-xs text-[var(--color-ink-700)]">
+        <p class="font-sans text-xs leading-relaxed text-[var(--color-ink-700)]">
           保存后的偏好将跨会话记忆，新建行程规划时自动作为默认约束载入。
         </p>
       </PaperCard>
@@ -230,7 +230,7 @@ function handleClearAllConfirm(): void {
           placeholder="如：上海、北京、广州"
           class="lined-input h-8 w-full px-1 text-[13px] text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
         />
-        <p class="font-hand-journal text-xs text-[var(--color-ink-500)]">
+        <p class="font-sans text-xs text-[var(--color-ink-500)]">
           用于估算往返高铁或航班时间与费用
         </p>
       </div>

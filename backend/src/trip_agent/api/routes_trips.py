@@ -36,7 +36,9 @@ async def list_trips(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> TripListResponse:
     """按更新时间倒序列出当前用户的全部历史行程。"""
-    records = await container.app_db.list_trips_for_user(user_id, limit=limit)
+    records = await container.app_db.list_trips_for_user(
+        user_id, limit=limit, exclude_empty_shells=True
+    )
     items = [TripSummaryDTO.from_record(rec) for rec in records]
     return TripListResponse(items=items, total=len(items))
 

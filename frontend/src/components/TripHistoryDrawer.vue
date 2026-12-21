@@ -37,8 +37,7 @@ const visibleTrips = computed<TripSummaryDTO[]>(() =>
         trip.status === 'completed' &&
         !trip.has_itinerary &&
         !trip.destination &&
-        trip.title === '新行程' &&
-        trip.thread_id !== props.activeThreadId
+        trip.title === '新行程'
       ),
   ),
 )
@@ -130,7 +129,7 @@ function confirmDelete(threadId: string): void {
       <!-- 线稿旅行箱空态 -->
       <div
         v-else-if="visibleTrips.length === 0"
-        class="flex flex-col items-center justify-center rounded-[4px] border border-dashed border-[var(--color-paper-300)] px-5 py-12 text-center"
+        class="flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--color-paper-300)] px-5 py-12 text-center"
       >
         <svg class="mb-3 h-12 w-12 text-[var(--color-ink-500)]" viewBox="0 0 48 48" fill="none" aria-hidden="true">
           <rect x="8" y="14" width="32" height="24" rx="2" stroke="currentColor" stroke-width="1.5" />
@@ -138,7 +137,7 @@ function confirmDelete(threadId: string): void {
           <line x1="16" y1="14" x2="16" y2="38" stroke="#D6CBB0" stroke-width="1.5" />
           <line x1="32" y1="14" x2="32" y2="38" stroke="#D6CBB0" stroke-width="1.5" />
         </svg>
-        <p class="font-hand-journal text-sm text-[var(--color-ink-700)]">
+        <p class="font-sans text-sm text-[var(--color-ink-700)]">
           还没有行程，去规划第一趟吧
         </p>
       </div>
@@ -148,11 +147,11 @@ function confirmDelete(threadId: string): void {
         <li v-for="trip in visibleTrips" :key="trip.thread_id">
           <div
             data-testid="history-trip-item"
-            class="journal-transition rounded-[4px] border p-3.5"
+            class="journal-transition rounded-lg border p-3.5"
             :class="
               trip.thread_id === activeThreadId
                 ? 'paper-double-border bg-[var(--color-paper-100)]'
-                : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)] hover:bg-[var(--color-paper-100)]/60'
+                : 'border-[var(--color-paper-200)] bg-[var(--color-paper-50)] hover:border-[var(--color-paper-300)] hover:bg-[var(--color-paper-100)]/60'
             "
           >
             <div class="flex items-start justify-between gap-2">
@@ -193,7 +192,7 @@ function confirmDelete(threadId: string): void {
                   />
                   <span
                     v-if="trip.parent_thread_id"
-                    class="font-hand-journal text-xs text-[var(--color-indigo-700)]"
+                    class="font-sans text-xs text-[var(--color-indigo-700)]"
                   >
                     重开派生
                   </span>
@@ -207,7 +206,7 @@ function confirmDelete(threadId: string): void {
               <button
                 type="button"
                 aria-label="更多操作"
-                class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-[var(--color-ink-500)] hover:bg-[var(--color-paper-200)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+                class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--color-ink-500)] hover:bg-[var(--color-paper-200)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
                 @click="toggleMenu(trip.thread_id)"
               >
                 <MoreHorizontal class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />

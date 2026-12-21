@@ -1806,6 +1806,7 @@ async def optimize_itinerary(
         request=request,
         active_pois=active_pois,
         day_contexts=day_contexts,
+        weather_days=weather_days,
         current_days=days,
         current_unscheduled_count=len(unscheduled_pois),
         dist_m=dist_m,
@@ -2783,11 +2784,31 @@ def _summarize_pace_variant(
     )
 
 
+def _restaurant_fits_meal_slot(
+    poi: GroundedPOI,
+    meal_slot: Literal["lunch", "dinner"] | None,
+    weekday: int | None,
+) -> bool:
+    """校验候选餐厅在目标日期未闭馆，且与午/晚餐时间窗至少有 45 分钟有效营业交集。"""
+    if weekday is not None and weekday in poi.closed_weekdays:
+        return False
+    if meal_slot == "lunch":
+        slot_start, slot_end = LUNCH_WINDOW
+    elif meal_slot == "dinner":
+        slot_start, slot_end = DINNER_WINDOW
+    else:
+        return True
+    overlap_start = max(poi.open_window.open_minute, slot_start)
+    overlap_end = min(poi.open_window.close_minute, slot_end)
+    return (overlap_end - overlap_start) >= 45
+
+
 async def _build_pace_variants(
     *,
     request: TripRequest,
     active_pois: list[GroundedPOI],
     day_contexts: list[DayContext],
+    weather_days: list[WeatherDay],
     current_days: list[DayPlan],
     current_unscheduled_count: int,
     dist_m: list[list[int]],
@@ -2859,6 +2880,91 @@ async def _build_pace_variants(
             candidate_restaurants=candidate_restaurants,
             map_service=offline_proxy,  # type: ignore[arg-type]
         )
+        alt_violations = evaluate_itinerary(
+            alt_req, alt_days, weather_days, hotel_anchor=hotel_anchor
+        )
+        alt_working = _extract_scenic_buckets(alt_days)
+        if (
+            active_pois
+            and any(not b for b in alt_working)
+            and not any(v.severity == "error" for v in alt_violations)
+            and _backfill_empty_buckets(
+                alt_working,
+                active_pois,
+                day_contexts,
+                must_tokens,
+                alt_req.day_start_minute,
+                pace=pace_target,
+            )
+        ):
+            cap_dropped.extend(
+                _enforce_pace_day_capacity(
+                    alt_working,
+                    day_contexts,
+                    pace_target,
+                    must_tokens,
+                    alt_req.day_start_minute,
+                )
+            )
+            alt_days, alt_dropped, _warns, _core_t = await _build_all_days(
+                request=alt_req,
+                day_contexts=day_contexts,
+                buckets=alt_working,
+                distance_fn=distance_fn,
+                leg_source=leg_source,
+                must_visit_ids=must_visit_ids,
+                hotel_anchor=hotel_anchor,
+                return_hub_poi=return_hub_poi,
+                candidate_restaurants=candidate_restaurants,
+                map_service=offline_proxy,  # type: ignore[arg-type]
+            )
+            alt_violations = evaluate_itinerary(
+                alt_req, alt_days, weather_days, hotel_anchor=hotel_anchor
+            )
+            alt_working = _extract_scenic_buckets(alt_days)
+
+        if any(v.severity == "error" for v in alt_violations):
+            step = compute_single_repair_step(
+                request=alt_req,
+                days=alt_days,
+                violations=alt_violations,
+                active_pois=active_pois,
+                weather_days=weather_days,
+                current_hotel=hotel_anchor,
+                candidate_hotels=[hotel_anchor] if hotel_anchor is not None else [],
+                candidate_restaurants=candidate_restaurants,
+                banned_restaurant_ids=set(),
+                dur_matrix=dur_m,
+                index_map=index_map,
+                working_buckets=alt_working,
+            )
+            if step.changed:
+                alt_working = step.working_buckets
+                cap_dropped.extend(
+                    _enforce_pace_day_capacity(
+                        alt_working,
+                        day_contexts,
+                        pace_target,
+                        must_tokens,
+                        alt_req.day_start_minute,
+                    )
+                )
+                repaired_banned = set(step.banned_restaurant_ids)
+                repaired_restaurants = [
+                    r for r in candidate_restaurants if r.poi_id not in repaired_banned
+                ]
+                alt_days, alt_dropped, _warns, _core_t = await _build_all_days(
+                    request=alt_req,
+                    day_contexts=day_contexts,
+                    buckets=alt_working,
+                    distance_fn=distance_fn,
+                    leg_source=leg_source,
+                    must_visit_ids=must_visit_ids,
+                    hotel_anchor=step.new_hotel,
+                    return_hub_poi=return_hub_poi,
+                    candidate_restaurants=repaired_restaurants,
+                    map_service=offline_proxy,  # type: ignore[arg-type]
+                )
         scheduled_ids = {s.poi.poi_id for d in alt_days for s in d.stops if s.meal_slot is None}
         dropped_ids = {
             item.poi.poi_id for item in cap_dropped if item.poi.poi_id not in scheduled_ids
@@ -3153,13 +3259,18 @@ async def apply_quick_edit(
                 else all_rest_pool
             )
             eligible_pool = diet_pool or all_rest_pool
+            day_weekday = days[d_pos].weekday
+            meal_slot = old_stop.meal_slot
+            slot_eligible = [
+                r for r in eligible_pool if _restaurant_fits_meal_slot(r, meal_slot, day_weekday)
+            ]
             cands = [
                 r
-                for r in eligible_pool
+                for r in slot_eligible
                 if r.poi_id != old_stop.poi.poi_id and r.poi_id not in used_all_ids
             ]
             if not cands:
-                cands = [r for r in eligible_pool if r.poi_id != old_stop.poi.poi_id]
+                cands = [r for r in slot_eligible if r.poi_id != old_stop.poi.poi_id]
             if cands:
                 cands.sort(
                     key=lambda r: (
@@ -3194,7 +3305,7 @@ async def apply_quick_edit(
                 )
                 changed = True
             else:
-                summary = "当前备选池暂无其他可替换餐厅"
+                summary = "当前备选池暂无符合该用餐时段的顺路餐厅"
 
     elif action == "insert_unscheduled":
         if not poi_id:

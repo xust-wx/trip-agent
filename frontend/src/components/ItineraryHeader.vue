@@ -16,6 +16,7 @@ const props = defineProps<{
   activeTab: DetailTabKey
   latestDiff?: ItineraryVisualDiff | null
   canUndo?: boolean
+  undoCount?: number
   quickEditPending?: boolean
 }>()
 
@@ -144,23 +145,34 @@ const savedPercent = computed<number | null>(() => {
       </button>
       <span v-else />
 
-      <div class="flex shrink-0 items-center gap-1.5">
+      <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+        <button
+          v-if="props.canUndo && !props.latestDiff"
+          type="button"
+          data-testid="undo-edit-btn"
+          :disabled="props.quickEditPending"
+          class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-50"
+          @click="emit('undo')"
+        >
+          <Undo2 class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
+          <span>{{ props.undoCount && props.undoCount > 1 ? `撤销调整（剩${props.undoCount}步）` : '撤销调整' }}</span>
+        </button>
         <button
           type="button"
           data-testid="export-ics-btn"
-          class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)]/70 px-2 py-1 text-[11px] text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]"
+          class="journal-transition inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--color-paper-200)] bg-[var(--color-paper-100)]/70 px-2.5 py-1.5 text-xs text-[var(--color-ink-700)] hover:border-[var(--color-paper-300)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)]"
           @click="emit('export-ics')"
         >
-          <Calendar class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+          <Calendar class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
           <span>导出日历 (.ics)</span>
         </button>
         <button
           type="button"
           data-testid="print-pdf-btn"
-          class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)]/70 px-2 py-1 text-[11px] text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]"
+          class="journal-transition inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--color-paper-200)] bg-[var(--color-paper-100)]/70 px-2.5 py-1.5 text-xs text-[var(--color-ink-700)] hover:border-[var(--color-paper-300)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)]"
           @click="emit('print-pdf')"
         >
-          <Printer class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+          <Printer class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
           <span>打印 / PDF</span>
         </button>
       </div>
@@ -170,7 +182,7 @@ const savedPercent = computed<number | null>(() => {
     <div
       v-if="props.latestDiff"
       data-testid="visual-diff-banner"
-      class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--color-vermilion-600)]/45 bg-[var(--color-vermilion-100)]/35 px-3 py-2 text-xs text-[var(--color-ink-900)]"
+      class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/30 px-3.5 py-2.5 text-xs text-[var(--color-ink-900)]"
     >
       <p class="min-w-0 flex-1 leading-snug">{{ props.latestDiff.summary }}</p>
       <div class="flex shrink-0 items-center gap-2">
@@ -179,19 +191,19 @@ const savedPercent = computed<number | null>(() => {
           type="button"
           data-testid="undo-edit-btn"
           :disabled="props.quickEditPending"
-          class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-50"
+          class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('undo')"
         >
-          <Undo2 class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
-          <span>撤销本次调整</span>
+          <Undo2 class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+          <span>{{ props.undoCount && props.undoCount > 1 ? `撤销本次调整（剩${props.undoCount}步）` : '撤销本次调整' }}</span>
         </button>
         <button
           type="button"
           aria-label="关闭变更摘要"
-          class="cursor-pointer rounded p-0.5 text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]"
+          class="cursor-pointer rounded-md p-1 text-[var(--color-ink-500)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)]"
           @click="emit('dismiss-diff')"
         >
-          <X class="h-3.5 w-3.5" :stroke-width="1.6" aria-hidden="true" />
+          <X class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
         </button>
       </div>
     </div>
@@ -200,7 +212,7 @@ const savedPercent = computed<number | null>(() => {
     <div
       v-if="paceVariants.length >= 2"
       data-testid="pace-variants-switcher"
-      class="mt-3 grid grid-cols-2 gap-2"
+      class="mt-3 grid grid-cols-2 gap-2.5"
       role="group"
       aria-label="节奏双方案对比切换"
     >
@@ -211,11 +223,11 @@ const savedPercent = computed<number | null>(() => {
         :data-testid="`pace-variant-${variant.pace}`"
         :aria-pressed="variant.is_current"
         :disabled="props.quickEditPending"
-        class="journal-transition flex cursor-pointer flex-col items-start gap-0.5 rounded-[4px] border px-2.5 py-2 text-left disabled:cursor-not-allowed disabled:opacity-60"
+        class="journal-transition flex cursor-pointer flex-col items-start gap-1 rounded-lg border p-3 text-left disabled:cursor-not-allowed disabled:opacity-60"
         :class="
           variant.is_current
-            ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30 text-[var(--color-ink-900)]'
-            : 'border-[var(--color-paper-300)] bg-[var(--color-paper-100)]/50 text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)]'
+            ? 'border-[var(--color-vermilion-600)]/80 bg-[var(--color-vermilion-100)]/25 text-[var(--color-ink-900)]'
+            : 'border-[var(--color-paper-200)] bg-[var(--color-paper-100)]/50 text-[var(--color-ink-700)] hover:border-[var(--color-paper-300)] hover:bg-[var(--color-paper-100)]'
         "
         @click="!variant.is_current && emit('switch-pace', variant.pace)"
       >
@@ -223,15 +235,15 @@ const savedPercent = computed<number | null>(() => {
           <span class="font-serif-journal text-xs font-semibold">{{ variant.label }}</span>
           <span
             v-if="variant.is_current"
-            class="rounded-[2px] bg-[var(--color-vermilion-600)] px-1 py-0 text-[10px] leading-tight text-[var(--color-paper-50)]"
+            class="rounded bg-[var(--color-vermilion-600)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-paper-50)]"
           >
             当前
           </span>
         </div>
-        <span class="font-mono-id tabular-nums text-[10px] text-[var(--color-ink-500)]">
+        <span class="font-mono-id tabular-nums text-[11px] text-[var(--color-ink-500)]">
           日均 {{ variant.avg_stops_per_day }} 站 · 约 {{ formatEndTime(variant.avg_end_minute) }} 结束
         </span>
-        <span class="font-mono-id tabular-nums text-[10px] text-[var(--color-ink-500)]">
+        <span class="font-mono-id tabular-nums text-[11px] text-[var(--color-ink-500)]">
           总通勤 {{ variant.total_transit_min }}m<template v-if="variant.unscheduled_count > 0"> · 备选 {{ variant.unscheduled_count }}</template>
         </span>
       </button>

@@ -3,6 +3,7 @@ import type { GroundedPOI, TripItinerary } from '../../types/api'
 import {
   buildAmapNavigationUrl,
   buildAmapRouteUrl,
+  buildIcsFilename,
   buildItineraryIcs,
   computeItineraryDiff,
 } from '../tripExport'
@@ -164,5 +165,20 @@ describe('tripExport utilities', () => {
     expect(diff.summary).toContain('Day 2')
     expect(diff.summary).toContain('中国茶叶博物馆')
     expect(diff.summary).toContain('Day 1 未改动')
+  })
+
+  it('builds ASCII-safe .ics download filenames preserving city slugs', () => {
+    const hz = makeSampleItinerary()
+    expect(buildIcsFilename(hz)).toBe('trip-hangzhou-2026-12-22.ics')
+
+    const hzWithSuffix = makeSampleItinerary()
+    hzWithSuffix.request.destination = '杭州市'
+    expect(buildIcsFilename(hzWithSuffix)).toBe('trip-hangzhou-2026-12-22.ics')
+
+    const unknownCity = makeSampleItinerary()
+    unknownCity.request.destination = '某未知小城'
+    const unknownName = buildIcsFilename(unknownCity)
+    expect(unknownName).toBe('trip-itinerary-2026-12-22.ics')
+    expect(/^[\x20-\x7E]+$/.test(unknownName)).toBe(true)
   })
 })

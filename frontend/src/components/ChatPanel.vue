@@ -226,7 +226,7 @@ watch(
           v-else-if="msg.role === 'system'"
           class="flex items-center justify-between gap-3 border-y border-dashed border-[var(--color-paper-300)] py-2 text-xs text-[var(--color-ink-500)]"
         >
-          <span class="font-hand-journal">{{ msg.content }}</span>
+          <span class="font-sans">{{ msg.content }}</span>
           <button
             v-if="msg.content.includes('取消') && lastUserMessage && !isStreaming"
             type="button"
@@ -241,9 +241,9 @@ watch(
         <div
           v-else-if="isDuplicateSummaryMessage(msg, idx)"
           data-testid="duplicate-summary-collapsed"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-3.5 py-2.5 text-xs text-[var(--color-ink-700)]"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-100)]/70 px-3.5 py-2.5 text-xs text-[var(--color-ink-700)]"
         >
-          <span class="font-hand-journal">行程攻略已同步至「行程手账 · 随行笔录」</span>
+          <span class="font-sans">行程攻略已同步至「行程手账 · 随行笔录」</span>
           <div class="flex items-center gap-2.5">
             <button
               type="button"
@@ -270,11 +270,11 @@ watch(
       <div
         v-if="hitl1ConfirmedSummary"
         data-testid="hitl1-confirmed-summary"
-        class="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-100)] px-3 py-2 text-xs text-[var(--color-ink-700)]"
+        class="flex items-center justify-between gap-2 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-100)]/70 px-3.5 py-2.5 text-xs text-[var(--color-ink-700)]"
       >
-        <span class="font-hand-journal">{{ hitl1ConfirmedSummary }}</span>
+        <span class="font-sans">{{ hitl1ConfirmedSummary }}</span>
         <span
-          class="stamp-surface font-hand-journal rounded-full border border-[var(--color-vermilion-600)] px-2 py-0.5 text-[11px] text-[var(--color-vermilion-600)]"
+          class="stamp-surface font-sans shrink-0 rounded-full border border-[var(--color-vermilion-600)] px-2 py-0.5 text-[11px] text-[var(--color-vermilion-600)]"
         >
           已确认
         </span>
@@ -283,11 +283,11 @@ watch(
       <div
         v-if="hitl2ConfirmedSummary"
         data-testid="hitl2-confirmed-summary"
-        class="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-100)] px-3 py-2 text-xs text-[var(--color-ink-700)]"
+        class="flex items-center justify-between gap-2 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-100)]/70 px-3.5 py-2.5 text-xs text-[var(--color-ink-700)]"
       >
-        <span class="font-hand-journal">{{ hitl2ConfirmedSummary }}</span>
+        <span class="font-sans">{{ hitl2ConfirmedSummary }}</span>
         <span
-          class="stamp-surface font-hand-journal rounded-full border border-[var(--color-moss-600)] px-2 py-0.5 text-[11px] text-[var(--color-moss-600)]"
+          class="stamp-surface font-sans shrink-0 rounded-full border border-[var(--color-moss-600)] px-2 py-0.5 text-[11px] text-[var(--color-moss-600)]"
         >
           已入池
         </span>

@@ -325,16 +325,34 @@ class AppDatabase:
             raise TripAccessDeniedError(f"User '{user_id}' does not own trip '{thread_id}'")
         return _row_to_trip_record(row)
 
-    async def list_trips_for_user(self, user_id: str, limit: int = 50) -> list[TripRecord]:
+    async def list_trips_for_user(
+        self,
+        user_id: str,
+        limit: int = 50,
+        *,
+        exclude_empty_shells: bool = False,
+    ) -> list[TripRecord]:
         """按更新时间倒序列出指定用户的历史行程。"""
         await self.initialize()
+        shell_filter = (
+            """
+            AND NOT (
+                status = 'completed'
+                AND latest_itinerary_json IS NULL
+                AND (destination IS NULL OR TRIM(destination) = '')
+                AND title = '新行程'
+            )
+            """
+            if exclude_empty_shells
+            else ""
+        )
         async with (
             self._connect() as db,
             db.execute(
                 f"""
                 SELECT {_TRIP_SELECT_COLUMNS}
                 FROM trips
-                WHERE user_id = ?
+                WHERE user_id = ?{shell_filter}
                 ORDER BY updated_at DESC, rowid DESC
                 LIMIT ?
                 """,

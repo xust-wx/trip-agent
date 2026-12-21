@@ -130,20 +130,25 @@ function computeDaysInclusive(startStr: string, endStr: string): number | null {
   return diff
 }
 
-function getWindowDayCells(win: DateWindowOption): Array<{ key: string; isRainy: boolean; score: number }> {
+function getWindowDayCells(
+  win: DateWindowOption,
+): Array<{ key: string; isRainy: boolean; score: number; label: string; tooltip: string }> {
+  const buildCell = (key: string, dateStr: string, isRainy: boolean, score: number) => {
+    const label = isRainy ? '雨' : score >= 80 ? '晴' : score >= 60 ? '阴' : '差'
+    const stateText = isRainy ? '预计有雨' : score >= 80 ? '晴好适宜' : score >= 60 ? '多云一般' : '天气欠佳'
+    const dateLabel = dateStr ? formatShortMd(dateStr) : ''
+    const tooltip = dateLabel ? `${dateLabel} ${stateText}（${Math.round(score)}分）` : `${stateText}（${Math.round(score)}分）`
+    return { key, isRainy, score, label, tooltip }
+  }
   if (win.weather_days && win.weather_days.length > 0) {
-    return win.weather_days.map((d: WeatherDay, idx: number) => ({
-      key: d.date || `d-${idx}`,
-      isRainy: d.is_rainy,
-      score: d.suitability_score,
-    }))
+    return win.weather_days.map((d: WeatherDay, idx: number) =>
+      buildCell(d.date || `d-${idx}`, d.date || '', d.is_rainy, d.suitability_score),
+    )
   }
   const daysCount = computeDaysInclusive(win.start_date, win.end_date) ?? 3
-  return Array.from({ length: Math.min(7, Math.max(1, daysCount)) }, (_, idx) => ({
-    key: `fallback-${idx}`,
-    isRainy: idx < win.rainy_days,
-    score: win.score,
-  }))
+  return Array.from({ length: Math.min(7, Math.max(1, daysCount)) }, (_, idx) =>
+    buildCell(`fallback-${idx}`, '', idx < win.rainy_days, win.score),
+  )
 }
 
 function getCellToneStyle(score: number, isRainy: boolean): Record<string, string> {
@@ -326,10 +331,33 @@ function handleRevise(): void {
       </div>
 
       <div v-if="!useCustomDate" class="space-y-2">
+        <!-- 日期色带图例说明 -->
+        <div
+          data-testid="hitl1-weather-legend"
+          class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--color-ink-500)]"
+        >
+          <span class="inline-flex items-center gap-1">
+            <span class="inline-block h-2.5 w-2.5 rounded-[2px] border border-[#5A7A3A] bg-[#DFE9D5]" aria-hidden="true" />
+            <span>晴好适宜</span>
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <span class="inline-block h-2.5 w-2.5 rounded-[2px] border border-[#C58A1E] bg-[#F3E7CC]" aria-hidden="true" />
+            <span>多云一般</span>
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <span class="rain-hatch inline-block h-2.5 w-2.5 rounded-[2px] border border-[#4F7FA8] bg-[#DCE7EE]" aria-hidden="true" />
+            <span>预计有雨</span>
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <span class="inline-block h-2.5 w-2.5 rounded-[2px] border border-[#B8321F] bg-[#F6DDD6]" aria-hidden="true" />
+            <span>天气欠佳</span>
+          </span>
+        </div>
+
         <label
           v-for="win in activeDateWindows"
           :key="`${selectedDestination}-${win.start_date}-${win.end_date}`"
-          class="journal-transition block cursor-pointer rounded-[4px] border p-2.5"
+          class="journal-transition block cursor-pointer rounded-lg border p-3"
           :class="[
             selectedStartDate === win.start_date
               ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/35'
@@ -355,14 +383,17 @@ function handleRevise(): void {
             </span>
 
             <!-- 逐日适宜度色带 -->
-            <div class="flex flex-1 items-center gap-1" aria-hidden="true">
+            <div class="flex flex-1 items-center gap-1">
               <span
                 v-for="cell in getWindowDayCells(win)"
                 :key="cell.key"
-                class="h-4 flex-1 rounded-[2px] border"
+                :title="cell.tooltip"
+                class="flex h-5 flex-1 items-center justify-center rounded border text-[11px] leading-none text-[var(--color-ink-700)]"
                 :class="cell.isRainy ? 'rain-hatch' : ''"
                 :style="getCellToneStyle(cell.score, cell.isRainy)"
-              />
+              >
+                {{ cell.label }}
+              </span>
             </div>
 
             <span
@@ -404,7 +435,7 @@ function handleRevise(): void {
             data-testid="hitl1-custom-start-date"
             type="date"
             :disabled="isLocked"
-            class="font-mono-id h-8 w-full rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-2 text-xs text-[var(--color-ink-900)] focus:border-[var(--color-vermilion-600)] focus:outline-none"
+            class="font-mono-id h-9 w-full rounded-md border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-2.5 text-xs text-[var(--color-ink-900)] focus:border-[var(--color-vermilion-600)] focus:outline-none"
           />
         </div>
         <div class="space-y-1">
@@ -417,7 +448,7 @@ function handleRevise(): void {
             data-testid="hitl1-custom-end-date"
             type="date"
             :disabled="isLocked"
-            class="font-mono-id h-8 w-full rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-2 text-xs text-[var(--color-ink-900)] focus:border-[var(--color-vermilion-600)] focus:outline-none"
+            class="font-mono-id h-9 w-full rounded-md border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-2.5 text-xs text-[var(--color-ink-900)] focus:border-[var(--color-vermilion-600)] focus:outline-none"
           />
         </div>
       </div>

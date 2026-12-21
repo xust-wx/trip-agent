@@ -130,6 +130,16 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
   const itineraryUpdatedInRun = ref<boolean>(false)
 
   const canUndo = computed<boolean>(() => undoStack.value.length > 0)
+  const undoCount = computed<number>(() => undoStack.value.length)
+
+  function isEmptyOffTopicShell(trip: TripSummaryDTO): boolean {
+    return (
+      trip.status === 'completed' &&
+      !trip.has_itinerary &&
+      !trip.destination &&
+      trip.title === '新行程'
+    )
+  }
 
   const baselineComparison = computed<BaselineMetrics[]>(() =>
     traceBaselines.value.length > 0
@@ -763,14 +773,15 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     }
 
     const loadedTrips = tripsResult.status === 'fulfilled' ? tripsResult.value : trips.value
+    const firstValidTrip = loadedTrips.find((t) => !isEmptyOffTopicShell(t))
     if (
       bootEpoch === workspaceEpoch &&
       !activeThreadId.value &&
       !isStreaming.value &&
       messages.value.length === 0 &&
-      loadedTrips.length > 0
+      firstValidTrip
     ) {
-      await selectTrip(loadedTrips[0].thread_id)
+      await selectTrip(firstValidTrip.thread_id)
     }
   }
 
@@ -1109,6 +1120,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     lastHeartbeatAt,
     undoStack,
     canUndo,
+    undoCount,
     latestDiff,
     summaryStale,
     quickEditPending,

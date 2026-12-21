@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import statistics
 
 import httpx
 
@@ -14,6 +15,8 @@ logger = logging.getLogger(__name__)
 HOTEL_MAX_CENTROID_KM = 6.0
 HOTEL_SUBURB_PENALTY_START_KM = 8.0
 HOTEL_FAR_SUBURB_KM = 15.0
+HOTEL_HARD_MAX_KM = 10.0
+_CENTROID_OUTLIER_KM = 40.0
 HOTEL_AROUND_RADIUS_M = 6000
 _HOTEL_BUDGET_SHARE = 0.40
 
@@ -27,14 +30,24 @@ def _distance_penalty(dist_km: float) -> float:
 
 
 def weighted_geo_centroid(pois: list[GroundedPOI]) -> GeoPoint:
-    """Compute the priority-weighted geographic centroid of grounded POIs."""
+    """Compute the outlier-resistant priority-weighted geographic centroid of grounded POIs."""
     if not pois:
         raise ValueError("Cannot compute centroid of an empty POI list.")
+
+    effective_pois = pois
+    if len(pois) >= 3:
+        median_pt = GeoPoint(
+            lng=statistics.median(p.location.lng for p in pois),
+            lat=statistics.median(p.location.lat for p in pois),
+        )
+        inliers = [p for p in pois if median_pt.haversine_km(p.location) <= _CENTROID_OUTLIER_KM]
+        if len(inliers) >= 2:
+            effective_pois = inliers
 
     total_weight = 0.0
     weighted_lng = 0.0
     weighted_lat = 0.0
-    for poi in pois:
+    for poi in effective_pois:
         weight = float(max(1, poi.priority))
         total_weight += weight
         weighted_lng += poi.location.lng * weight
@@ -241,9 +254,14 @@ async def select_or_enrich_hotels(
         traveler_count=traveler_count,
     )
     centroid = weighted_geo_centroid(pois)
+
+    def _filter_far_hotels(hotels_list: list[GroundedPOI]) -> list[GroundedPOI]:
+        urban = [h for h in hotels_list if centroid.haversine_km(h.location) <= HOTEL_HARD_MAX_KM]
+        return urban if urban else hotels_list
+
     top_dist_km = centroid.haversine_km(ranked[0].location) if ranked else float("inf")
     if min_km <= HOTEL_MAX_CENTROID_KM and top_dist_km <= HOTEL_SUBURB_PENALTY_START_KM:
-        return ranked
+        return _filter_far_hotels(ranked)
     try:
         raw_hits = await map_service.search_around(
             centroid,
@@ -313,15 +331,4 @@ async def select_or_enrich_hotels(
         budget_scope=budget_scope,
         traveler_count=traveler_count,
     )
-    has_urban = any(
-        centroid.haversine_km(h.location) <= HOTEL_SUBURB_PENALTY_START_KM for h in enriched_ranked
-    )
-    if has_urban:
-        near_or_mid = [
-            h for h in enriched_ranked if centroid.haversine_km(h.location) <= HOTEL_FAR_SUBURB_KM
-        ]
-        far_suburb = [
-            h for h in enriched_ranked if centroid.haversine_km(h.location) > HOTEL_FAR_SUBURB_KM
-        ]
-        return [*near_or_mid, *far_suburb]
-    return enriched_ranked
+    return _filter_far_hotels(enriched_ranked)

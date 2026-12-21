@@ -37,6 +37,7 @@ from trip_agent.mcp_client.service import (
 )
 from trip_agent.optimizer import filter_restaurants_by_dietary, select_or_enrich_hotels
 from trip_agent.schemas import (
+    GeoPoint,
     GroundedPOI,
     HITL2Payload,
     LogisticsAdvice,
@@ -286,7 +287,72 @@ _STATION_EXCLUDE_CUES: tuple[str, ...] = (
     "出站口",
     "出租车",
 )
-_AIRPORT_EXCLUDE_CUES: tuple[str, ...] = (
+_MAX_SCENIC_CENTER_KM = 45.0
+
+_KNOWN_CITY_AIRPORTS: dict[str, str] = {
+    "北京": "北京首都国际机场",
+    "上海": "上海虹桥国际机场",
+    "杭州": "杭州萧山国际机场",
+    "成都": "成都天府国际机场",
+    "西安": "西安咸阳国际机场",
+    "广州": "广州白云国际机场",
+    "深圳": "深圳宝安国际机场",
+    "重庆": "重庆江北国际机场",
+    "南京": "南京禄口国际机场",
+    "厦门": "厦门高崎国际机场",
+    "青岛": "青岛胶东国际机场",
+    "三亚": "三亚凤凰国际机场",
+    "海口": "海口美兰国际机场",
+    "昆明": "昆明长水国际机场",
+    "丽江": "丽江三义国际机场",
+    "大理": "大理凤仪机场",
+    "桂林": "桂林两江国际机场",
+    "长沙": "长沙黄花国际机场",
+    "武汉": "武汉天河国际机场",
+    "郑州": "郑州新郑国际机场",
+    "天津": "天津滨海国际机场",
+    "哈尔滨": "哈尔滨太平国际机场",
+    "沈阳": "沈阳桃仙国际机场",
+    "大连": "大连周水子国际机场",
+    "长春": "长春龙嘉国际机场",
+    "济南": "济南遥墙国际机场",
+    "福州": "福州长乐国际机场",
+    "泉州": "泉州晋江国际机场",
+    "宁波": "宁波栎社国际机场",
+    "温州": "温州龙湾国际机场",
+    "合肥": "合肥新桥国际机场",
+    "南昌": "南昌昌北国际机场",
+    "南宁": "南宁吴圩国际机场",
+    "贵阳": "贵阳龙洞堡国际机场",
+    "太原": "太原武宿国际机场",
+    "呼和浩特": "呼和浩特白塔国际机场",
+    "兰州": "兰州中川国际机场",
+    "乌鲁木齐": "乌鲁木齐地窝堡国际机场",
+    "拉萨": "拉萨贡嘎国际机场",
+    "银川": "银川河东国际机场",
+    "西宁": "西宁曹家堡国际机场",
+    "珠海": "珠海金湾机场",
+    "揭阳": "揭阳潮汕国际机场",
+    "敦煌": "敦煌莫高国际机场",
+    "张家界": "张家界荷花国际机场",
+    "黄山": "黄山屯溪国际机场",
+    "洛阳": "洛阳北郊机场",
+    "大同": "大同云冈国际机场",
+    "无锡": "苏南硕放国际机场",
+    "常州": "常州奔牛国际机场",
+    "扬州": "扬州泰州国际机场",
+    "烟台": "烟台蓬莱国际机场",
+    "威海": "威海大水泊国际机场",
+    "舟山": "舟山普陀山国际机场",
+    "景德镇": "景德镇罗家机场",
+    "武夷山": "武夷山机场",
+    "喀什": "喀什徕宁国际机场",
+    "伊宁": "伊宁机场",
+    "林芝": "林芝米林机场",
+    "西双版纳": "西双版纳嘎洒国际机场",
+}
+
+_AIRPORT_HARD_EXCLUDE_CUES: tuple[str, ...] = (
     "城市候机楼",
     "候机楼",
     "候机厅",
@@ -298,7 +364,6 @@ _AIRPORT_EXCLUDE_CUES: tuple[str, ...] = (
     "机场酒店",
     "机场宾馆",
     "停车场",
-    "航站楼",
     "通用机场",
     "直升机场",
     "模型",
@@ -307,13 +372,9 @@ _AIRPORT_EXCLUDE_CUES: tuple[str, ...] = (
     "公交",
     "货运",
     "售票",
-    "出入口",
-    "出发",
-    "到达",
-    "T1",
-    "T2",
-    "T3",
-    "T4",
+)
+_AIRPORT_TERMINAL_SUFFIX_RE = re.compile(
+    r"(?:[（(]?(?:[Tt]\d+|航站楼|候机楼|国内出发|国际出发|出发层|到达层|出发|到达|出入口)[）)]?).*$"
 )
 _AIRPORT_NON_TRANSPORT_TYPE_CUES: tuple[str, ...] = (
     "住宿",
@@ -329,6 +390,39 @@ _AIRPORT_NON_TRANSPORT_TYPE_CUES: tuple[str, ...] = (
     "1505",
     "12",
 )
+
+
+def _filter_far_suburb_scenic_pois(
+    pois: list[GroundedPOI],
+    city_center: GeoPoint | None,
+    keep_tokens: list[str],
+) -> list[GroundedPOI]:
+    """剔除距城市中心 >45km 且未被用户显式点名的远郊县离群补齐景点。"""
+    if city_center is None or len(pois) <= 3:
+        return pois
+    clean_tokens = [tok.strip().lower() for tok in keep_tokens if tok and tok.strip()]
+
+    def _is_explicitly_kept(poi: GroundedPOI) -> bool:
+        if not clean_tokens:
+            return False
+        hay = f"{poi.name} {poi.address}".lower()
+        return any(tok in hay for tok in clean_tokens)
+
+    kept = [
+        p
+        for p in pois
+        if _is_explicitly_kept(p) or city_center.haversine_km(p.location) <= _MAX_SCENIC_CENTER_KM
+    ]
+    if len(kept) >= 3:
+        return kept
+    ranked = sorted(
+        pois,
+        key=lambda p: (
+            0 if _is_explicitly_kept(p) else 1,
+            city_center.haversine_km(p.location),
+        ),
+    )
+    return ranked[: min(len(pois), 3)]
 
 
 def _normalize_city_name(city: str) -> str:
@@ -366,21 +460,28 @@ async def _find_city_airport_name(
     map_or_deps: MapService | GraphDependencies,
 ) -> str | None:
     """探测目的地本市是否存在真实民用客运机场；不存在时返回 None，避免虚构机场。"""
+    target_city = _normalize_city_name(city)
+    if target_city in _KNOWN_CITY_AIRPORTS:
+        return _KNOWN_CITY_AIRPORTS[target_city]
+
     map_service = (
         map_or_deps.map_service if isinstance(map_or_deps, GraphDependencies) else map_or_deps
     )
-    try:
-        hits = await map_service.search_poi(keywords="机场", city=city)
-    except _MAP_TRANSIENT_ERRORS as exc:
-        logger.warning("_find_city_airport_name search_poi failed (%s): %s", city, exc)
-        return None
+    hits: list[dict[str, Any]] = []
+    for kw in (f"{target_city}机场" if target_city else "机场", "机场"):
+        try:
+            hits = await map_service.search_poi(keywords=kw, city=city)
+        except _MAP_TRANSIENT_ERRORS as exc:
+            logger.warning("_find_city_airport_name search_poi failed (%s/%s): %s", city, kw, exc)
+            return None
+        if hits:
+            break
 
-    target_city = _normalize_city_name(city)
-    for item in hits[:8]:
-        name = str(item.get("name") or "").strip()
-        if not name or "机场" not in name:
+    for item in hits[:10]:
+        raw_name = str(item.get("name") or "").strip()
+        if not raw_name or "机场" not in raw_name:
             continue
-        if any(cue in name for cue in _AIRPORT_EXCLUDE_CUES):
+        if any(cue in raw_name for cue in _AIRPORT_HARD_EXCLUDE_CUES):
             continue
         type_str = str(item.get("type") or "").strip()
         if type_str:
@@ -391,7 +492,9 @@ async def _find_city_airport_name(
         item_city = _normalize_city_name(str(item.get("city") or item.get("cityname") or ""))
         if item_city and target_city and item_city != target_city:
             continue
-        return name
+        base_name = _AIRPORT_TERMINAL_SUFFIX_RE.sub("", raw_name).strip()
+        if len(base_name) >= 4 and base_name.endswith("机场"):
+            return base_name
     return None
 
 
@@ -898,6 +1001,14 @@ async def worker_pois(state: TripGraphState, deps: GraphDependencies) -> dict[st
             if len(grounded) < target_min:
                 extra_scenic = await deps.map_service.search_category_pois(city, "scenic", limit=10)
                 grounded = _dedupe_pois([*grounded, *extra_scenic])
+
+        try:
+            city_center = await deps.map_service.geocode_city(city)
+        except _MAP_TRANSIENT_ERRORS as exc:
+            logger.warning("worker_pois geocode_city failed (%s): %s", city, exc)
+            city_center = None
+        keep_tokens = [*must_visit_names, *poi_keywords, *req.preferences]
+        grounded = _filter_far_suburb_scenic_pois(grounded, city_center, keep_tokens)
 
         total_candidates = max(len(candidates) + len(must_visit_names), len(grounded))
         poi_pool = _apply_avoid_and_must_visit(grounded, req.must_visit, req.avoid)

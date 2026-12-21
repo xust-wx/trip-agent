@@ -108,14 +108,83 @@ export function buildItineraryIcs(itinerary: TripItinerary, now = new Date()): s
   return lines.join('\r\n')
 }
 
+const CITY_SLUG_MAP: Record<string, string> = {
+  北京: 'beijing',
+  上海: 'shanghai',
+  杭州: 'hangzhou',
+  成都: 'chengdu',
+  西安: 'xian',
+  厦门: 'xiamen',
+  广州: 'guangzhou',
+  深圳: 'shenzhen',
+  南京: 'nanjing',
+  苏州: 'suzhou',
+  重庆: 'chongqing',
+  武汉: 'wuhan',
+  长沙: 'changsha',
+  青岛: 'qingdao',
+  三亚: 'sanya',
+  大理: 'dali',
+  丽江: 'lijiang',
+  桂林: 'guilin',
+  昆明: 'kunming',
+  哈尔滨: 'harbin',
+  沈阳: 'shenyang',
+  大连: 'dalian',
+  天津: 'tianjin',
+  济南: 'jinan',
+  郑州: 'zhengzhou',
+  合肥: 'hefei',
+  福州: 'fuzhou',
+  泉州: 'quanzhou',
+  宁波: 'ningbo',
+  绍兴: 'shaoxing',
+  嘉兴: 'jiaxing',
+  扬州: 'yangzhou',
+  无锡: 'wuxi',
+  常州: 'changzhou',
+  珠海: 'zhuhai',
+  佛山: 'foshan',
+  海口: 'haikou',
+  拉萨: 'lhasa',
+  乌鲁木齐: 'urumqi',
+  敦煌: 'dunhuang',
+  张家界: 'zhangjiajie',
+  黄山: 'huangshan',
+  洛阳: 'luoyang',
+  开封: 'kaifeng',
+  大同: 'datong',
+  太原: 'taiyuan',
+  呼和浩特: 'hohhot',
+  银川: 'yinchuan',
+  兰州: 'lanzhou',
+  西宁: 'xining',
+  贵阳: 'guiyang',
+  南宁: 'nanning',
+  南昌: 'nanchang',
+  长春: 'changchun',
+}
+
+export function buildIcsFilename(itinerary: TripItinerary): string {
+  const rawDest = (itinerary.request.destination || '').trim().replace(/市$/, '')
+  const mappedSlug = CITY_SLUG_MAP[rawDest]
+  const asciiSlug = rawDest
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  const slug = mappedSlug || asciiSlug || 'itinerary'
+  const rawDate = (itinerary.request.start_date || 'itinerary').replace(/[^0-9a-zA-Z_-]/g, '')
+  const safeDate = rawDate || 'itinerary'
+  return `trip-${slug}-${safeDate}.ics`
+}
+
 export function downloadItineraryIcs(itinerary: TripItinerary): void {
   const ics = buildItineraryIcs(itinerary)
   const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
-  const safeDest = (itinerary.request.destination || 'trip').replace(/[\\/:*?"<>|]/g, '_')
   link.href = url
-  link.download = `${safeDest}-${itinerary.request.start_date || 'itinerary'}.ics`
+  link.download = buildIcsFilename(itinerary)
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)

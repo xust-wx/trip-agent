@@ -107,9 +107,9 @@ onBeforeUnmount(() => {
     <aside
       ref="panelRef"
       tabindex="-1"
-      class="journal-animate-drawer paper-shadow pointer-events-auto relative z-10 flex h-full w-[min(480px,92vw)] flex-col border-l border-[var(--color-paper-300)] bg-[var(--color-paper-50)] outline outline-1 outline-[var(--color-paper-300)] -outline-offset-4"
+      class="journal-animate-drawer paper-shadow pointer-events-auto relative z-10 flex h-full w-[min(480px,92vw)] flex-col border-l border-[var(--color-paper-200)] bg-[var(--color-paper-50)]"
     >
-      <header class="flex h-12 shrink-0 items-center justify-between border-b border-[var(--color-paper-200)] px-5">
+      <header class="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-paper-200)] px-5">
         <h2 class="font-serif-journal text-base font-semibold text-[var(--color-ink-900)]">
           {{ props.title }}
         </h2>
@@ -119,7 +119,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             :aria-label="props.closeLabel"
-            class="journal-transition inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[2px] text-[var(--color-ink-500)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            class="journal-transition inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--color-ink-500)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
             @click="emit('close')"
           >
             <X class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
 
       <footer
         v-if="$slots.footer"
-        class="shrink-0 border-t border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-5 py-3"
+        class="shrink-0 border-t border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-5 py-3.5"
       >
         <slot name="footer" />
       </footer>

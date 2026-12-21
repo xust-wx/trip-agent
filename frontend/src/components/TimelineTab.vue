@@ -382,19 +382,14 @@ const hasSocialSource = computed<boolean>(() =>
                 rel="noopener noreferrer"
                 class="inline-flex items-center gap-0.5 text-[11px] text-[var(--color-indigo-700)] underline decoration-dotted underline-offset-2 hover:text-[var(--color-vermilion-600)]"
               >
-                <Navigation class="h-2.5 w-2.5" :stroke-width="1.6" aria-hidden="true" />
+                <Navigation class="h-2.5 w-2.5" :stroke-width="1.5" aria-hidden="true" />
                 <span>导航</span>
               </a>
             </div>
 
-            <!-- 站点行 -->
+            <!-- 站点行（外层容器与操作按钮同级，避免 role="button" 嵌套 <button>） -->
             <div
-              role="button"
-              tabindex="0"
-              :data-poi-id="stop.poi.poi_id"
-              :data-selected="selectedPoiId === stop.poi.poi_id ? 'true' : 'false'"
-              :aria-current="selectedPoiId === stop.poi.poi_id ? 'true' : undefined"
-              class="journal-transition group flex w-full cursor-pointer items-stretch gap-3 rounded-[4px] border px-2 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+              class="journal-transition group flex w-full flex-col gap-2 rounded-lg border px-3 py-3 text-left"
               :class="[
                 selectedPoiId === stop.poi.poi_id
                   ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30'
@@ -407,95 +402,103 @@ const hasSocialSource = computed<boolean>(() =>
                     ? 'border-l-2 border-l-[var(--color-ochre-500)]'
                     : '',
               ]"
-              @click="emit('select-poi', stop.poi.poi_id, activeDay.day_index)"
-              @keydown.enter.prevent="emit('select-poi', stop.poi.poi_id, activeDay.day_index)"
             >
-              <!-- 左列：到达 / 离开等宽时间 -->
-              <div class="font-mono-id tabular-nums flex w-14 shrink-0 flex-col justify-start pt-0.5 text-right">
-                <span class="text-sm font-medium leading-tight text-[var(--color-ink-900)]">
-                  {{ formatMinute(stop.arrival_minute) }}
-                </span>
-                <span class="mt-0.5 text-xs leading-tight text-[var(--color-ink-400)]">
-                  {{ formatMinute(stop.departure_minute) }}
-                </span>
-              </div>
-
-              <!-- 中线：1px 墨线贯穿 + 同款 PinIcon -->
-              <div class="relative flex w-7 shrink-0 flex-col items-center">
-                <span
-                  class="pointer-events-none absolute inset-y-[-10px] left-1/2 w-px -translate-x-1/2 bg-[var(--color-ink-700)]/35"
-                  aria-hidden="true"
-                />
-                <div class="relative z-10 bg-[var(--color-paper-50)] py-0.5">
-                  <PinIcon
-                    :type="getStopPinType(stop)"
-                    :label="getStopPinLabel(stop, stopIdx)"
-                    :selected="selectedPoiId === stop.poi.poi_id"
-                    size="sm"
-                  />
-                </div>
-              </div>
-
-              <!-- 右侧内容 -->
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="flex items-start justify-between gap-2">
-                  <span class="font-serif-journal line-clamp-2 text-base font-semibold leading-snug text-[var(--color-ink-900)]">
-                    {{ stop.poi.name }}
-                    <span
-                      v-if="changedPoiIdSet.has(stop.poi.poi_id)"
-                      data-testid="stop-updated-badge"
-                      class="ml-1 inline-block rounded-[2px] border border-[var(--color-vermilion-600)]/50 bg-[var(--color-vermilion-100)]/60 px-1 py-0 align-middle font-sans text-[10px] font-medium leading-tight text-[var(--color-vermilion-600)]"
-                    >
-                      已更新
-                    </span>
+              <button
+                type="button"
+                :data-poi-id="stop.poi.poi_id"
+                :data-selected="selectedPoiId === stop.poi.poi_id ? 'true' : 'false'"
+                :aria-current="selectedPoiId === stop.poi.poi_id ? 'true' : undefined"
+                class="flex w-full cursor-pointer items-stretch gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+                @click="emit('select-poi', stop.poi.poi_id, activeDay.day_index)"
+              >
+                <!-- 左列：到达 / 离开等宽时间 -->
+                <div class="font-mono-id tabular-nums flex w-14 shrink-0 flex-col justify-start pt-0.5 text-right">
+                  <span class="text-sm font-medium leading-tight text-[var(--color-ink-900)]">
+                    {{ formatMinute(stop.arrival_minute) }}
                   </span>
+                  <span class="mt-0.5 text-xs leading-tight text-[var(--color-ink-400)]">
+                    {{ formatMinute(stop.departure_minute) }}
+                  </span>
+                </div>
 
+                <!-- 中线：1px 墨线贯穿 + 同款 PinIcon -->
+                <div class="relative flex w-7 shrink-0 flex-col items-center">
                   <span
-                    v-if="stop.meal_slot"
-                    class="stamp-surface font-hand-journal shrink-0 rounded-full border border-[var(--color-ochre-500)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-ink-900)]"
-                  >
-                    {{ stop.meal_slot === 'lunch' ? '午' : '晚' }}
-                  </span>
+                    class="pointer-events-none absolute inset-y-[-10px] left-1/2 w-px -translate-x-1/2 bg-[var(--color-paper-300)]"
+                    aria-hidden="true"
+                  />
+                  <div class="relative z-10 bg-[var(--color-paper-50)] py-0.5">
+                    <PinIcon
+                      :type="getStopPinType(stop)"
+                      :label="getStopPinLabel(stop, stopIdx)"
+                      :selected="selectedPoiId === stop.poi.poi_id"
+                      size="sm"
+                    />
+                  </div>
                 </div>
 
-                <div class="font-mono-id tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--color-ink-500)]">
-                  <span class="font-sans">{{ CATEGORY_LABELS[stop.poi.category] ?? '地点' }}</span>
-                  <span>·</span>
-                  <span class="inline-flex items-center gap-0.5">
-                    <Star class="h-3 w-3 text-[var(--color-ochre-500)]" :stroke-width="1.5" aria-hidden="true" />
-                    <span>{{ stop.poi.rating != null ? stop.poi.rating.toFixed(1) : '—' }}</span>
-                  </span>
-                  <span>·</span>
-                  <span>{{ stop.poi.suggested_duration_min }} min</span>
-                  <span v-if="stop.poi.estimated_cost_cny > 0" class="inline-flex items-center gap-1">
-                    · ¥{{ Math.round(stop.poi.estimated_cost_cny) }}<span
-                      v-if="stop.poi.price_source === 'default_heuristic'"
-                      class="font-hand-journal ml-0.5"
-                    >约</span>
+                <!-- 右侧内容 -->
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="flex items-start justify-between gap-2">
+                    <span class="font-serif-journal line-clamp-2 text-base font-semibold leading-snug text-[var(--color-ink-900)]">
+                      {{ stop.poi.name }}
+                      <span
+                        v-if="changedPoiIdSet.has(stop.poi.poi_id)"
+                        data-testid="stop-updated-badge"
+                        class="ml-1 inline-block rounded border border-[var(--color-vermilion-600)]/45 bg-[var(--color-vermilion-100)]/55 px-1.5 py-0.5 align-middle font-sans text-[11px] font-medium leading-none text-[var(--color-vermilion-600)]"
+                      >
+                        已更新
+                      </span>
+                    </span>
+
                     <span
-                      v-if="(stop.meal_slot !== null || stop.poi.category === 'food') && stop.poi.estimated_cost_cny >= 250"
-                      data-testid="high-meal-cost-badge"
-                      class="rounded-[2px] border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1 py-0 font-sans text-[10px] text-[var(--color-vermilion-600)]"
-                    >高人均</span>
-                  </span>
+                      v-if="stop.meal_slot"
+                      class="stamp-surface font-hand-journal shrink-0 rounded-full border border-[var(--color-ochre-500)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--color-ink-900)]"
+                    >
+                      {{ stop.meal_slot === 'lunch' ? '午' : '晚' }}
+                    </span>
+                  </div>
+
+                  <div class="font-mono-id tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--color-ink-500)]">
+                    <span class="font-sans">{{ CATEGORY_LABELS[stop.poi.category] ?? '地点' }}</span>
+                    <span>·</span>
+                    <span class="inline-flex items-center gap-0.5">
+                      <Star class="h-3 w-3 text-[var(--color-ochre-500)]" :stroke-width="1.5" aria-hidden="true" />
+                      <span>{{ stop.poi.rating != null ? stop.poi.rating.toFixed(1) : '—' }}</span>
+                    </span>
+                    <span>·</span>
+                    <span>{{ stop.poi.suggested_duration_min }} min</span>
+                    <span v-if="stop.poi.estimated_cost_cny > 0" class="inline-flex items-center gap-1">
+                      · ¥{{ Math.round(stop.poi.estimated_cost_cny) }}<span
+                        v-if="stop.poi.price_source === 'default_heuristic'"
+                        class="font-hand-journal ml-0.5"
+                      >约</span>
+                      <span
+                        v-if="(stop.meal_slot !== null || stop.poi.category === 'food') && stop.poi.estimated_cost_cny >= 250"
+                        data-testid="high-meal-cost-badge"
+                        class="rounded border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1.5 py-0.5 font-sans text-[11px] leading-none text-[var(--color-vermilion-600)]"
+                      >高人均</span>
+                    </span>
+                  </div>
+
+                  <p v-if="stop.notes" class="font-sans text-xs leading-relaxed text-[var(--color-ink-500)]">
+                    {{ stop.notes }}
+                  </p>
                 </div>
+              </button>
 
-                <p v-if="stop.notes" class="font-hand-journal text-xs leading-relaxed text-[var(--color-ink-500)]">
-                  {{ stop.notes }}
-                </p>
-
-                <!-- 极速微调 + 高德导航快捷栏 -->
-                <div
-                  v-if="!props.compactInStrip"
-                  class="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]"
-                >
+              <!-- 极速微调 + 高德导航快捷栏（同级兄弟元素，无嵌套 button） -->
+              <div
+                v-if="!props.compactInStrip"
+                class="ml-[96px] flex flex-wrap items-center gap-1.5 text-[11px]"
+              >
                   <button
                     v-if="stopIdx > 0"
                     type="button"
                     data-testid="quick-move-up-btn"
                     :disabled="props.quickEditPending"
                     title="上移一站"
-                    class="journal-transition inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-1.5 py-0.5 text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)] disabled:cursor-not-allowed disabled:opacity-50"
+                    class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-2 py-1 text-[var(--color-ink-700)] hover:border-[var(--color-paper-300)] hover:bg-[var(--color-paper-100)] disabled:cursor-not-allowed disabled:opacity-50"
                     @click.stop="
                       emit('quick-edit', {
                         action: 'move_stop',
@@ -505,7 +508,7 @@ const hasSocialSource = computed<boolean>(() =>
                       })
                     "
                   >
-                    <ArrowUp class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <ArrowUp class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
                     <span>上移</span>
                   </button>
                   <button
@@ -514,7 +517,7 @@ const hasSocialSource = computed<boolean>(() =>
                     data-testid="quick-move-down-btn"
                     :disabled="props.quickEditPending"
                     title="下移一站"
-                    class="journal-transition inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-1.5 py-0.5 text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)] disabled:cursor-not-allowed disabled:opacity-50"
+                    class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-2 py-1 text-[var(--color-ink-700)] hover:border-[var(--color-paper-300)] hover:bg-[var(--color-paper-100)] disabled:cursor-not-allowed disabled:opacity-50"
                     @click.stop="
                       emit('quick-edit', {
                         action: 'move_stop',
@@ -524,7 +527,7 @@ const hasSocialSource = computed<boolean>(() =>
                       })
                     "
                   >
-                    <ArrowDown class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <ArrowDown class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
                     <span>下移</span>
                   </button>
                   <button
@@ -532,7 +535,7 @@ const hasSocialSource = computed<boolean>(() =>
                     type="button"
                     data-testid="quick-swap-restaurant-btn"
                     :disabled="props.quickEditPending"
-                    class="journal-transition inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-ochre-500)]/60 bg-[var(--color-paper-50)] px-1.5 py-0.5 text-[var(--color-ink-700)] hover:border-[var(--color-ochre-500)] disabled:cursor-not-allowed disabled:opacity-50"
+                    class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--color-ochre-500)]/55 bg-[var(--color-paper-50)] px-2 py-1 text-[var(--color-ink-700)] hover:border-[var(--color-ochre-500)] hover:bg-[var(--color-paper-100)] disabled:cursor-not-allowed disabled:opacity-50"
                     @click.stop="
                       emit('quick-edit', {
                         action: 'swap_restaurant',
@@ -541,14 +544,14 @@ const hasSocialSource = computed<boolean>(() =>
                       })
                     "
                   >
-                    <Utensils class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <Utensils class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
                     <span>换家顺路餐厅</span>
                   </button>
                   <button
                     type="button"
                     data-testid="quick-remove-stop-btn"
                     :disabled="props.quickEditPending"
-                    class="journal-transition inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-1.5 py-0.5 text-[var(--color-ink-500)] hover:border-[var(--color-vermilion-600)] hover:text-[var(--color-vermilion-600)] disabled:cursor-not-allowed disabled:opacity-50"
+                    class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-2 py-1 text-[var(--color-ink-500)] hover:border-[var(--color-vermilion-600)]/70 hover:text-[var(--color-vermilion-600)] disabled:cursor-not-allowed disabled:opacity-50"
                     @click.stop="
                       emit('quick-edit', {
                         action: 'remove_stop',
@@ -557,7 +560,7 @@ const hasSocialSource = computed<boolean>(() =>
                       })
                     "
                   >
-                    <Trash2 class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <Trash2 class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
                     <span>移入备选</span>
                   </button>
                   <a
@@ -565,13 +568,11 @@ const hasSocialSource = computed<boolean>(() =>
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="stop-amap-nav-link"
-                    class="journal-transition inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--color-indigo-500)]/40 bg-[var(--color-indigo-100)]/30 px-1.5 py-0.5 text-[var(--color-indigo-700)] hover:border-[var(--color-indigo-700)]"
-                    @click.stop
+                    class="journal-transition inline-flex items-center gap-1 rounded-md border border-[var(--color-indigo-500)]/40 bg-[var(--color-indigo-100)]/30 px-2 py-1 text-[var(--color-indigo-700)] hover:border-[var(--color-indigo-700)]"
                   >
-                    <Navigation class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <Navigation class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
                     <span>高德导航</span>
                   </a>
-                </div>
               </div>
             </div>
           </li>
@@ -593,13 +594,13 @@ const hasSocialSource = computed<boolean>(() =>
             type="button"
             data-testid="refresh-summary-btn"
             :disabled="props.summaryRefreshing"
-            class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30 px-2 py-0.5 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-60"
+            class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30 px-2.5 py-1 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-60"
             @click="emit('refresh-summary')"
           >
             <RefreshCw
               class="h-3 w-3"
               :class="{ 'animate-spin': props.summaryRefreshing }"
-              :stroke-width="1.6"
+              :stroke-width="1.5"
               aria-hidden="true"
             />
             <span>{{ props.summaryRefreshing ? '刷新中…' : '刷新手账笔录' }}</span>
@@ -628,7 +629,7 @@ const hasSocialSource = computed<boolean>(() =>
           <li
             v-for="item in unscheduledPois"
             :key="item.poi.poi_id"
-            class="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-3 py-2"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-3.5 py-2.5"
           >
             <div class="min-w-0 flex-1 space-y-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
@@ -636,7 +637,7 @@ const hasSocialSource = computed<boolean>(() =>
                   {{ item.poi.name }}
                 </span>
                 <span
-                  class="rounded-[2px] border border-[var(--color-ochre-500)]/50 bg-[var(--color-paper-100)] px-1.5 py-0.5 text-[11px] text-[var(--color-ink-700)]"
+                  class="rounded border border-[var(--color-ochre-500)]/50 bg-[var(--color-paper-100)] px-1.5 py-0.5 text-[11px] text-[var(--color-ink-700)]"
                 >
                   {{ unscheduledReasonLabel(item.reason) }}
                 </span>
@@ -650,7 +651,7 @@ const hasSocialSource = computed<boolean>(() =>
                 type="button"
                 data-testid="quick-insert-unscheduled-btn"
                 :disabled="props.quickEditPending"
-                class="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30 px-2 py-1 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-50"
+                class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30 px-2.5 py-1 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-50"
                 @click="
                   emit('quick-edit', {
                     action: 'insert_unscheduled',
@@ -659,13 +660,13 @@ const hasSocialSource = computed<boolean>(() =>
                   })
                 "
               >
-                <Plus class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                <Plus class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
                 <span>极速加入本日</span>
               </button>
               <button
                 type="button"
                 data-testid="replace-unscheduled-btn"
-                class="shrink-0 cursor-pointer rounded-[2px] border border-[var(--color-ink-900)] bg-[var(--color-paper-50)] px-2 py-1 text-[11px] font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+                class="shrink-0 cursor-pointer rounded-md border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
                 @click="
                   emit('replace-unscheduled-poi', {
                     poiName: item.poi.name,
@@ -699,7 +700,7 @@ const hasSocialSource = computed<boolean>(() =>
               <div class="flex min-w-0 items-center gap-2">
                 <span
                   data-testid="source-platform-badge"
-                  class="shrink-0 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-1.5 py-0.5 text-[11px] text-[var(--color-ink-700)]"
+                  class="shrink-0 rounded border border-[var(--color-paper-200)] bg-[var(--color-paper-100)] px-1.5 py-0.5 text-[11px] text-[var(--color-ink-700)]"
                 >
                   {{ src.platformMeta.label }}
                 </span>

@@ -1078,5 +1078,78 @@ describe('Hitl2Card ctrip rating & chain hotel priority', () => {
     expect(wrapper.get('[data-testid="poi-indoor-rain-badge"]').text()).toBe('室内·雨天优先')
     expect(wrapper.get('[data-testid="poi-closed-badge"]').text()).toBe('周一闭馆')
     expect(wrapper.text()).toContain('室外')
+    const nameSpans = wrapper.findAll('[data-testid="hitl2-poi-name"]')
+    expect(nameSpans).toHaveLength(2)
+    expect(nameSpans[0].text()).toBe('浙江省博物馆')
+    expect(nameSpans[0].classes()).not.toContain('truncate')
+  })
+
+  it('renders Hitl1Card weather legend and Cover sticky notes without nested buttons', () => {
+    const hitl1Wrapper = mount(Hitl1Card, {
+      props: {
+        payload: {
+          prompt_message: '请选择目的地与日期',
+          destinations: [
+            {
+              city: '杭州',
+              reason: '气候舒适',
+              best_window: null,
+              estimated_budget_cny: 3000,
+              highlights: ['西湖'],
+            },
+          ],
+          date_windows: [
+            {
+              start_date: '2026-12-22',
+              end_date: '2026-12-24',
+              score: 88,
+              rainy_days: 1,
+              confidence: 'high',
+              reason: '两天晴好',
+              weather_days: [
+                {
+                  date: '2026-12-22',
+                  day_weather: '晴',
+                  night_weather: '晴',
+                  day_temp: '14',
+                  night_temp: '5',
+                  temp_min_c: 5,
+                  temp_max_c: 14,
+                  precipitation_prob: 5,
+                  precipitation_mm: 0,
+                  confidence: 'high',
+                  is_rainy: false,
+                  suitability_score: 90,
+                },
+                {
+                  date: '2026-12-23',
+                  day_weather: '小雨',
+                  night_weather: '阴',
+                  day_temp: '11',
+                  night_temp: '4',
+                  temp_min_c: 4,
+                  temp_max_c: 11,
+                  precipitation_prob: 70,
+                  precipitation_mm: 4.5,
+                  confidence: 'high',
+                  is_rainy: true,
+                  suitability_score: 52,
+                },
+              ],
+            },
+          ],
+          suggested_origin_city: '上海',
+        },
+      },
+    })
+    const legend = hitl1Wrapper.get('[data-testid="hitl1-weather-legend"]')
+    expect(legend.text()).toContain('晴好适宜')
+    expect(legend.text()).toContain('预计有雨')
+    expect(hitl1Wrapper.text()).toContain('雨')
+    expect(hitl1Wrapper.text()).toContain('晴')
+
+    const coverWrapper = mount(Cover, { props: { trips: [] } })
+    expect(coverWrapper.find('button button').exists()).toBe(false)
+    expect(coverWrapper.find('button [role="button"]').exists()).toBe(false)
   })
 })

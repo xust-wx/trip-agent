@@ -35,7 +35,7 @@ function handleSelect(val: T): void {
   <div
     role="group"
     :aria-label="props.ariaLabel"
-    class="inline-grid w-full rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] p-0.5"
+    class="inline-grid w-full rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-100)] p-1"
     :style="{ gridTemplateColumns: `repeat(${props.options.length}, minmax(0, 1fr))` }"
   >
     <button
@@ -44,10 +44,10 @@ function handleSelect(val: T): void {
       type="button"
       :data-testid="opt.testId"
       :aria-pressed="props.modelValue === opt.value"
-      class="journal-transition cursor-pointer rounded-[2px] px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+      class="journal-transition cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
       :class="
         props.modelValue === opt.value
-          ? 'bg-[var(--color-paper-50)] text-[var(--color-ink-900)] border border-[var(--color-paper-300)]'
+          ? 'bg-[var(--color-paper-50)] text-[var(--color-ink-900)] border border-[var(--color-paper-300)]/80'
           : 'border border-transparent text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]'
       "
       @click="handleSelect(opt.value)"

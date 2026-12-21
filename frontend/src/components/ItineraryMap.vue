@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { LocateFixed, Minus, Plus } from 'lucide-vue-next'
+import { LocateFixed, Minus, Plus, X } from 'lucide-vue-next'
 import type {
   DayPlan,
   GeoPoint,
@@ -97,6 +97,29 @@ const amapInstanceRef = ref<AMapMapLike | null>(null)
 const amapOverlaysRef = ref<unknown[]>([])
 const amapInfoWindowRef = ref<AMapInfoWindowLike | null>(null)
 const svgZoom = ref<number>(1)
+const viewportWidth = ref<number>(typeof window !== 'undefined' ? window.innerWidth : 1280)
+const viewportHeight = ref<number>(typeof window !== 'undefined' ? window.innerHeight : 720)
+const dismissedPoiId = ref<string | null>(null)
+const isCompactViewport = computed<boolean>(() => viewportWidth.value < 1024)
+const controlsStackStyle = computed<{ bottom?: string }>(() => {
+  if (!isCompactViewport.value || props.bottomInsetPx <= 0) return {}
+  const bottomPx = Math.min(
+    Math.max(16, Math.round(props.bottomInsetPx) + 12),
+    Math.round(viewportHeight.value * 0.62),
+  )
+  return { bottom: `${bottomPx}px` }
+})
+const showLegendBody = computed<boolean>(() => {
+  if (!isCompactViewport.value) return true
+  if (props.bottomInsetPx <= viewportHeight.value * 0.45) return true
+  return false
+})
+
+function handleWindowResize(): void {
+  if (typeof window === 'undefined') return
+  viewportWidth.value = window.innerWidth
+  viewportHeight.value = window.innerHeight
+}
 
 interface AMapMarkerInfo {
   poiId: string
@@ -661,12 +684,24 @@ function fitAMapOverlays(
   const containerW = rect && rect.width > 0 ? rect.width : typeof window !== 'undefined' ? window.innerWidth : 1280
   const containerH = rect && rect.height > 0 ? rect.height : typeof window !== 'undefined' ? window.innerHeight : 720
 
-  const safeTop = Math.min(64, Math.round(containerH * 0.12))
-  const safeRight = Math.min(48, Math.round(containerW * 0.15))
-  const safeLeft = leftInset > 0 ? Math.min(Math.round(leftInset + 24), Math.round(containerW * 0.45)) : Math.min(24, Math.round(containerW * 0.08))
-  const safeBottom = Math.min(Math.max(48, Math.round(bottomInset)), Math.round(containerH * 0.55))
+  const isMobileViewport = containerW < 1024
+  const safeTop = isMobileViewport
+    ? Math.min(56, Math.round(containerH * 0.1))
+    : Math.min(64, Math.round(containerH * 0.12))
+  const safeRight = isMobileViewport
+    ? Math.min(24, Math.round(containerW * 0.08))
+    : Math.min(48, Math.round(containerW * 0.15))
+  const safeLeft =
+    leftInset > 0
+      ? Math.min(Math.round(leftInset + 24), Math.round(containerW * 0.45))
+      : Math.min(24, Math.round(containerW * 0.08))
+  const safeBottom = Math.min(
+    Math.max(48, Math.round(bottomInset)),
+    Math.round(containerH * (isMobileViewport ? 0.42 : 0.55)),
+  )
+  const effectiveImmediate = isMobileViewport ? true : immediate
 
-  map.setFitView?.(overlays, immediate, [safeTop, safeRight, safeBottom, safeLeft], 16)
+  map.setFitView?.(overlays, effectiveImmediate, [safeTop, safeRight, safeBottom, safeLeft], 16)
 
   const pts: GeoPoint[] = []
   if (props.itinerary) {
@@ -693,13 +728,15 @@ function fitAMapOverlays(
     const maxLng = Math.max(...lngs)
     const minLat = Math.min(...lats)
     const maxLat = Math.max(...lats)
-    const isSameCitySpan = maxLng - minLng < 1.5 && maxLat - minLat < 1.5
+    const maxSpan = Math.max(maxLng - minLng, maxLat - minLat)
+    const isSameCitySpan = maxSpan < 1.2
+    const minCityZoom = maxSpan < 0.35 ? 11 : 10
     const currentZoom = map.getZoom()
     if (typeof currentZoom === 'number' && Number.isFinite(currentZoom)) {
       if (currentZoom > 16) {
         map.setZoom?.(16)
-      } else if (isSameCitySpan && currentZoom < 10) {
-        map.setZoom?.(11)
+      } else if (isSameCitySpan && currentZoom < minCityZoom) {
+        map.setZoom?.(minCityZoom)
         map.setCenter?.([(minLng + maxLng) / 2, (minLat + maxLat) / 2])
       }
     }
@@ -973,6 +1010,10 @@ function openAMapInfoWindow(poiId: string | null): void {
   const AMap = amapSdkRef.value
   const map = amapInstanceRef.value
   if (!AMap || !map || typeof AMap.InfoWindow !== 'function') return
+  if (isCompactViewport.value) {
+    closeAMapInfoWindow()
+    return
+  }
   if (!poiId) {
     closeAMapInfoWindow()
     return
@@ -1256,6 +1297,8 @@ async function initMapEngine(): Promise<void> {
 }
 
 onMounted(() => {
+  handleWindowResize()
+  window.addEventListener('resize', handleWindowResize)
   void initMapEngine()
 })
 
@@ -1315,6 +1358,7 @@ function findGeoPointByPoiId(poiId: string | null): GeoPoint | null {
 watch(
   () => props.selectedPoiId,
   (nextPoiId) => {
+    dismissedPoiId.value = null
     if (mapMode.value === 'amap' && amapInstanceRef.value) {
       syncAMapSelectionVisuals(nextPoiId)
       const pt = findGeoPointByPoiId(nextPoiId)
@@ -1337,13 +1381,14 @@ watch(
       debouncedBottomInset.value = nextBottom
       if (mapMode.value === 'amap' && amapInstanceRef.value && amapOverlaysRef.value.length > 0) {
         amapInstanceRef.value.resize?.()
-        fitAMapOverlays(amapOverlaysRef.value, false, nextLeft, nextBottom)
+        fitAMapOverlays(amapOverlaysRef.value, isCompactViewport.value, nextLeft, nextBottom)
       }
     }, 220)
   },
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleWindowResize)
   if (insetDebounceTimer !== null) {
     clearTimeout(insetDebounceTimer)
     insetDebounceTimer = null
@@ -1704,20 +1749,31 @@ onBeforeUnmount(() => {
 
     <!-- 选中站点纸片信息浮窗（双线边框） -->
     <div
-      v-if="hasMapData && selectedPoiDetails"
+      v-if="hasMapData && selectedPoiDetails && dismissedPoiId !== props.selectedPoiId"
       data-testid="map-selected-detail"
-      class="paper-double-border paper-shadow absolute right-4 top-14 z-20 flex max-w-sm flex-col gap-1.5 rounded-[4px] bg-[var(--color-paper-50)] px-3.5 py-2.5 text-xs"
+      class="paper-double-border paper-shadow absolute top-14 right-3 left-3 z-20 flex flex-col gap-1.5 rounded-lg bg-[var(--color-paper-50)] px-3.5 py-3 text-xs sm:right-4 sm:left-auto sm:max-w-sm"
     >
-      <div class="flex items-center justify-between gap-3">
+      <div class="flex items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-2">
           <PinIcon :type="selectedPoiDetails.pinType" size="sm" />
           <span class="font-serif-journal truncate text-sm font-semibold text-[var(--color-ink-900)]">
             {{ selectedPoiDetails.name }}
           </span>
         </div>
-        <span class="shrink-0 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-1.5 py-0.5 text-xs text-[var(--color-ink-700)]">
-          {{ selectedPoiDetails.subtitle }}
-        </span>
+        <div class="flex shrink-0 items-center gap-1.5">
+          <span class="rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-1.5 py-0.5 text-xs text-[var(--color-ink-700)]">
+            {{ selectedPoiDetails.subtitle }}
+          </span>
+          <button
+            type="button"
+            data-testid="map-detail-close-btn"
+            aria-label="关闭站点浮窗"
+            class="cursor-pointer rounded-md p-1 text-[var(--color-ink-500)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)]"
+            @click.stop="dismissedPoiId = props.selectedPoiId"
+          >
+            <X class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
       <div class="font-mono-id flex items-center justify-between gap-2 text-xs text-[var(--color-ink-700)]">
         <span>{{ selectedPoiDetails.timeRange }}</span>
@@ -1754,17 +1810,20 @@ onBeforeUnmount(() => {
 
     <!-- ④ 右下角图例与控件 -->
     <div
-      class="pointer-events-none absolute right-4 bottom-4 z-20 flex flex-col items-end gap-2"
+      data-testid="map-controls-stack"
+      class="pointer-events-none absolute z-20 flex flex-col items-end gap-2"
+      :class="isCompactViewport && props.bottomInsetPx > 0 ? 'right-3' : 'right-4 bottom-4'"
+      :style="controlsStackStyle"
     >
       <!-- 缩放与适应全程 -->
       <div
         v-if="hasMapData"
-        class="paper-shadow pointer-events-auto flex items-center gap-1 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-1"
+        class="paper-shadow pointer-events-auto flex items-center gap-1 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-1"
       >
         <button
           type="button"
           aria-label="放大地图"
-          class="journal-transition inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[2px] text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+          class="journal-transition inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
           @click="handleZoomIn"
         >
           <Plus class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
@@ -1772,7 +1831,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           aria-label="缩小地图"
-          class="journal-transition inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[2px] text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+          class="journal-transition inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
           @click="handleZoomOut"
         >
           <Minus class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
@@ -1781,7 +1840,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           data-testid="map-fit-all-btn"
-          class="journal-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+          class="journal-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
           @click="handleFitAll"
         >
           <LocateFixed class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
@@ -1791,9 +1850,10 @@ onBeforeUnmount(() => {
 
       <!-- 图例卡片 -->
       <footer
-        class="paper-shadow pointer-events-auto flex max-w-[276px] flex-col items-end gap-1.5 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)]/95 px-3 py-2 text-xs text-[var(--color-ink-700)]"
+        v-if="showLegendBody || mapMode !== 'amap'"
+        class="paper-shadow pointer-events-auto flex max-w-[276px] flex-col items-end gap-1.5 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)]/95 px-3.5 py-2.5 text-xs text-[var(--color-ink-700)]"
       >
-        <div class="flex flex-wrap items-center justify-end gap-3">
+        <div v-if="showLegendBody" class="flex flex-wrap items-center justify-end gap-3">
           <span class="inline-flex items-center gap-1">
             <span class="h-2.5 w-2.5 rounded-full bg-[var(--color-pin-scenic)]" aria-hidden="true" />
             <span>景点</span>

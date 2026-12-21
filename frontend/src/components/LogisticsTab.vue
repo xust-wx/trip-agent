@@ -417,7 +417,7 @@ function handleOriginSubmit(): void {
           <div
             v-for="(opt, idx) in intercityOptions"
             :key="`${opt.title}-${idx}`"
-            class="paper-double-border rounded-[4px] bg-[var(--color-paper-50)] p-3"
+            class="paper-double-border rounded-lg bg-[var(--color-paper-50)] p-4"
           >
             <div class="flex items-center justify-between gap-3">
               <!-- 左：出发 -> 到达 -->
@@ -565,7 +565,7 @@ function handleOriginSubmit(): void {
 
       <!-- 费用拆分：水平堆叠色带 + 预算刻度线 + 账本明细 -->
       <section
-        class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-4"
+        class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4"
         aria-label="行程费用拆解"
       >
         <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
@@ -614,7 +614,7 @@ function handleOriginSubmit(): void {
         <!-- 水平堆叠色带 + 预算刻度线 -->
         <div v-if="costBreakdownSegments.length > 0" class="mb-4 space-y-2">
           <div class="relative pt-3">
-            <div class="flex h-3.5 w-full overflow-hidden rounded-[2px] bg-[var(--color-paper-100)]">
+            <div class="flex h-3 w-full overflow-hidden rounded-full bg-[var(--color-paper-100)]">
               <div
                 v-for="seg in costBreakdownSegments"
                 :key="seg.key"

@@ -470,6 +470,13 @@ class AMapMCPProvider(MapProvider):
             if idx < len(results):
                 dist_m = _safe_int(results[idx].get("distance"), 0)
                 dur_s = _safe_int(results[idx].get("duration"), 0)
+                km = origin.haversine_km(destination)
+                if dist_m <= 0 and km >= 0.05:
+                    est_dist_m, est_dur_min = _estimate_leg(origin, destination, mode)
+                    dist_m = est_dist_m
+                    if dur_s <= 0:
+                        out.append((dist_m, est_dur_min))
+                        continue
                 dur_min = max(1, round(dur_s / 60)) if dur_s > 0 else 1
                 if mode == "transit":
                     dur_min = max(5, round(dur_min * 1.35) + 6)

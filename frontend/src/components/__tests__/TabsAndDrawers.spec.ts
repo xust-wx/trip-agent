@@ -10,6 +10,7 @@ import TripHistoryDrawer from '../TripHistoryDrawer.vue'
 import DayStrip from '../DayStrip.vue'
 import ItineraryHeader from '../ItineraryHeader.vue'
 import PrintableJournal from '../PrintableJournal.vue'
+import BottomSheet from '../ui/BottomSheet.vue'
 import type {
   BaselineMetrics,
   GroundedPOI,
@@ -1376,5 +1377,120 @@ describe('App workbench integration', () => {
     expect(items).toHaveLength(1)
     expect(items[0].text()).toContain('杭州')
     expect(wrapper.text()).not.toContain('新行程')
+  })
+
+  it('test_history_drawer_hides_empty_shell_even_when_active', () => {
+    const wrapper = mount(TripHistoryDrawer, {
+      props: {
+        open: true,
+        trips: [
+          {
+            thread_id: 't-shell-active',
+            parent_thread_id: null,
+            title: '新行程',
+            destination: null,
+            status: 'completed',
+            active_run_id: null,
+            has_itinerary: false,
+            created_at: 1700000000,
+            updated_at: 1700000100,
+          },
+        ],
+        activeThreadId: 't-shell-active',
+        loading: false,
+      },
+    })
+    expect(wrapper.findAll('[data-testid="history-trip-item"]')).toHaveLength(0)
+  })
+
+  it('test_itinerary_header_keeps_undo_btn_visible_without_latest_diff_for_multi_undo', async () => {
+    const itinerary = makeItinerary()
+    const wrapper = mount(ItineraryHeader, {
+      props: {
+        itinerary,
+        activeTab: 'timeline',
+        latestDiff: null,
+        canUndo: true,
+        undoCount: 2,
+      },
+    })
+    const btn = wrapper.get('[data-testid="undo-edit-btn"]')
+    expect(btn.text()).toContain('剩2步')
+    await btn.trigger('click')
+    expect(wrapper.emitted('undo')).toHaveLength(1)
+  })
+
+  it('test_daystrip_header_title_nowrap_and_timeline_stop_no_nested_buttons', () => {
+    const itinerary = makeItinerary()
+    const stripWrapper = mount(DayStrip, {
+      props: {
+        itinerary,
+        selectedDayIndex: 1,
+        selectedPoiId: null,
+        expanded: false,
+      },
+    })
+    expect(stripWrapper.html()).toContain('whitespace-nowrap')
+
+    const timelineWrapper = mount(TimelineTab, {
+      props: {
+        itinerary,
+        selectedDayIndex: 1,
+        selectedPoiId: null,
+      },
+    })
+    expect(timelineWrapper.find('button button').exists()).toBe(false)
+    expect(timelineWrapper.find('[role="button"] button').exists()).toBe(false)
+  })
+
+  it('test_bottom_sheet_free_drag_ratio_without_percentage_labels', async () => {
+    const prevH = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    try {
+      const wrapper = mount(BottomSheet, {
+        props: {
+          heightRatio: 0.54,
+          title: '杭州 3日手账',
+        },
+        slots: {
+          default: '<div>手账内容</div>',
+        },
+      })
+
+      // 绝不显示任何百分比或比例数字
+      expect(wrapper.text()).not.toMatch(/%/)
+      expect(wrapper.text()).not.toContain('20%')
+      expect(wrapper.text()).not.toContain('55%')
+      expect(wrapper.text()).not.toContain('92%')
+
+      // 拖拽手柄自由连续调节高度
+      const handle = wrapper.get('[data-testid="bottom-sheet-drag-handle"]')
+      await handle.trigger('pointerdown', { clientY: 400, pointerId: 1 })
+      window.dispatchEvent(new MouseEvent('pointermove', { clientY: 280 }))
+      window.dispatchEvent(new MouseEvent('pointerup'))
+
+      const dragEmits = wrapper.emitted('update:heightRatio') as number[][] | undefined
+      expect(dragEmits?.length).toBeGreaterThanOrEqual(1)
+      const nextRatio = dragEmits![0][0]
+      expect(nextRatio).toBeCloseTo(0.69, 2)
+      expect(nextRatio).toBeGreaterThan(0.54)
+      expect(nextRatio).toBeLessThan(0.9)
+
+      // 键盘滑块连续微调
+      const slider = wrapper.get('[role="slider"]')
+      await slider.trigger('keydown', { key: 'ArrowUp' })
+      await slider.trigger('keydown', { key: 'ArrowDown' })
+      expect((wrapper.emitted('update:heightRatio') as number[][]).length).toBeGreaterThanOrEqual(3)
+
+      // 右侧纯图标按钮切换档位且不含百分比文字
+      const toggleBtn = wrapper.get('[data-testid="bottom-sheet-toggle-btn"]')
+      expect(toggleBtn.text()).toBe('')
+      await toggleBtn.trigger('click')
+      const lastEmitted = (wrapper.emitted('update:heightRatio') as number[][]).at(-1)![0]
+      expect(lastEmitted).toBeGreaterThan(0.54)
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevH })
+    }
   })
 })

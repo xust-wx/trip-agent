@@ -734,4 +734,83 @@ describe('amapLoader & ItineraryMap', () => {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevH })
     }
   })
+
+  it('test_mobile_viewport_disables_native_infowindow_allows_close_and_lifts_controls', async () => {
+    const mockSetFitView = vi.fn()
+    const mockSetZoom = vi.fn()
+    const mockSetCenter = vi.fn()
+    const mockInfoOpen = vi.fn()
+    const mapInstance = {
+      add: vi.fn(),
+      remove: vi.fn(),
+      setFitView: mockSetFitView,
+      getZoom: vi.fn(() => 7),
+      setZoom: mockSetZoom,
+      setCenter: mockSetCenter,
+      resize: vi.fn(),
+      zoomIn: vi.fn(),
+      zoomOut: vi.fn(),
+      destroy: vi.fn(),
+    }
+    const origAppend = document.head.appendChild.bind(document.head)
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+      const ret = origAppend(node)
+      if (node instanceof HTMLScriptElement) {
+        ;(window as unknown as Record<string, unknown>).AMap = {
+          Map: vi.fn(function () {
+            return mapInstance
+          }),
+          Polyline: vi.fn(function () {
+            return { setzIndex: vi.fn() }
+          }),
+          Marker: vi.fn(function () {
+            return { on: vi.fn(), setzIndex: vi.fn() }
+          }),
+          InfoWindow: vi.fn(function () {
+            return { setContent: vi.fn(), open: mockInfoOpen, close: vi.fn() }
+          }),
+        }
+        node.onload?.(new Event('load'))
+      }
+      return ret
+    })
+
+    const prevW = window.innerWidth
+    const prevH = window.innerHeight
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    try {
+      const wrapper = mount(ItineraryMap, {
+        props: {
+          itinerary: makeSampleItinerary(),
+          selectedDayIndex: 0,
+          selectedPoiId: null,
+          amapJsKey: 'live-amap-key-mobile-2',
+          amapSecurityJsCode: 'live-sec-mobile-2',
+          leftInsetPx: 0,
+          bottomInsetPx: 300,
+        },
+      })
+      await flushPromises()
+      // 移动端强制 immediate=true 且收紧 bottom avoid 至 0.42*844=354，且低 zoom 夹紧至 >=11
+      expect(mockSetFitView.mock.calls[0][1]).toBe(true)
+      expect(mockSetFitView.mock.calls[0][2][2]).toBeLessThanOrEqual(Math.round(844 * 0.42))
+      expect(mockSetZoom).toHaveBeenCalledWith(11)
+
+      // 控件容器动态抬升至 BottomSheet 之上
+      const controls = wrapper.get('[data-testid="map-controls-stack"]')
+      expect(controls.attributes('style')).toContain('bottom: 312px')
+
+      // 选中站点不弹原生 InfoWindow，顶部自适应详情浮窗支持关闭
+      await wrapper.setProps({ selectedPoiId: 'poi-d2-1' })
+      expect(mockInfoOpen).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="map-selected-detail"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="map-detail-close-btn"]').trigger('click')
+      expect(wrapper.find('[data-testid="map-selected-detail"]').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevW })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevH })
+    }
+  })
 })

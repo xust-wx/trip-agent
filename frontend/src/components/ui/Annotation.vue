@@ -17,7 +17,7 @@ const TONE_CLASSES: Record<'info' | 'warn' | 'error', string> = {
 
 <template>
   <div
-    class="font-hand-journal rounded-[4px] border border-[var(--color-paper-200)] border-l-2 px-3 py-2 text-[13px] leading-[1.6]"
+    class="font-sans rounded-lg border border-[var(--color-paper-200)] border-l-2 px-3.5 py-2.5 text-[13px] leading-[1.6]"
     :class="TONE_CLASSES[props.tone]"
   >
     <slot />

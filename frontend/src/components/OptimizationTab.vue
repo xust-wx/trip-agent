@@ -95,7 +95,7 @@ const savedPctLabel = computed<string | null>(() => {
       <!-- 主视觉：横向对比条 -->
       <section
         v-if="effectiveBaselines.length > 0 || itinerary?.metrics"
-        class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-4"
+        class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4"
         aria-label="通勤效率基线对比柱状图"
       >
         <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
@@ -134,7 +134,7 @@ const savedPctLabel = computed<string | null>(() => {
               </div>
             </div>
 
-            <div class="h-3 w-full overflow-hidden rounded-[2px] bg-[var(--color-paper-100)]">
+            <div class="h-2.5 w-full overflow-hidden rounded bg-[var(--color-paper-100)]">
               <div
                 class="h-full w-full origin-left bg-[var(--color-vermilion-600)] transition-transform duration-300"
                 :style="{ transform: `scaleX(${barScaleRatio(coreTransitMin)})` }"
@@ -159,7 +159,7 @@ const savedPctLabel = computed<string | null>(() => {
               </div>
             </div>
 
-            <div class="h-3 w-full overflow-hidden rounded-[2px] bg-[var(--color-paper-100)]">
+            <div class="h-2.5 w-full overflow-hidden rounded bg-[var(--color-paper-100)]">
               <div
                 class="h-full w-full origin-left bg-[var(--color-paper-300)] transition-transform duration-300"
                 :style="{ transform: `scaleX(${barScaleRatio(b.total_transit_min)})` }"
@@ -171,21 +171,21 @@ const savedPctLabel = computed<string | null>(() => {
 
       <!-- 4 个衬线大数字指标 -->
       <div v-if="itinerary?.metrics" class="grid grid-cols-2 gap-3">
-        <div class="rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3.5">
+        <div class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4">
           <span class="text-xs text-[var(--color-ink-500)]">POI 锚定率</span>
-          <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-bold leading-none text-[var(--color-ink-900)]">
+          <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-semibold leading-none text-[var(--color-ink-900)]">
             {{ formatPercent(itinerary.metrics.poi_grounded_rate * 100) }}
           </p>
         </div>
 
-        <div class="rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3.5">
+        <div class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4">
           <span class="text-xs text-[var(--color-ink-500)]">行程锚定率</span>
-          <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-bold leading-none text-[var(--color-ink-900)]">
+          <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-semibold leading-none text-[var(--color-ink-900)]">
             {{ formatPercent(itinerary.metrics.itinerary_grounded_rate * 100) }}
           </p>
         </div>
 
-        <div class="overflow-hidden rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3.5">
+        <div class="overflow-hidden rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4">
           <div class="flex flex-wrap items-center justify-between gap-1.5">
             <span class="text-xs text-[var(--color-ink-500)]">约束冲突数</span>
             <Stamp
@@ -195,14 +195,14 @@ const savedPctLabel = computed<string | null>(() => {
               :rotate="-2"
             />
           </div>
-          <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-bold leading-none text-[var(--color-ink-900)]">
+          <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-semibold leading-none text-[var(--color-ink-900)]">
             {{ itinerary.metrics.violation_count }}
           </p>
         </div>
 
-        <div class="rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3.5">
+        <div class="rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-4">
           <span class="text-xs text-[var(--color-ink-500)]">平均每站通勤</span>
-          <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-bold leading-none text-[var(--color-ink-900)]">
+          <p class="font-serif-journal tabular-nums mt-1.5 text-[28px] font-semibold leading-none text-[var(--color-ink-900)]">
             {{ itinerary.metrics.avg_transit_per_stop_min.toFixed(1) }}
             <span class="font-sans text-xs font-normal text-[var(--color-ink-500)]">min</span>
           </p>
@@ -210,7 +210,7 @@ const savedPctLabel = computed<string | null>(() => {
       </div>
 
       <!-- 静态说明文字（≤80 字） -->
-      <p class="font-hand-journal border-l-2 border-[var(--color-paper-300)] pl-3 text-[13px] leading-relaxed text-[var(--color-ink-500)]">
+      <p class="font-sans border-l-2 border-[var(--color-paper-300)] pl-3 text-[13px] leading-relaxed text-[var(--color-ink-500)]">
         算法负责坐标与时间窗，模型负责理解与叙事。通过真实地理校验与时空路径规划，让每天动线顺畅且营业时间不冲突。
       </p>
     </template>

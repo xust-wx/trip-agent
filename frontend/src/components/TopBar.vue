@@ -80,18 +80,18 @@ function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-
 
 <template>
   <header class="relative z-40 shrink-0 bg-[var(--color-paper-50)]">
-    <!-- ① 顶部书脊（高 44px） -->
+    <!-- ① 顶部书脊（高 48px） -->
     <div
-      class="flex h-11 items-center justify-between gap-3 border-b border-[var(--color-paper-200)] px-4 lg:px-5"
+      class="flex h-12 items-center justify-between gap-3 border-b border-[var(--color-paper-200)] px-4 lg:px-5"
     >
       <!-- 左 Logo：字标 "旅程簿" + 朱砂小印章 -->
       <button
         type="button"
-        class="flex shrink-0 cursor-pointer items-center gap-2 rounded-[2px] py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+        class="flex shrink-0 cursor-pointer items-center gap-2 rounded-md py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
         title="返回封面 / 新建行程"
         @click="emit('new-trip')"
       >
-        <span class="font-serif-journal text-base font-bold tracking-tight text-[var(--color-ink-900)]">
+        <span class="font-serif-journal text-base font-bold text-[var(--color-ink-900)]">
           旅程簿
         </span>
         <span
@@ -115,21 +115,21 @@ function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-
           <button
             type="button"
             aria-label="历史行程"
-            class="journal-transition inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[2px] px-2 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            class="journal-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
             @click="emit('open-history')"
           >
-            <BookOpen class="h-3.5 w-3.5 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
+            <BookOpen class="h-4 w-4 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
             <span>历史</span>
           </button>
 
           <button
             type="button"
             aria-label="偏好设置"
-            class="journal-transition inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[2px] px-2 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            class="journal-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
             @click="emit('open-preferences')"
           >
             <SlidersHorizontal
-              class="h-3.5 w-3.5 text-[var(--color-ink-500)]"
+              class="h-4 w-4 text-[var(--color-ink-500)]"
               :stroke-width="1.5"
               aria-hidden="true"
             />
@@ -139,18 +139,18 @@ function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-
           <button
             type="button"
             aria-label="运行观测"
-            class="journal-transition inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[2px] px-2 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            class="journal-transition inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
             @click="emit('open-traces')"
           >
-            <Activity class="h-3.5 w-3.5 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
+            <Activity class="h-4 w-4 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
             <span>追踪</span>
           </button>
         </nav>
 
-        <!-- 服务模式小印章徽标（hover/focus 显示缓存命中率 tooltip） -->
+        <!-- 服务模式静谧状态点（hover/focus 显示缓存命中率 tooltip） -->
         <div
           v-if="modeStamps.length > 0"
-          class="relative hidden items-center gap-1 border-l border-[var(--color-paper-200)] pl-2 lg:flex"
+          class="relative hidden items-center gap-1.5 border-l border-[var(--color-paper-200)] pl-3 lg:flex"
           aria-label="数据源运行模式"
           tabindex="0"
           @mouseenter="showCacheTooltip = true"
@@ -161,24 +161,28 @@ function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-
           <span
             v-for="stamp in modeStamps"
             :key="stamp.key"
-            class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none"
-            :class="
-              stamp.kind === 'mock'
-                ? 'border-dashed border-[var(--color-ochre-500)] text-[var(--color-ink-700)]'
-                : stamp.kind === 'live'
-                  ? 'border-solid border-[var(--color-moss-600)] text-[var(--color-moss-600)]'
-                  : 'border-solid border-[var(--color-paper-300)] text-[var(--color-ink-500)]'
-            "
+            class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] leading-none text-[var(--color-ink-500)]"
           >
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              :class="
+                stamp.kind === 'live'
+                  ? 'bg-[var(--color-moss-600)]'
+                  : stamp.kind === 'mock'
+                    ? 'bg-[var(--color-ochre-500)]'
+                    : 'bg-[var(--color-paper-300)]'
+              "
+              aria-hidden="true"
+            />
             <span>{{ stamp.label }}</span>
-            <span>{{ stamp.statusText }}</span>
+            <span class="sr-only md:not-sr-only text-[var(--color-ink-400)]">{{ stamp.statusText }}</span>
           </span>
 
           <!-- Cache stats tooltip -->
           <div
             v-if="showCacheTooltip && cacheStatsRows.length > 0"
             role="tooltip"
-            class="paper-shadow absolute top-full right-0 z-50 mt-2 w-52 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-2.5 text-xs text-[var(--color-ink-700)]"
+            class="paper-shadow absolute top-full right-0 z-50 mt-2 w-52 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3 text-xs text-[var(--color-ink-700)]"
           >
             <p class="mb-1.5 font-medium text-[var(--color-ink-900)]">缓存命中率</p>
             <ul class="space-y-1">
@@ -198,7 +202,7 @@ function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-
         <button
           type="button"
           aria-label="打开导航菜单"
-          class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[2px] text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] md:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+          class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] md:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
           @click="mobileMenuOpen = !mobileMenuOpen"
         >
           <X v-if="mobileMenuOpen" class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
@@ -210,12 +214,12 @@ function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-
     <!-- 手机端折叠菜单 -->
     <div
       v-if="mobileMenuOpen"
-      class="paper-shadow absolute inset-x-0 top-11 z-50 border-b border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3 md:hidden"
+      class="paper-shadow absolute inset-x-0 top-12 z-50 border-b border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3 md:hidden"
     >
       <div class="flex items-center justify-around gap-2">
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+          class="inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
           @click="handleMobileAction('open-history')"
         >
           <BookOpen class="h-4 w-4 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
@@ -223,7 +227,7 @@ function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+          class="inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
           @click="handleMobileAction('open-preferences')"
         >
           <SlidersHorizontal class="h-4 w-4 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />
@@ -231,7 +235,7 @@ function handleMobileAction(action: 'open-history' | 'open-preferences' | 'open-
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+          class="inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
           @click="handleMobileAction('open-traces')"
         >
           <Activity class="h-4 w-4 text-[var(--color-ink-500)]" :stroke-width="1.5" aria-hidden="true" />

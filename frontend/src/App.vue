@@ -15,7 +15,7 @@ import TopBar from './components/TopBar.vue'
 import TraceDrawer from './components/TraceDrawer.vue'
 import TripHistoryDrawer from './components/TripHistoryDrawer.vue'
 import Annotation from './components/ui/Annotation.vue'
-import BottomSheet, { type SheetSnap } from './components/ui/BottomSheet.vue'
+import BottomSheet from './components/ui/BottomSheet.vue'
 import { useTripWorkspace } from './composables/useTripWorkspace'
 import { downloadItineraryIcs } from './utils/tripExport'
 import type {
@@ -33,7 +33,7 @@ const activeTab = ref<DetailTabKey>('timeline')
 const journalView = ref<'itinerary' | 'chat'>('chat')
 const journalCollapsed = ref<boolean>(false)
 const dayStripExpanded = ref<boolean>(false)
-const mobileSheetSnap = ref<SheetSnap>('half')
+const mobileSheetRatio = ref<number>(0.54)
 const viewportWidth = ref<number>(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const viewportHeight = ref<number>(typeof window !== 'undefined' ? window.innerHeight : 720)
 const toastMessage = ref<string | null>(null)
@@ -104,9 +104,8 @@ const mapLeftInsetPx = computed<number>(() => {
 
 const mapBottomInsetPx = computed<number>(() => {
   if (!isDesktop.value) {
-    if (mobileSheetSnap.value === 'peek') return Math.round(viewportHeight.value * 0.2)
-    if (mobileSheetSnap.value === 'half') return Math.round(viewportHeight.value * 0.55)
-    return Math.round(viewportHeight.value * 0.2)
+    const effectiveRatio = mobileSheetRatio.value > 0.78 ? 0.22 : mobileSheetRatio.value
+    return Math.round(viewportHeight.value * effectiveRatio)
   }
   if (!workspace.itinerary.value) return 80
   if (dayStripExpanded.value) return 380
@@ -413,7 +412,7 @@ const mobilePeekDay = computed(() => {
 const showMobilePeekCarousel = computed<boolean>(
   () =>
     !isDesktop.value &&
-    mobileSheetSnap.value === 'peek' &&
+    mobileSheetRatio.value <= 0.24 &&
     Boolean(workspace.itinerary.value) &&
     !workspace.pendingInterrupt.value &&
     Boolean(mobilePeekDay.value && mobilePeekDay.value.stops.length > 0),
@@ -552,7 +551,7 @@ async function handleRefreshSummary(): Promise<void> {
       v-if="toastMessage"
       data-testid="global-toast"
       role="status"
-      class="paper-shadow fixed top-12 left-1/2 z-50 -translate-x-1/2 rounded-[4px] border border-[var(--color-moss-600)] bg-[var(--color-paper-50)] px-4 py-2 text-xs font-medium text-[var(--color-moss-600)]"
+      class="paper-shadow fixed top-14 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-[var(--color-moss-600)]/60 bg-[var(--color-paper-50)] px-4 py-2 text-xs font-medium text-[var(--color-moss-600)]"
     >
       {{ toastMessage }}
     </div>
@@ -561,13 +560,13 @@ async function handleRefreshSummary(): Promise<void> {
     <aside
       v-show="journalCollapsed"
       aria-label="展开手账书脊"
-      class="paper-shadow fixed bottom-0 left-0 z-20 hidden w-12 flex-col items-center border-r border-[var(--color-paper-300)] bg-[var(--color-paper-50)] py-3 lg:flex"
-      :class="[backendUnreachable ? 'top-[72px]' : 'top-11']"
+      class="paper-shadow fixed bottom-0 left-0 z-20 hidden w-12 flex-col items-center border-r border-[var(--color-paper-200)] bg-[var(--color-paper-50)] py-3 lg:flex"
+      :class="[backendUnreachable ? 'top-[76px]' : 'top-12']"
     >
       <button
         type="button"
         aria-label="展开手账页"
-        class="journal-transition flex h-8 w-8 cursor-pointer items-center justify-center rounded-[2px] text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+        class="journal-transition flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--color-ink-700)] hover:bg-[var(--color-paper-100)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
         @click="journalCollapsed = false"
       >
         <ChevronRight class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
@@ -581,9 +580,9 @@ async function handleRefreshSummary(): Promise<void> {
     <aside
       aria-label="手账主页面板"
       :aria-hidden="journalCollapsed"
-      class="paper-shadow fixed bottom-0 left-0 z-20 hidden w-[clamp(380px,32vw,460px)] flex-col border-r border-[var(--color-paper-300)] bg-[var(--color-paper-50)] transition-transform duration-200 ease-out will-change-transform [contain:layout_style] lg:flex"
+      class="paper-shadow fixed bottom-0 left-0 z-20 hidden w-[clamp(380px,32vw,460px)] flex-col border-r border-[var(--color-paper-200)] bg-[var(--color-paper-50)] transition-transform duration-200 ease-out will-change-transform [contain:layout_style] lg:flex"
       :class="[
-        backendUnreachable ? 'top-[72px]' : 'top-11',
+        backendUnreachable ? 'top-[76px]' : 'top-12',
         journalCollapsed ? 'pointer-events-none -translate-x-full' : 'translate-x-0',
         anyDrawerOpen ? 'opacity-90' : 'opacity-100',
       ]"
@@ -591,14 +590,14 @@ async function handleRefreshSummary(): Promise<void> {
       <!-- 展开态：纵向唯一叙事流（常驻挂载，收起时不销毁 DOM） -->
       <div class="flex h-full min-h-0 flex-col">
         <!-- 顶部收起把手 -->
-        <div class="flex h-9 shrink-0 items-center justify-between border-b border-[var(--color-paper-200)] px-4">
-          <span class="font-hand-journal text-xs text-[var(--color-ink-500)]">
+        <div class="flex h-10 shrink-0 items-center justify-between border-b border-[var(--color-paper-200)] px-4">
+          <span class="font-sans text-xs font-medium text-[var(--color-ink-500)]">
             {{ isCoverMode ? '封面' : '手账正文' }}
           </span>
           <button
             type="button"
             aria-label="收起手账页"
-            class="journal-transition inline-flex h-6 cursor-pointer items-center gap-0.5 rounded-[2px] px-1.5 text-xs text-[var(--color-ink-500)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            class="journal-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-[var(--color-ink-500)] hover:bg-[var(--color-paper-100)] hover:text-[var(--color-ink-900)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
             @click="journalCollapsed = true"
           >
             <ChevronLeft class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
@@ -609,45 +608,49 @@ async function handleRefreshSummary(): Promise<void> {
         <!-- 顶部分段视图切换（有行程且无挂起 HITL 时显示，避免长文攻略淹没结构化行程） -->
         <div
           v-if="showJournalViewToggle"
-          class="flex shrink-0 items-center gap-1 border-b border-[var(--color-paper-200)] bg-[var(--color-paper-100)]/60 px-3 py-1.5"
-          role="tablist"
-          aria-label="切换行程视图与对话视图"
+          class="shrink-0 border-b border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-4 py-2"
         >
-          <button
-            type="button"
-            role="tab"
-            data-testid="journal-view-itinerary"
-            :aria-selected="journalView === 'itinerary'"
-            class="journal-transition flex-1 cursor-pointer rounded-[2px] px-2.5 py-1 text-xs font-medium"
-            :class="
-              journalView === 'itinerary'
-                ? 'bg-[var(--color-paper-50)] text-[var(--color-ink-900)] shadow-sm ring-1 ring-[var(--color-paper-300)]'
-                : 'text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]'
-            "
-            @click="journalView = 'itinerary'"
+          <div
+            class="flex items-center gap-1 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-100)] p-1"
+            role="tablist"
+            aria-label="切换行程视图与对话视图"
           >
-            行程手账
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="journal-view-chat"
-            :aria-selected="journalView === 'chat'"
-            class="journal-transition inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[2px] px-2.5 py-1 text-xs font-medium"
-            :class="
-              journalView === 'chat'
-                ? 'bg-[var(--color-paper-50)] text-[var(--color-ink-900)] shadow-sm ring-1 ring-[var(--color-paper-300)]'
-                : 'text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]'
-            "
-            @click="journalView = 'chat'"
-          >
-            <span>对话与微调</span>
-            <span
-              v-if="workspace.isStreaming.value"
-              class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--color-vermilion-600)]"
-              aria-hidden="true"
-            />
-          </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="journal-view-itinerary"
+              :aria-selected="journalView === 'itinerary'"
+              class="journal-transition flex-1 cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium"
+              :class="
+                journalView === 'itinerary'
+                  ? 'border border-[var(--color-paper-300)]/80 bg-[var(--color-paper-50)] text-[var(--color-ink-900)]'
+                  : 'border border-transparent text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]'
+              "
+              @click="journalView = 'itinerary'"
+            >
+              行程手账
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="journal-view-chat"
+              :aria-selected="journalView === 'chat'"
+              class="journal-transition inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium"
+              :class="
+                journalView === 'chat'
+                  ? 'border border-[var(--color-paper-300)]/80 bg-[var(--color-paper-50)] text-[var(--color-ink-900)]'
+                  : 'border border-transparent text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]'
+              "
+              @click="journalView = 'chat'"
+            >
+              <span>对话与微调</span>
+              <span
+                v-if="workspace.isStreaming.value"
+                class="h-1.5 w-1.5 rounded-full bg-[var(--color-vermilion-600)]"
+                aria-hidden="true"
+              />
+            </button>
+          </div>
         </div>
 
         <!-- 独立滚动区：封面 OR 行程手账视图 OR 对话叙事流 -->
@@ -666,6 +669,7 @@ async function handleRefreshSummary(): Promise<void> {
               :active-tab="activeTab"
               :latest-diff="workspace.latestDiff.value"
               :can-undo="workspace.canUndo.value"
+              :undo-count="workspace.undoCount.value"
               :quick-edit-pending="workspace.quickEditPending.value"
               @update:active-tab="activeTab = $event"
               @focus-violation="handleFocusViolation"
@@ -738,9 +742,12 @@ async function handleRefreshSummary(): Promise<void> {
         <!-- ⑤ 贴在手账页底部的输入栏（封面模式已有内置输入栏） -->
         <div
           v-if="!isCoverMode"
-          class="shrink-0 border-t border-[var(--color-ink-900)] bg-[var(--color-paper-50)] px-4 py-3"
+          class="shrink-0 border-t border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-4 py-3"
         >
-          <form class="flex items-end gap-2.5" @submit.prevent="handleComposerSubmit">
+          <form
+            class="journal-transition flex items-end gap-2 rounded-xl border border-[var(--color-paper-300)] bg-[var(--color-paper-100)]/45 px-3 py-2 focus-within:border-[var(--color-ink-700)] focus-within:bg-[var(--color-paper-50)]"
+            @submit.prevent="handleComposerSubmit"
+          >
             <textarea
               ref="textareaRef"
               v-model="draftMessage"
@@ -749,7 +756,7 @@ async function handleRefreshSummary(): Promise<void> {
               :disabled="workspace.isStreaming.value || isHitl1Pending"
               aria-label="输入旅行需求或微调指令"
               :placeholder="composerPlaceholder"
-              class="min-h-[34px] max-h-[144px] min-w-0 flex-1 resize-none bg-transparent py-1 text-sm leading-[1.6] text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+              class="min-h-[32px] max-h-[144px] min-w-0 flex-1 resize-none bg-transparent py-1 text-sm leading-[1.6] text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               @keydown="handleTextareaKeydown"
             />
 
@@ -758,7 +765,7 @@ async function handleRefreshSummary(): Promise<void> {
               type="button"
               data-testid="chat-stop-btn"
               :disabled="workspace.isCancelling.value"
-              class="journal-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[2px] border border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)] px-3 text-xs font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)] disabled:cursor-not-allowed disabled:opacity-50"
+              class="journal-transition inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)] px-3 text-xs font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)] disabled:cursor-not-allowed disabled:opacity-50"
               @click="workspace.stopCurrentRun"
             >
               <Square class="h-3 w-3 fill-current" :stroke-width="1.5" aria-hidden="true" />
@@ -771,7 +778,7 @@ async function handleRefreshSummary(): Promise<void> {
               data-testid="chat-send-btn"
               :disabled="!draftMessage.trim() || isHitl1Pending"
               aria-label="发送消息"
-              class="journal-transition inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--color-vermilion-600)] text-[var(--color-paper-50)] hover:bg-[var(--color-vermilion-500)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-[var(--color-paper-300)] disabled:text-[var(--color-ink-500)]"
+              class="journal-transition inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--color-vermilion-600)] text-[var(--color-paper-50)] hover:bg-[var(--color-vermilion-500)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-[var(--color-paper-200)] disabled:text-[var(--color-ink-400)]"
             >
               <ArrowRight class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
             </button>
@@ -800,27 +807,27 @@ async function handleRefreshSummary(): Promise<void> {
       />
     </div>
 
-    <!-- 平板 / 手机端（<lg）：三档吸附底部 Sheet -->
-    <BottomSheet v-model:snap="mobileSheetSnap" :title="tripTitle">
+    <!-- 平板 / 手机端（<lg）：自由连续拖拽底部面板（不显示比例文字） -->
+    <BottomSheet v-model:height-ratio="mobileSheetRatio" :title="tripTitle">
       <div
         v-if="showMobilePeekCarousel && mobilePeekDay"
         data-testid="mobile-peek-carousel"
-        class="flex snap-x snap-mandatory gap-2 overflow-x-auto px-3 py-2"
+        class="flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-4 py-2.5"
         aria-label="当日站点快捷横滑"
       >
         <button
           v-for="(stop, idx) in mobilePeekDay.stops"
           :key="`peek-${mobilePeekDay.day_index}-${stop.poi.poi_id}-${idx}`"
           type="button"
-          class="journal-transition flex w-[180px] shrink-0 snap-start cursor-pointer flex-col items-start gap-0.5 rounded-[4px] border px-2.5 py-2 text-left"
+          class="journal-transition flex w-[184px] shrink-0 snap-start cursor-pointer flex-col items-start gap-1 rounded-lg border px-3 py-2 text-left"
           :class="
             workspace.selectedPoiId.value === stop.poi.poi_id
               ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30'
-              : 'border-[var(--color-paper-300)] bg-[var(--color-paper-50)]'
+              : 'border-[var(--color-paper-200)] bg-[var(--color-paper-50)]'
           "
           @click="workspace.focusPoi(stop.poi.poi_id, mobilePeekDay.day_index)"
         >
-          <span class="font-mono-id text-[10px] text-[var(--color-ink-500)]">
+          <span class="font-mono-id text-[11px] text-[var(--color-ink-500)]">
             D{{ mobilePeekDay.day_index }} · {{ formatStopMinute(stop.arrival_minute) }}
           </span>
           <span class="font-serif-journal w-full truncate text-xs font-semibold text-[var(--color-ink-900)]">
@@ -828,7 +835,7 @@ async function handleRefreshSummary(): Promise<void> {
           </span>
         </button>
       </div>
-      <div v-else class="flex flex-col">
+      <div v-else class="flex min-h-full flex-col">
         <Cover
           v-if="isCoverMode"
           :trips="workspace.trips.value"
@@ -840,39 +847,45 @@ async function handleRefreshSummary(): Promise<void> {
         <template v-else>
           <div
             v-if="showJournalViewToggle"
-            class="sticky top-0 z-10 flex shrink-0 items-center gap-1 border-b border-[var(--color-paper-200)] bg-[var(--color-paper-100)] px-3 py-1.5"
-            role="tablist"
-            aria-label="切换行程视图与对话视图"
+            class="sticky top-0 z-10 shrink-0 border-b border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-4 py-2"
           >
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="journalView === 'itinerary'"
-              class="flex-1 cursor-pointer rounded-[2px] px-2.5 py-1 text-xs font-medium"
-              :class="
-                journalView === 'itinerary'
-                  ? 'bg-[var(--color-paper-50)] text-[var(--color-ink-900)] shadow-sm ring-1 ring-[var(--color-paper-300)]'
-                  : 'text-[var(--color-ink-500)]'
-              "
-              @click="journalView = 'itinerary'"
+            <div
+              class="flex items-center gap-1 rounded-lg border border-[var(--color-paper-200)] bg-[var(--color-paper-100)] p-1"
+              role="tablist"
+              aria-label="切换行程视图与对话视图"
             >
-              行程手账
-            </button>
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="journalView === 'chat'"
-              class="flex-1 cursor-pointer rounded-[2px] px-2.5 py-1 text-xs font-medium"
-              :class="
-                journalView === 'chat'
-                  ? 'bg-[var(--color-paper-50)] text-[var(--color-ink-900)] shadow-sm ring-1 ring-[var(--color-paper-300)]'
-                  : 'text-[var(--color-ink-500)]'
-              "
-              @click="journalView = 'chat'"
-            >
-              对话与微调
-            </button>
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="journalView === 'itinerary'"
+                class="journal-transition flex-1 cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium"
+                :class="
+                  journalView === 'itinerary'
+                    ? 'border border-[var(--color-paper-300)]/80 bg-[var(--color-paper-50)] text-[var(--color-ink-900)]'
+                    : 'border border-transparent text-[var(--color-ink-500)]'
+                "
+                @click="journalView = 'itinerary'"
+              >
+                行程手账
+              </button>
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="journalView === 'chat'"
+                class="journal-transition flex-1 cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium"
+                :class="
+                  journalView === 'chat'
+                    ? 'border border-[var(--color-paper-300)]/80 bg-[var(--color-paper-50)] text-[var(--color-ink-900)]'
+                    : 'border border-transparent text-[var(--color-ink-500)]'
+                "
+                @click="journalView = 'chat'"
+              >
+                对话与微调
+              </button>
+            </div>
           </div>
+
+          <div class="flex-1">
 
           <template v-if="showJournalViewToggle && journalView === 'itinerary' && workspace.itinerary.value">
             <ItineraryHeader
@@ -880,6 +893,7 @@ async function handleRefreshSummary(): Promise<void> {
               :active-tab="activeTab"
               :latest-diff="workspace.latestDiff.value"
               :can-undo="workspace.canUndo.value"
+              :undo-count="workspace.undoCount.value"
               :quick-edit-pending="workspace.quickEditPending.value"
               @update:active-tab="activeTab = $event"
               @focus-violation="handleFocusViolation"
@@ -940,8 +954,13 @@ async function handleRefreshSummary(): Promise<void> {
             @view-itinerary="journalView = 'itinerary'"
           />
 
-          <div class="sticky bottom-0 border-t border-[var(--color-ink-900)] bg-[var(--color-paper-50)] px-4 py-2.5">
-            <form class="flex items-end gap-2" @submit.prevent="handleComposerSubmit">
+          </div>
+
+          <div class="sticky bottom-0 shrink-0 border-t border-[var(--color-paper-200)] bg-[var(--color-paper-50)] px-4 py-2.5">
+            <form
+              class="journal-transition flex items-end gap-2 rounded-xl border border-[var(--color-paper-300)] bg-[var(--color-paper-100)]/45 px-3 py-1.5 focus-within:border-[var(--color-ink-700)] focus-within:bg-[var(--color-paper-50)]"
+              @submit.prevent="handleComposerSubmit"
+            >
               <textarea
                 v-model="draftMessage"
                 rows="1"
@@ -955,7 +974,7 @@ async function handleRefreshSummary(): Promise<void> {
                 v-if="workspace.isStreaming.value"
                 type="button"
                 :disabled="workspace.isCancelling.value"
-                class="h-8 shrink-0 rounded-[2px] border border-[var(--color-vermilion-600)] px-3 text-xs font-medium text-[var(--color-vermilion-600)]"
+                class="h-8 shrink-0 rounded-md border border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)] px-3 text-xs font-medium text-[var(--color-vermilion-600)]"
                 @click="workspace.stopCurrentRun"
               >
                 {{ workspace.isCancelling.value ? '正在收笔…' : '停止' }}
@@ -965,7 +984,7 @@ async function handleRefreshSummary(): Promise<void> {
                 type="submit"
                 :disabled="!draftMessage.trim() || isHitl1Pending"
                 aria-label="发送消息"
-                class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-vermilion-600)] text-[var(--color-paper-50)] disabled:bg-[var(--color-paper-300)]"
+                class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-vermilion-600)] text-[var(--color-paper-50)] disabled:bg-[var(--color-paper-200)] disabled:text-[var(--color-ink-400)]"
               >
                 <ArrowRight class="h-4 w-4" :stroke-width="1.5" aria-hidden="true" />
               </button>

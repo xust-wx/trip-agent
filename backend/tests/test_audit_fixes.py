@@ -1033,3 +1033,270 @@ async def test_off_topic_guardrail_greeting_injection_and_no_memory_side_effect(
         assert res.itinerary_changed is False
         assert res.itinerary is None
         assert mem_called == 0
+
+
+def _poi(
+    poi_id: str,
+    name: str,
+    lng: float,
+    lat: float,
+    *,
+    category: str = "scenic",
+    open_window: TimeWindow | None = None,
+) -> GroundedPOI:
+    return GroundedPOI(
+        poi_id=poi_id,
+        name=name,
+        city="杭州",
+        address=f"杭州{name}",
+        location=GeoPoint(lng=lng, lat=lat),
+        category=category,  # type: ignore[arg-type]
+        rating=4.7,
+        open_window=open_window or TimeWindow(open_minute=540, close_minute=1080),
+        suggested_duration_min=90 if category == "scenic" else 60,
+        estimated_cost_cny=40.0 if category != "hotel" else 360.0,
+        priority=4,
+        indoor=category in ("hotel", "food"),
+        source="mock",
+    )
+
+
+async def test_list_trips_api_excludes_empty_off_topic_shells_while_detail_stays_accessible(
+    tmp_path: Path,
+) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings)
+    async with app.router.lifespan_context(app):
+        app_db = app.state.container.app_db
+        shell = await app_db.create_trip(user_id="u-shell", title="新行程", destination=None)
+        run_id = await app_db.acquire_run_lock(shell.thread_id, "u-shell")
+        await app_db.release_run_lock(shell.thread_id, run_id, "completed")
+
+        real = await app_db.create_trip(user_id="u-shell", title="杭州三日游", destination="杭州")
+        run_id2 = await app_db.acquire_run_lock(real.thread_id, "u-shell")
+        await app_db.release_run_lock(real.thread_id, run_id2, "completed")
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            resp = await ac.get("/api/v1/trips", headers={"X-User-Id": "u-shell"})
+            assert resp.status_code == 200
+            ids = [item["thread_id"] for item in resp.json()["items"]]
+            assert real.thread_id in ids
+            assert shell.thread_id not in ids
+
+            detail = await ac.get(
+                f"/api/v1/trips/{shell.thread_id}", headers={"X-User-Id": "u-shell"}
+            )
+            assert detail.status_code == 200
+            assert detail.json()["thread_id"] == shell.thread_id
+
+
+async def test_greeting_thanks_uses_zero_llm_even_with_existing_itinerary(tmp_path: Path) -> None:
+    from trip_agent.agent.nodes_entry import load_memory_and_route
+
+    llm_calls = 0
+
+    class _NoCallLLM:
+        async def complete_structured(self, *_args: Any, **_kwargs: Any) -> Any:
+            nonlocal llm_calls
+            llm_calls += 1
+            raise AssertionError("纯致谢不应调用 LLM 路由器")
+
+    deps = _make_deps(tmp_path)
+    deps.llm_client = _NoCallLLM()  # type: ignore[assignment]
+    existing = TripItinerary(
+        request=TripRequest(destination="杭州", days=2, start_date="2026-12-22", budget_cny=2500.0),
+        days=[],
+        metrics={"total_candidates": 0, "grounded_count": 0},
+    )
+    out = await load_memory_and_route(
+        {"user_message": "谢谢！", "user_id": "u-thanks", "current_itinerary": existing},
+        deps,
+    )
+    assert out["route"] == "off_topic"
+    assert "不客气" in out["general_reply"]
+    assert llm_calls == 0
+
+
+async def test_amap_get_distances_falls_back_when_distance_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = AMapMCPProvider("https://mcp.amap.com/mcp?key=test-key")
+
+    async def _fake_call_tool(_tool: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {"results": [{"distance": "0", "duration": "600"}]}
+
+    monkeypatch.setattr(provider, "_call_tool", _fake_call_tool)
+    origin = GeoPoint(lng=120.1551, lat=30.2741)
+    dest = GeoPoint(lng=120.1200, lat=30.2400)
+    res = await provider.get_distances([origin], dest, "transit")
+    assert len(res) == 1
+    assert res[0][0] > 1000
+    assert res[0][1] > 0
+
+
+async def test_find_city_airport_name_handles_hangzhou_terminals_and_no_airport(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from trip_agent.agent.nodes_workers import _find_city_airport_name
+
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "ap.db")))
+    assert await _find_city_airport_name("杭州", svc) == "杭州萧山国际机场"
+
+    async def _fake_terminal_hits(keywords: str, city: str) -> list[dict[str, Any]]:
+        if "无机场" in city:
+            return [
+                {"name": "测试城市候机楼", "type": "交通设施服务", "city": city},
+                {"name": "机场大巴站", "type": "交通设施服务;公交站", "city": city},
+            ]
+        return [
+            {
+                "name": "某新城国际机场T3航站楼",
+                "type": "交通设施服务;机场相关;飞机场",
+                "city": city,
+            }
+        ]
+
+    monkeypatch.setattr(svc, "search_poi", _fake_terminal_hits)
+    assert await _find_city_airport_name("某新城市", svc) == "某新城国际机场"
+    assert await _find_city_airport_name("测试无机场县", svc) is None
+
+
+async def test_outlier_scenic_filter_robust_centroid_and_hard_hotel_cutoff(
+    tmp_path: Path,
+) -> None:
+    from trip_agent.agent.nodes_workers import _filter_far_suburb_scenic_pois
+    from trip_agent.optimizer.hotel_anchor import weighted_geo_centroid
+
+    center = GeoPoint(lng=120.1551, lat=30.2741)
+    core_pois = [
+        _poi("p1", "西湖断桥", 120.151, 30.258),
+        _poi("p2", "灵隐寺", 120.101, 30.241),
+        _poi("p3", "浙江省博物馆", 120.141, 30.252),
+    ]
+    chunan = _poi("p-far", "淳安县博物馆", 119.043, 29.608)
+    filtered = _filter_far_suburb_scenic_pois([*core_pois, chunan], center, keep_tokens=[])
+    assert all(p.poi_id != "p-far" for p in filtered)
+
+    kept_must = _filter_far_suburb_scenic_pois(
+        [*core_pois, chunan], center, keep_tokens=["淳安县博物馆"]
+    )
+    assert any(p.poi_id == "p-far" for p in kept_must)
+
+    centroid = weighted_geo_centroid([*core_pois, chunan])
+    assert center.haversine_km(centroid) < 8.0
+
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "hc.db")))
+    urban_hotel = _poi("h-urban", "全季酒店西湖店", 120.150, 30.255, category="hotel")
+    fuyang_hotel = _poi("h-fuyang", "富阳远郊宾馆", 119.950, 30.048, category="hotel")
+    ranked = await select_or_enrich_hotels(
+        map_service=svc,
+        pois=core_pois,
+        candidate_hotels=[fuyang_hotel, urban_hotel],
+        city="杭州",
+    )
+    ranked_ids = [h.poi_id for h in ranked]
+    assert "h-urban" in ranked_ids
+    assert "h-fuyang" not in ranked_ids
+
+
+async def test_swap_restaurant_respects_meal_slot_open_window(tmp_path: Path) -> None:
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "sr.db")))
+    req = TripRequest(destination="杭州", days=1, start_date="2026-12-22", budget_cny=1500.0)
+    scenic = _poi("s1", "西湖", 120.150, 30.255)
+    cur_dinner = _poi(
+        "r-cur",
+        "楼外楼",
+        120.145,
+        30.250,
+        category="food",
+        open_window=TimeWindow(open_minute=660, close_minute=1290),
+    )
+    lunch_only = _poi(
+        "r-lunch",
+        "午市小馆",
+        120.149,
+        30.254,
+        category="food",
+        open_window=TimeWindow(open_minute=660, close_minute=930),
+    )
+    itin = TripItinerary(
+        request=req,
+        days=[
+            DayPlan(
+                day_index=1,
+                date="2026-12-22",
+                weekday=1,
+                theme="西湖",
+                stops=[
+                    ScheduledStop(
+                        poi=scenic, arrival_minute=900, departure_minute=1020, wait_minute=0
+                    ),
+                    ScheduledStop(
+                        poi=cur_dinner,
+                        arrival_minute=1080,
+                        departure_minute=1140,
+                        wait_minute=0,
+                        meal_slot="dinner",
+                    ),
+                ],
+                total_transit_min=10,
+                total_distance_m=1500,
+                estimated_cost_cny=120.0,
+            )
+        ],
+        metrics={"total_candidates": 1, "grounded_count": 1},
+    )
+    out_none = await apply_quick_edit(
+        itinerary=itin,
+        action="swap_restaurant",
+        day_index=1,
+        poi_id="r-cur",
+        map_service=svc,
+        restaurant_pool=[cur_dinner, lunch_only],
+    )
+    assert out_none.changed is False
+    assert "时段" in out_none.summary
+
+    dinner_ok = _poi(
+        "r-dinner",
+        "知味观夜市",
+        120.160,
+        30.258,
+        category="food",
+        open_window=TimeWindow(open_minute=660, close_minute=1320),
+    )
+    out_ok = await apply_quick_edit(
+        itinerary=itin,
+        action="swap_restaurant",
+        day_index=1,
+        poi_id="r-cur",
+        map_service=svc,
+        restaurant_pool=[cur_dinner, lunch_only, dinner_ok],
+    )
+    assert out_ok.changed is True
+    swapped_stop = next(s for s in out_ok.itinerary.days[0].stops if s.meal_slot == "dinner")
+    assert swapped_stop.poi.poi_id == "r-dinner"
+
+
+async def test_pace_variants_preview_matches_switch_outcome(tmp_path: Path) -> None:
+    svc = MapService(settings=Settings(amap_mode="mock", cache_db_path=str(tmp_path / "pv.db")))
+    pois = await svc.search_category_pois("杭州", "scenic", limit=8)
+    req = TripRequest(
+        destination="杭州", days=2, start_date="2026-12-22", pace="balanced", budget_cny=3000.0
+    )
+    opt = await optimize_itinerary(request=req, pois=pois, map_service=svc)
+    relaxed_preview = next(v for v in opt.itinerary.pace_variants if v.pace == "relaxed")
+
+    switched = await apply_quick_edit(
+        itinerary=opt.itinerary,
+        action="switch_pace_variant",
+        pace_target="relaxed",
+        map_service=svc,
+        poi_pool=pois,
+    )
+    assert switched.changed is True
+    actual_stops = sum(len(d.stops) for d in switched.itinerary.days)
+    actual_transit = sum(d.total_transit_min for d in switched.itinerary.days)
+    assert relaxed_preview.total_stops == actual_stops
+    assert abs(relaxed_preview.total_transit_min - actual_transit) <= 10
