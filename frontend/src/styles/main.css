@@ -273,3 +273,34 @@ h4 {
     transform: none !important;
   }
 }
+
+@page {
+  margin: 14mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #1f1b16 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .printable-journal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    box-shadow: none !important;
+  }
+
+  .print-day-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

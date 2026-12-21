@@ -137,13 +137,13 @@ const marginNotes = computed(() =>
         class="font-hand-journal flex items-baseline justify-between gap-2 text-xs leading-relaxed"
         :class="
           note.status === 'completed'
-            ? 'text-[var(--color-ink-400)] line-through decoration-[var(--color-paper-300)]'
+            ? 'text-[var(--color-ink-500)]'
             : note.status === 'failed'
               ? 'text-[var(--color-vermilion-600)]'
               : 'text-[var(--color-ink-500)]'
         "
       >
-        <span class="min-w-0 truncate">· {{ note.label }}</span>
+        <span class="min-w-0 truncate">{{ note.status === 'completed' ? '✓' : '·' }} {{ note.label }}</span>
         <span v-if="note.elapsedText" class="font-mono-id shrink-0 tabular-nums text-[11px]">
           {{ note.elapsedText }}
         </span>

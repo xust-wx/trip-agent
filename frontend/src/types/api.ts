@@ -222,6 +222,18 @@ export interface UnscheduledPOI {
   reason_detail?: string
 }
 
+export interface PaceVariantOption {
+  pace: 'relaxed' | 'balanced'
+  label: string
+  description?: string
+  total_stops: number
+  avg_stops_per_day: number
+  avg_end_minute: number
+  total_transit_min: number
+  unscheduled_count: number
+  is_current: boolean
+}
+
 export interface TripItinerary {
   request: TripRequest
   hotel_anchor: GroundedPOI | null
@@ -231,8 +243,60 @@ export interface TripItinerary {
   weather: WeatherDay[]
   violations: ConstraintViolation[]
   metrics: ItineraryMetrics
+  pace_variants?: PaceVariantOption[]
   sources: Array<Record<string, string>>
   summary_markdown: string
+}
+
+export type QuickEditActionType =
+  | 'remove_stop'
+  | 'move_stop'
+  | 'swap_restaurant'
+  | 'insert_unscheduled'
+  | 'switch_pace_variant'
+
+export interface QuickEditRequest {
+  action: QuickEditActionType
+  day_index?: number | null
+  poi_id?: string | null
+  direction?: 'up' | 'down' | null
+  pace_target?: 'relaxed' | 'balanced' | null
+}
+
+export interface QuickEditResponse {
+  thread_id: string
+  action: QuickEditActionType
+  changed: boolean
+  summary: string
+  affected_days: number[]
+  elapsed_ms: number
+  summary_stale: boolean
+  itinerary: TripItinerary
+}
+
+export interface RestoreItineraryRequest {
+  itinerary: TripItinerary
+}
+
+export interface RestoreItineraryResponse {
+  thread_id: string
+  restored: boolean
+  itinerary: TripItinerary
+  remaining_undo_count?: number
+}
+
+export interface RefreshSummaryResponse {
+  thread_id: string
+  summary_markdown: string
+  itinerary: TripItinerary
+}
+
+export interface ItineraryVisualDiff {
+  summary: string
+  changedDays: number[]
+  unchangedDays: number[]
+  changedPoiIds: string[]
+  removedNames: string[]
 }
 
 export interface TripSummaryDTO {
@@ -240,6 +304,8 @@ export interface TripSummaryDTO {
   parent_thread_id: string | null
   title: string
   destination: string | null
+  start_date?: string | null
+  days?: number | null
   status: TripStatus
   active_run_id: string | null
   has_itinerary: boolean
@@ -260,6 +326,7 @@ export interface HITL2Payload {
   default_hotel_id: string | null
   dietary_options: string[]
   validation_errors: string[]
+  has_rainy_days?: boolean
   selected_poi_ids?: string[] | null
   selected_hotel_id?: string | null
   custom_pois?: string[]
@@ -323,6 +390,7 @@ export interface TripDetailResponse {
   pending_interrupt: PendingInterruptDTO | null
   messages: TripMessageDTO[]
   itinerary: TripItinerary | null
+  undo_count?: number
   created_at: number
   updated_at: number
 }
@@ -516,6 +584,9 @@ export interface SseItineraryUpdatedEvent {
   run_id: string
   thread_id: string
   itinerary: TripItinerary
+  is_skeleton?: boolean
+  is_noop?: boolean
+  noop_notice?: string
 }
 
 export interface SseTraceCompletedEvent {

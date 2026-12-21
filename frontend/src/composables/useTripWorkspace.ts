@@ -10,6 +10,9 @@ import {
   getTripTraces,
   listTrips,
   putPreferences,
+  quickEditTrip,
+  refreshTripSummary,
+  restoreTripItinerary,
   updateTripOrigin,
 } from '../api/client'
 import {
@@ -19,10 +22,14 @@ import {
   type SseStreamHandlers,
 } from '../api/sse'
 import { setRuntimeAMapConfig } from '../utils/amapLoader'
+import { computeItineraryDiff } from '../utils/tripExport'
 import type {
   BaselineMetrics,
   HealthResponse,
+  ItineraryVisualDiff,
   PendingInterruptDTO,
+  QuickEditRequest,
+  QuickEditResponse,
   ResumeStreamRequest,
   RunTraceRecord,
   RunTraceSummary,
@@ -114,12 +121,28 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
   const preferencesSaving = ref<boolean>(false)
   const originUpdating = ref<boolean>(false)
   const lastHeartbeatAt = ref<number | null>(null)
+  const undoStack = ref<Array<{ summaryStale: boolean }>>([])
+  const latestDiff = ref<ItineraryVisualDiff | null>(null)
+  const summaryStale = ref<boolean>(false)
+  const quickEditPending = ref<boolean>(false)
+  const summaryRefreshing = ref<boolean>(false)
+  const lastNoopNotice = ref<string | null>(null)
+
+  const canUndo = computed<boolean>(() => undoStack.value.length > 0)
 
   const baselineComparison = computed<BaselineMetrics[]>(() =>
     traceBaselines.value.length > 0
       ? traceBaselines.value
       : (itinerary.value?.metrics?.baselines ?? []),
   )
+
+  const MAX_UNDO_SNAPSHOTS = 10
+
+  function pushUndoMeta(prevSummaryStale: boolean): void {
+    const next = [...undoStack.value, { summaryStale: prevSummaryStale }]
+    undoStack.value =
+      next.length > MAX_UNDO_SNAPSHOTS ? next.slice(next.length - MAX_UNDO_SNAPSHOTS) : next
+  }
 
   let workspaceEpoch = 0
   let sessionCounter = 0
@@ -179,6 +202,8 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       ...current,
       has_itinerary: true,
       destination: nextItinerary.request.destination || current.destination,
+      start_date: nextItinerary.request.start_date || current.start_date,
+      days: nextItinerary.request.days || current.days,
       updated_at: Math.floor(Date.now() / 1000),
     }
     trips.value = next
@@ -253,6 +278,10 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
           traceBaselines.value = []
           selectedDayIndex.value = 1
           selectedPoiId.value = null
+          undoStack.value = []
+          latestDiff.value = null
+          summaryStale.value = false
+          lastNoopNotice.value = null
         }
       }
       return
@@ -299,6 +328,25 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       }
 
       case 'itinerary_updated': {
+        if (ev.is_noop) {
+          lastNoopNotice.value = ev.noop_notice?.trim() || '当前行程无需重复调整'
+          itinerary.value = ev.itinerary
+          break
+        }
+        const prevItin = itinerary.value
+        if (
+          prevItin &&
+          !ev.is_skeleton &&
+          (!activeThreadId.value || ev.thread_id === activeThreadId.value)
+        ) {
+          const diff = computeItineraryDiff(prevItin, ev.itinerary)
+          if (diff.changedDays.length > 0 || prevItin.request.pace !== ev.itinerary.request.pace) {
+            pushUndoMeta(summaryStale.value)
+            latestDiff.value = diff
+          }
+          summaryStale.value = false
+          lastNoopNotice.value = null
+        }
         itinerary.value = ev.itinerary
         const availableDays = ev.itinerary.days.map((d) => d.day_index)
         if (availableDays.length === 0) {
@@ -635,6 +683,10 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     traceBaselines.value = []
     selectedDayIndex.value = 1
     selectedPoiId.value = null
+    undoStack.value = []
+    latestDiff.value = null
+    summaryStale.value = false
+    lastNoopNotice.value = null
   }
 
   async function startNewTripSession(): Promise<void> {
@@ -659,6 +711,11 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       itinerary.value = detail.itinerary
       pendingInterrupt.value = detail.pending_interrupt
       selectedDayIndex.value = detail.itinerary?.days[0]?.day_index ?? 1
+      const serverUndoCount = Math.min(
+        MAX_UNDO_SNAPSHOTS,
+        Math.max(0, Number(detail.undo_count ?? 0) || 0),
+      )
+      undoStack.value = Array.from({ length: serverUndoCount }, () => ({ summaryStale: false }))
 
       await loadTripTraces(detail.thread_id)
       if (epoch !== workspaceEpoch) {
@@ -722,6 +779,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     const myEpoch = ++workspaceEpoch
     const previousMessages = [...messages.value]
     streamError.value = null
+    lastNoopNotice.value = null
     nodeUpdates.value = []
     streamingText.value = ''
     latestTrace.value = null
@@ -769,6 +827,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     }
 
     streamError.value = null
+    lastNoopNotice.value = null
     nodeUpdates.value = []
     streamingText.value = ''
     latestTrace.value = null
@@ -933,6 +992,90 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     selectedPoiId.value = poiId
   }
 
+  function dismissDiff(): void {
+    latestDiff.value = null
+  }
+
+  async function applyQuickEdit(req: QuickEditRequest): Promise<QuickEditResponse | null> {
+    const tid = activeThreadId.value
+    const current = itinerary.value
+    if (!tid || !current || quickEditPending.value || isStreaming.value) {
+      return null
+    }
+    quickEditPending.value = true
+    try {
+      const res = await quickEditTrip(tid, req)
+      if (activeThreadId.value !== tid) {
+        return null
+      }
+      if (res.changed) {
+        pushUndoMeta(summaryStale.value)
+        itinerary.value = res.itinerary
+        latestDiff.value = computeItineraryDiff(current, res.itinerary, res.summary)
+        summaryStale.value = res.summary_stale
+        const availableDays = res.itinerary.days.map((d) => d.day_index)
+        if (
+          availableDays.length > 0 &&
+          selectedDayIndex.value !== 0 &&
+          !availableDays.includes(selectedDayIndex.value)
+        ) {
+          selectedDayIndex.value = availableDays[0]
+        }
+        syncTripSummaryFromItinerary(tid, res.itinerary)
+      }
+      return res
+    } finally {
+      quickEditPending.value = false
+    }
+  }
+
+  async function undoLastEdit(): Promise<boolean> {
+    const tid = activeThreadId.value
+    if (!tid || undoStack.value.length === 0 || quickEditPending.value || isStreaming.value) {
+      return false
+    }
+    const poppedMeta = undoStack.value[undoStack.value.length - 1]
+    quickEditPending.value = true
+    try {
+      const res = await restoreTripItinerary(tid)
+      if (activeThreadId.value !== tid) {
+        return false
+      }
+      if (res.remaining_undo_count === 0) {
+        undoStack.value = []
+      } else {
+        undoStack.value = undoStack.value.slice(0, -1)
+      }
+      itinerary.value = res.itinerary
+      latestDiff.value = null
+      summaryStale.value = poppedMeta?.summaryStale ?? false
+      syncTripSummaryFromItinerary(tid, res.itinerary)
+      return true
+    } finally {
+      quickEditPending.value = false
+    }
+  }
+
+  async function refreshSummary(): Promise<boolean> {
+    const tid = activeThreadId.value
+    if (!tid || !itinerary.value || summaryRefreshing.value || isStreaming.value) {
+      return false
+    }
+    summaryRefreshing.value = true
+    try {
+      const res = await refreshTripSummary(tid)
+      if (activeThreadId.value !== tid) {
+        return false
+      }
+      itinerary.value = res.itinerary
+      undoStack.value = undoStack.value.map(() => ({ summaryStale: true }))
+      summaryStale.value = false
+      return true
+    } finally {
+      summaryRefreshing.value = false
+    }
+  }
+
   return {
     // 响应式状态
     health,
@@ -958,6 +1101,13 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     preferencesSaving,
     originUpdating,
     lastHeartbeatAt,
+    undoStack,
+    canUndo,
+    latestDiff,
+    summaryStale,
+    quickEditPending,
+    summaryRefreshing,
+    lastNoopNotice,
     // 操作方法
     bootstrap,
     loadTrips,
@@ -974,6 +1124,10 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     loadTripTraces,
     selectDay,
     focusPoi,
+    applyQuickEdit,
+    undoLastEdit,
+    refreshSummary,
+    dismissDiff,
     // 暴露归约器便于调试或单元测试直接调用
     _handleSseEvent,
   }

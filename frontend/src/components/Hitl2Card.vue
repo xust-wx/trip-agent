@@ -36,6 +36,17 @@ const CATEGORY_LABELS: Record<POICategory, string> = {
   other: '其他',
 }
 
+const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+function formatClosedWeekdays(days?: number[]): string {
+  if (!Array.isArray(days) || days.length === 0) return ''
+  const labels = days
+    .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+    .map((d) => WEEKDAY_LABELS[d])
+  if (labels.length === 0) return ''
+  return `${labels.join('/')}闭馆`
+}
+
 const selectedPoiIds = ref<string[]>([])
 const customPoisList = ref<string[]>([])
 const customPoiDraft = ref<string>('')
@@ -401,6 +412,26 @@ function handleRevise(): void {
                 <span class="shrink-0 text-xs text-[var(--color-ink-500)]">
                   {{ CATEGORY_LABELS[poi.category] ?? poi.category }}
                 </span>
+                <span
+                  v-if="poi.indoor && payload.has_rainy_days"
+                  data-testid="poi-indoor-rain-badge"
+                  class="shrink-0 rounded-[2px] border border-[var(--color-rain-500)]/50 bg-[var(--color-indigo-100)]/80 px-1 py-0 text-[10px] leading-tight text-[var(--color-indigo-700)]"
+                >
+                  室内·雨天优先
+                </span>
+                <span
+                  v-else
+                  class="shrink-0 rounded-[2px] border border-[var(--color-paper-300)] px-1 py-0 text-[10px] leading-tight text-[var(--color-ink-500)]"
+                >
+                  {{ poi.indoor ? '室内' : '室外' }}
+                </span>
+                <span
+                  v-if="formatClosedWeekdays(poi.closed_weekdays)"
+                  data-testid="poi-closed-badge"
+                  class="shrink-0 rounded-[2px] border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1 py-0 text-[10px] leading-tight text-[var(--color-vermilion-600)]"
+                >
+                  {{ formatClosedWeekdays(poi.closed_weekdays) }}
+                </span>
               </label>
 
               <div class="font-mono-id tabular-nums flex shrink-0 items-center gap-2 text-xs">
@@ -482,6 +513,26 @@ function handleRevise(): void {
             </span>
             <span class="shrink-0 text-xs text-[var(--color-ink-500)]">
               {{ CATEGORY_LABELS[poi.category] ?? poi.category }}
+            </span>
+            <span
+              v-if="poi.indoor && payload.has_rainy_days"
+              data-testid="poi-indoor-rain-badge"
+              class="shrink-0 rounded-[2px] border border-[var(--color-rain-500)]/50 bg-[var(--color-indigo-100)]/80 px-1 py-0 text-[10px] leading-tight text-[var(--color-indigo-700)]"
+            >
+              室内·雨天优先
+            </span>
+            <span
+              v-else
+              class="shrink-0 rounded-[2px] border border-[var(--color-paper-300)] px-1 py-0 text-[10px] leading-tight text-[var(--color-ink-500)]"
+            >
+              {{ poi.indoor ? '室内' : '室外' }}
+            </span>
+            <span
+              v-if="formatClosedWeekdays(poi.closed_weekdays)"
+              data-testid="poi-closed-badge"
+              class="shrink-0 rounded-[2px] border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1 py-0 text-[10px] leading-tight text-[var(--color-vermilion-600)]"
+            >
+              {{ formatClosedWeekdays(poi.closed_weekdays) }}
             </span>
           </label>
 

@@ -139,6 +139,16 @@ function commitDraft(listRef: 'dietary' | 'interest' | 'avoid'): void {
   }
 }
 
+function handleTagInputEnter(
+  ev: KeyboardEvent,
+  listRef: 'dietary' | 'interest' | 'avoid',
+): void {
+  if (ev.isComposing) return
+  ev.preventDefault()
+  ev.stopPropagation()
+  commitDraft(listRef)
+}
+
 function handleSave(): void {
   if (props.saving) return
   validationError.value = null
@@ -246,7 +256,6 @@ function handleClearAllConfirm(): void {
         <SegmentedControl
           v-model="pace"
           :options="PACE_OPTIONS"
-          allow-deselect
           aria-label="默认行程节奏"
         />
       </div>
@@ -257,7 +266,6 @@ function handleClearAllConfirm(): void {
         <SegmentedControl
           v-model="transportMode"
           :options="TRANSPORT_OPTIONS"
-          allow-deselect
           aria-label="市内交通偏好"
         />
       </div>
@@ -313,7 +321,7 @@ function handleClearAllConfirm(): void {
           data-testid="pref-dietary"
           placeholder="输入忌口（如：不吃辣, 海鲜过敏），回车添加"
           class="lined-input h-8 w-full px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
-          @keydown.enter.prevent="commitDraft('dietary')"
+          @keydown.enter="handleTagInputEnter($event, 'dietary')"
         />
       </div>
 
@@ -339,7 +347,7 @@ function handleClearAllConfirm(): void {
           data-testid="pref-interests"
           placeholder="输入偏好（如：人文历史, 地道美食），回车添加"
           class="lined-input h-8 w-full px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
-          @keydown.enter.prevent="commitDraft('interest')"
+          @keydown.enter="handleTagInputEnter($event, 'interest')"
         />
       </div>
 
@@ -365,7 +373,7 @@ function handleClearAllConfirm(): void {
           data-testid="pref-avoid"
           placeholder="输入避坑偏好（如：过度商业化, 网红长队），回车添加"
           class="lined-input h-8 w-full px-1 text-xs text-[var(--color-ink-900)] placeholder:text-[var(--color-ink-400)]"
-          @keydown.enter.prevent="commitDraft('avoid')"
+          @keydown.enter="handleTagInputEnter($event, 'avoid')"
         />
       </div>
 
@@ -411,7 +419,6 @@ function handleClearAllConfirm(): void {
           variant="primary"
           data-testid="pref-save-btn"
           :disabled="saving"
-          @click="handleSave"
         >
           {{ saving ? '保存中…' : '保存档案' }}
         </InkButton>

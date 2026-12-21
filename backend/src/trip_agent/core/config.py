@@ -114,6 +114,30 @@ class Settings(BaseSettings):
     sse_heartbeat_seconds: float = Field(default=15.0, gt=0.0, le=120.0)
     run_event_retention_seconds: int = Field(default=86400, ge=60)
     run_event_cleanup_interval_seconds: float = Field(default=3600.0, gt=0.0)
+    rate_limit_enabled: bool = Field(
+        default=True,
+        description="是否启用按 IP / X-User-Id 的滑窗速率限制",
+    )
+    rate_limit_rpm: int = Field(
+        default=60,
+        ge=1,
+        le=6000,
+        description="每个客户端每分钟允许的最大 API 请求数",
+    )
+    trust_proxy_headers: bool = Field(
+        default=True,
+        description="是否信任反代传入的 X-Real-IP / X-Forwarded-For 以解析真实客户端 IP",
+    )
+    daily_llm_token_budget: int = Field(
+        default=0,
+        ge=0,
+        description="每日全局 LLM Token 配额上限（0 表示不限）",
+    )
+    daily_map_api_budget: int = Field(
+        default=0,
+        ge=0,
+        description="每日全局地图 API 调用配额上限（0 表示不限）",
+    )
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )

@@ -457,13 +457,25 @@ async def spatio_temporal_optimizer(
             if current_itinerary is None or patch is None:
                 raise ValueError("current_itinerary and edit_patch are required for partial_replan")
 
+            poi_pool = list(state.get("poi_pool") or [])
+            raw_recall_order = list(state.get("raw_recall_poi_order") or [])
+            recall_order_pois_replan: list[GroundedPOI] | None = None
+            if raw_recall_order and poi_pool:
+                rank_map = {pid: idx for idx, pid in enumerate(raw_recall_order)}
+                recall_order_pois_replan = sorted(
+                    poi_pool,
+                    key=lambda p: rank_map.get(p.poi_id, len(raw_recall_order)),
+                )
+
             result = await apply_partial_replan(
                 itinerary=current_itinerary,
                 patch=patch,
                 map_service=deps.map_service,
-                candidate_pois=state.get("poi_pool") or None,
+                candidate_pois=poi_pool or None,
                 candidate_hotels=state.get("hotel_pool") or None,
                 candidate_restaurants=state.get("restaurant_pool") or None,
+                recall_order_pois=recall_order_pois_replan,
+                total_candidates=state.get("total_candidates"),
             )
             out = _build_optimizer_state_update(
                 itinerary=result.itinerary,
@@ -472,6 +484,7 @@ async def spatio_temporal_optimizer(
                 repair_rounds=repair_rounds,
                 include_request=True,
             )
+            out["replan_noop_notice"] = result.replan_noop_notice
         else:
             req = _require_full_optimize_request(state)
             pois = list(state.get("confirmed_pois") or state.get("poi_pool") or [])
@@ -508,6 +521,7 @@ async def spatio_temporal_optimizer(
                 repair_rounds=repair_rounds,
                 include_request=False,
             )
+            out["replan_noop_notice"] = ""
 
         updated_itinerary: TripItinerary = out["current_itinerary"]
         span_ctx["summary"] = (
@@ -1278,6 +1292,33 @@ async def synthesizer(state: TripGraphState, deps: GraphDependencies) -> dict[st
             list(itinerary.sources),
             list(state.get("search_sources") or []),
         )
+        noop_notice = str(state.get("replan_noop_notice") or "").strip()
+        if noop_notice:
+            preserved_itinerary = itinerary.model_copy(
+                update={
+                    "logistics": logistics,
+                    "sources": merged_sources,
+                }
+            )
+            if deps.tracer is not None:
+                await deps.tracer.emit_event(
+                    "itinerary_updated",
+                    {
+                        "itinerary": preserved_itinerary.model_dump(),
+                        "is_skeleton": False,
+                        "is_noop": True,
+                        "noop_notice": noop_notice,
+                    },
+                )
+                await deps.tracer.emit_event("token_delta", {"delta": noop_notice})
+            span_ctx["summary"] = f"noop_notice chars={len(noop_notice)}"
+            return {
+                "current_itinerary": preserved_itinerary,
+                "days": preserved_itinerary.days,
+                "violations": preserved_itinerary.violations,
+                "general_reply": noop_notice,
+                "replan_noop_notice": "",
+            }
         scheduled_rest_ids = {
             s.poi.poi_id
             for day in itinerary.days

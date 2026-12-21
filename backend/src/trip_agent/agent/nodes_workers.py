@@ -26,6 +26,15 @@ from trip_agent.mcp_client import (
     detect_chain_hotel_brand,
     is_valid_hotel_poi,
 )
+from trip_agent.mcp_client.service import (
+    _GENERIC_SUFFIX_RE,
+    _PARENS_RE,
+    _SCENIC_ALIAS_MAP,
+    _normalize_poi_token,
+    _poi_name_similarity,
+    infer_category,
+    is_valid_scenic_poi,
+)
 from trip_agent.optimizer import filter_restaurants_by_dietary, select_or_enrich_hotels
 from trip_agent.schemas import (
     GroundedPOI,
@@ -441,14 +450,42 @@ async def build_logistics_advice(
             estimated_intercity_cost_cny=0.0,
         )
 
-    per_person_est = 450.0
+    origin_pt = None
+    dest_pt = None
+    try:
+        origin_pt = await map_service.geocode_city(clean_origin)
+        dest_pt = await map_service.geocode_city(city)
+    except _MAP_TRANSIENT_ERRORS as exc:
+        logger.warning(
+            "build_logistics_advice geocode failed (%s -> %s): %s", clean_origin, city, exc
+        )
+
+    rail_detail = ""
+    flight_detail = ""
+    if origin_pt is not None and dest_pt is not None:
+        straight_km = origin_pt.haversine_km(dest_pt)
+        rail_km = straight_km * 1.22
+        rail_hours = round(max(0.6, rail_km / 240.0), 1)
+        flight_hours = round(max(1.2, straight_km / 750.0 + 0.5), 1)
+        per_person_est = float(round(min(1800.0, max(120.0, rail_km * 0.46 * 2.0)) / 10.0) * 10)
+        rail_detail = f"（参考里程约 {round(rail_km)} km，高铁约 {rail_hours:.1f}h）"
+        flight_detail = (
+            f"（直线约 {round(straight_km)} km，直飞约 {flight_hours:.1f}h）"
+            if straight_km >= 500
+            else f"（直线约 {round(straight_km)} km，短途建议优先高铁）"
+        )
+    else:
+        per_person_est = 450.0
+
     total_est = round(per_person_est * max(1, traveler_count), 2)
     options: list[dict[str, str]] = [
         {
             "mode": "高铁",
             "from": clean_origin,
             "to": hub_name,
-            "advice": f"优先预订{clean_origin}直达{hub_name}早班高铁，减少市内往返耗时。",
+            "advice": (
+                f"优先预订{clean_origin}直达{hub_name}早班高铁{rail_detail}，减少市内往返耗时。"
+            ),
         }
     ]
     if airport_name:
@@ -458,7 +495,8 @@ async def build_logistics_advice(
                 "from": clean_origin,
                 "to": airport_name,
                 "advice": (
-                    f"长距离出行可对比{clean_origin}至{airport_name}航班，并结合机场大巴或地铁接驳。"
+                    f"长距离出行可对比{clean_origin}至{airport_name}航班{flight_detail}，"
+                    "并结合机场大巴或地铁接驳。"
                 ),
             }
         )
@@ -1205,7 +1243,9 @@ async def worker_hotels(state: TripGraphState, deps: GraphDependencies) -> dict[
             )
             preferred_results = list(pref_search_resp.results)
 
-        ctrip_query = f"{city} 携程 高评分 连锁酒店 推荐 房价 多少钱一晚 {tier_brands}".strip()
+        ctrip_query = (
+            f"{city} 市中心 景区附近 携程 高评分 连锁酒店 推荐 房价 多少钱一晚 {tier_brands}"
+        ).strip()
         search_resp = await deps.search_service.search(ctrip_query, max_results=5)
         merged_hotel_results = _merge_search_results(
             preferred_results,
@@ -1600,12 +1640,14 @@ async def pool_merger(state: TripGraphState, deps: GraphDependencies) -> dict[st
         )
         default_hotel_id = ranked_hotels[0].poi_id if ranked_hotels else None
         must_visit_warnings = list(state.get("must_visit_warnings") or [])
+        has_rainy_days = any(bool(w.is_rainy) for w in (state.get("weather_days") or []))
         payload = HITL2Payload(
             pois=poi_pool,
             hotels=ranked_hotels,
             default_hotel_id=default_hotel_id,
             dietary_options=list(req.dietary_restrictions),
             validation_errors=must_visit_warnings,
+            has_rainy_days=has_rainy_days,
         )
         merge_count = int(state.get("pool_merge_count") or 0) + 1
         existing_recall_order = list(state.get("raw_recall_poi_order") or [])
@@ -1768,13 +1810,48 @@ async def validate_custom_pois(
             if not name:
                 continue
             cand = POICandidate(name=name, category="scenic", priority=5)
-            grounded = await _safe_ground_candidate(deps, cand, city, "validate_custom_pois")
-            if grounded is None:
-                errors.append(
-                    f"自定义景点「{name}」在{city}地图真值库中未找到匹配实体，请核对名称后重试。"
-                )
-            else:
+            try:
+                attempt = await deps.map_service.ground_candidate_with_diagnostics(cand, city)
+            except _MAP_TRANSIENT_ERRORS as exc:
+                logger.warning("validate_custom_pois error (%s/%s): %s", city, name, exc)
+                attempt = GroundingAttempt(candidate=cand, grounded=None, failure_reason="error")
+
+            grounded = attempt.grounded
+            is_strict_match = False
+            if grounded is not None:
+                sim = _poi_name_similarity(name, grounded.name, city=city)
+                name_clean = _normalize_poi_token(_PARENS_RE.sub("", name), city)
+                target_clean = _normalize_poi_token(_PARENS_RE.sub("", grounded.name), city)
+                name_stem = _GENERIC_SUFFIX_RE.sub("", name_clean)
+                target_stem = _GENERIC_SUFFIX_RE.sub("", target_clean)
+                alias_hit = name in _SCENIC_ALIAS_MAP or name_clean in _SCENIC_ALIAS_MAP
+                exact_stem = bool(name_stem and name_stem == target_stem)
+                is_strict_match = sim >= 0.72 or alias_hit or exact_stem
+
+            if grounded is not None and is_strict_match:
                 valid_custom_pois.append(grounded.model_copy(update={"priority": 5}))
+            else:
+                suggest_name: str | None = None
+                for nh in attempt.nearby_hits:
+                    nh_name = str(nh.get("name") or "").strip()
+                    nh_type = str(nh.get("type") or "")
+                    if not nh_name:
+                        continue
+                    nh_cat = infer_category(nh_type, fallback="scenic")
+                    if not is_valid_scenic_poi(nh_name, nh_type, nh_cat, nh):
+                        continue
+                    if _poi_name_similarity(name, nh_name, city=city) >= 0.45:
+                        suggest_name = nh_name
+                        break
+                if suggest_name:
+                    errors.append(
+                        f"自定义景点「{name}」未精确匹配，您是指「{suggest_name}」吗？"
+                        "请核对修改为准确名称后重试。"
+                    )
+                else:
+                    errors.append(
+                        f"自定义景点「{name}」在{city}地图真值库中未找到匹配实体，请核对名称后重试。"
+                    )
 
         grounded_custom_hotel: GroundedPOI | None = None
         custom_hotel_name = (decision.custom_hotel or "").strip()

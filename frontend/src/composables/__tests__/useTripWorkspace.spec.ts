@@ -31,6 +31,9 @@ vi.mock('../../api/client', async (importOriginal) => {
     getPreferences: vi.fn(),
     putPreferences: vi.fn(),
     deletePreferences: vi.fn(),
+    quickEditTrip: vi.fn(),
+    restoreTripItinerary: vi.fn(),
+    refreshTripSummary: vi.fn(),
   }
 })
 
@@ -1405,5 +1408,121 @@ describe('useTripWorkspace composable', () => {
     expect(ws.streamError.value).toContain('请求参数有误')
     expect(ws.messages.value).toHaveLength(2)
     expect(ws.messages.value.some((m) => m.content === '超长失败消息')).toBe(false)
+  })
+
+  it('test_multiple_quick_edits_preserve_summary_stale_across_partial_undo', async () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+    const baseItin = makeItinerary('杭州', '北京')
+    const edited1 = makeItinerary('杭州', '北京')
+    edited1.summary_markdown = '旧笔录'
+    const edited2 = makeItinerary('杭州', '北京')
+    edited2.summary_markdown = '旧笔录'
+
+    vi.mocked(apiClient.getTripDetail).mockResolvedValueOnce({
+      thread_id: 'T-UNDO',
+      parent_thread_id: null,
+      title: '杭州撤销测试',
+      destination: '杭州',
+      status: 'completed',
+      active_run_id: null,
+      latest_run_id: 'R-1',
+      pending_interrupt: null,
+      messages: [],
+      itinerary: baseItin,
+      undo_count: 0,
+      created_at: 1700000000,
+      updated_at: 1700000100,
+    })
+    vi.mocked(apiClient.getTripTraces).mockResolvedValueOnce({
+      thread_id: 'T-UNDO',
+      traces: [],
+      baseline_comparison: [],
+      itinerary_metrics: null,
+    })
+
+    await ws.selectTrip('T-UNDO')
+    expect(ws.summaryStale.value).toBe(false)
+    expect(ws.canUndo.value).toBe(false)
+
+    vi.mocked(apiClient.quickEditTrip)
+      .mockResolvedValueOnce({
+        thread_id: 'T-UNDO',
+        action: 'move_stop',
+        changed: true,
+        summary: '第一次调整',
+        affected_days: [1],
+        elapsed_ms: 12,
+        summary_stale: true,
+        itinerary: edited1,
+      })
+      .mockResolvedValueOnce({
+        thread_id: 'T-UNDO',
+        action: 'remove_stop',
+        changed: true,
+        summary: '第二次调整',
+        affected_days: [1],
+        elapsed_ms: 15,
+        summary_stale: true,
+        itinerary: edited2,
+      })
+
+    await ws.applyQuickEdit({ action: 'move_stop', day_index: 1, poi_id: 'p1', direction: 'down' })
+    expect(ws.summaryStale.value).toBe(true)
+    await ws.applyQuickEdit({ action: 'remove_stop', day_index: 1, poi_id: 'p1' })
+    expect(ws.summaryStale.value).toBe(true)
+    expect(ws.undoStack.value).toHaveLength(2)
+
+    vi.mocked(apiClient.restoreTripItinerary)
+      .mockResolvedValueOnce({
+        thread_id: 'T-UNDO',
+        restored: true,
+        itinerary: edited1,
+        remaining_undo_count: 1,
+      })
+      .mockResolvedValueOnce({
+        thread_id: 'T-UNDO',
+        restored: true,
+        itinerary: baseItin,
+        remaining_undo_count: 0,
+      })
+
+    // 撤销第 1 次回到 edited1：笔录仍过时！
+    await ws.undoLastEdit()
+    expect(apiClient.restoreTripItinerary).toHaveBeenLastCalledWith('T-UNDO')
+    expect(ws.summaryStale.value).toBe(true)
+    expect(ws.undoStack.value).toHaveLength(1)
+
+    // 撤销第 2 次回到 baseItin：恢复新鲜状态
+    await ws.undoLastEdit()
+    expect(ws.summaryStale.value).toBe(false)
+    expect(ws.undoStack.value).toHaveLength(0)
+
+    // 刷新笔录后历史栈应全部标记为 summaryStale=true
+    vi.mocked(apiClient.quickEditTrip).mockResolvedValueOnce({
+      thread_id: 'T-UNDO',
+      action: 'move_stop',
+      changed: true,
+      summary: '再次调整',
+      affected_days: [1],
+      elapsed_ms: 10,
+      summary_stale: true,
+      itinerary: edited1,
+    })
+    vi.mocked(apiClient.refreshTripSummary).mockResolvedValueOnce({
+      thread_id: 'T-UNDO',
+      summary_markdown: '全新笔录',
+      itinerary: { ...edited1, summary_markdown: '全新笔录' },
+    })
+    await ws.applyQuickEdit({ action: 'move_stop', day_index: 1, poi_id: 'p1', direction: 'down' })
+    await ws.refreshSummary()
+    expect(ws.summaryStale.value).toBe(false)
+    vi.mocked(apiClient.restoreTripItinerary).mockResolvedValueOnce({
+      thread_id: 'T-UNDO',
+      restored: true,
+      itinerary: baseItin,
+      remaining_undo_count: 0,
+    })
+    await ws.undoLastEdit()
+    expect(ws.summaryStale.value).toBe(true)
   })
 })

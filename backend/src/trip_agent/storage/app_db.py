@@ -245,6 +245,22 @@ class AppDatabase:
                     )
                     """
                 )
+                await db.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS trip_undo_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        thread_id TEXT NOT NULL,
+                        itinerary_json TEXT NOT NULL,
+                        created_at REAL NOT NULL
+                    )
+                    """
+                )
+                await db.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_trip_undo_snapshots_thread_id
+                    ON trip_undo_snapshots(thread_id, id DESC)
+                    """
+                )
                 await db.commit()
             self._initialized = True
 
@@ -776,12 +792,108 @@ class AppDatabase:
             for row in rows
         ]
 
+    async def push_undo_snapshot(
+        self,
+        thread_id: str,
+        itinerary: TripItinerary,
+        *,
+        max_depth: int = 10,
+    ) -> int:
+        """将旧版可信行程快照压入服务端撤销栈并裁剪超出深度上限的记录，返回当前深度。"""
+        limit = max(1, int(max_depth))
+        async with self._connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                await db.execute(
+                    """
+                    INSERT INTO trip_undo_snapshots(thread_id, itinerary_json, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (thread_id, itinerary.model_dump_json(), time.time()),
+                )
+                await db.execute(
+                    """
+                    DELETE FROM trip_undo_snapshots
+                    WHERE thread_id = ?
+                      AND id NOT IN (
+                          SELECT id FROM trip_undo_snapshots
+                          WHERE thread_id = ?
+                          ORDER BY id DESC
+                          LIMIT ?
+                      )
+                    """,
+                    (thread_id, thread_id, limit),
+                )
+                async with db.execute(
+                    "SELECT COUNT(*) AS cnt FROM trip_undo_snapshots WHERE thread_id = ?",
+                    (thread_id,),
+                ) as cursor:
+                    row = await cursor.fetchone()
+                await db.commit()
+                return int(row["cnt"]) if row is not None else 0
+            except Exception:
+                await db.rollback()
+                raise
+
+    async def pop_undo_snapshot(
+        self,
+        thread_id: str,
+    ) -> tuple[TripItinerary | None, int]:
+        """在单事务内原子弹出最新撤销快照，返回 (itinerary_or_none, remaining_count)。"""
+        async with self._connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                async with db.execute(
+                    """
+                    SELECT id, itinerary_json
+                    FROM trip_undo_snapshots
+                    WHERE thread_id = ?
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (thread_id,),
+                ) as cursor:
+                    row = await cursor.fetchone()
+                if row is None:
+                    await db.commit()
+                    return None, 0
+                snap_id = int(row["id"])
+                itinerary = TripItinerary.model_validate_json(row["itinerary_json"])
+                await db.execute("DELETE FROM trip_undo_snapshots WHERE id = ?", (snap_id,))
+                async with db.execute(
+                    "SELECT COUNT(*) AS cnt FROM trip_undo_snapshots WHERE thread_id = ?",
+                    (thread_id,),
+                ) as cursor:
+                    cnt_row = await cursor.fetchone()
+                await db.commit()
+                remaining = int(cnt_row["cnt"]) if cnt_row is not None else 0
+                return itinerary, remaining
+            except Exception:
+                await db.rollback()
+                raise
+
+    async def count_undo_snapshots(self, thread_id: str) -> int:
+        """查询指定行程当前可用的服务端撤销快照数量。"""
+        async with (
+            self._connect() as db,
+            db.execute(
+                "SELECT COUNT(*) AS cnt FROM trip_undo_snapshots WHERE thread_id = ?",
+                (thread_id,),
+            ) as cursor,
+        ):
+            row = await cursor.fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
     async def delete_trip_records(self, thread_id: str, user_id: str) -> None:
         """校验归属后在单事务内清除 app.db 中该行程关联的所有记录。"""
         await self.get_trip_for_user(thread_id, user_id)
         async with self._connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
+                await db.execute(
+                    "DELETE FROM trip_undo_snapshots WHERE thread_id = ?",
+                    (thread_id,),
+                )
                 await db.execute("DELETE FROM trip_messages WHERE thread_id = ?", (thread_id,))
                 await db.execute("DELETE FROM run_events WHERE thread_id = ?", (thread_id,))
                 await db.execute("DELETE FROM run_traces WHERE thread_id = ?", (thread_id,))

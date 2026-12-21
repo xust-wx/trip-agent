@@ -77,7 +77,7 @@ function handleHandleKeydown(ev: KeyboardEvent): void {
 
 <template>
   <section
-    class="paper-shadow fixed inset-x-0 bottom-0 z-30 flex flex-col rounded-t-[4px] border-t border-[var(--color-paper-300)] bg-[var(--color-paper-50)] transition-[transform,opacity] duration-250 min-[1100px]:hidden"
+    class="paper-shadow fixed inset-x-0 bottom-0 z-30 flex flex-col rounded-t-[4px] border-t border-[var(--color-paper-300)] bg-[var(--color-paper-50)] transition-[transform,opacity] duration-250 lg:hidden"
     :class="HEIGHT_CLASS[props.snap]"
     :aria-label="props.title"
   >

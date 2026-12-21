@@ -573,6 +573,9 @@ async def mark_restart(
 ) -> dict[str, Any]:
     """标记图外子线程接力重规划并继承忌口/节奏等偏好，绝不覆写原行程。"""
     async with _maybe_span(deps, "mark_restart") as span_ctx:
+        thread_id = str(state.get("thread_id") or "")
+        if deps.prefetch_store is not None and thread_id:
+            deps.prefetch_store.invalidate_thread(thread_id)
         user_message = str(state.get("user_message") or "")
         intent = state.get("intent") or TripIntent()
         prefs = state.get("user_preferences")
@@ -1004,6 +1007,9 @@ async def apply_hitl1_decision(
         payload = state.get("hitl1_payload")
 
         if decision.action == "revise":
+            thread_id = str(state.get("thread_id") or "")
+            if deps.prefetch_store is not None and thread_id:
+                deps.prefetch_store.invalidate_thread(thread_id)
             parsed = TripIntent()
             revise_msgs = list(state.get("hitl_revise_messages") or [])
             revise_msg = (decision.message or "").strip()
@@ -1054,6 +1060,9 @@ async def apply_hitl1_decision(
 
         supported, support_msg = deps.map_service.check_city_support(final_dest)
         if not supported:
+            thread_id = str(state.get("thread_id") or "")
+            if deps.prefetch_store is not None and thread_id:
+                deps.prefetch_store.invalidate_thread(thread_id)
             updated_intent = intent.model_copy(
                 update={
                     "destination": final_dest,

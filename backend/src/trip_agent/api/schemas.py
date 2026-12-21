@@ -90,6 +90,8 @@ class TripSummaryDTO(BaseModel):
     parent_thread_id: str | None = None
     title: str
     destination: str | None = None
+    start_date: str | None = None
+    days: int | None = None
     status: TripStatus
     active_run_id: str | None = None
     has_itinerary: bool = False
@@ -99,11 +101,14 @@ class TripSummaryDTO(BaseModel):
     @classmethod
     def from_record(cls, record: TripRecord) -> TripSummaryDTO:
         """从存储层 TripRecord 构建前端列表摘要。"""
+        req = record.latest_itinerary.request if record.latest_itinerary is not None else None
         return cls(
             thread_id=record.thread_id,
             parent_thread_id=record.parent_thread_id,
             title=record.title,
             destination=record.destination,
+            start_date=req.start_date if req is not None else None,
+            days=req.days if req is not None else None,
             status=record.status,
             active_run_id=record.active_run_id,
             has_itinerary=record.latest_itinerary is not None,
@@ -140,6 +145,7 @@ class TripDetailResponse(BaseModel):
     pending_interrupt: PendingInterruptDTO | None = None
     messages: list[TripMessageDTO] = Field(default_factory=list)
     itinerary: TripItinerary | None = None
+    undo_count: int = 0
     created_at: float
     updated_at: float
 
@@ -181,6 +187,61 @@ class UpdateOriginResponse(BaseModel):
     origin_city: str
     logistics: LogisticsAdvice
     itinerary: TripItinerary | None = None
+
+
+QuickEditActionType = Literal[
+    "remove_stop",
+    "move_stop",
+    "swap_restaurant",
+    "insert_unscheduled",
+    "switch_pace_variant",
+]
+
+
+class QuickEditRequest(BaseModel):
+    """零 LLM 极速微调请求体（直接操控手账站点或一键切换节奏方案）。"""
+
+    action: QuickEditActionType
+    day_index: int | None = Field(default=None, ge=1, le=14)
+    poi_id: str | None = Field(default=None, max_length=128)
+    direction: Literal["up", "down"] | None = None
+    pace_target: Literal["relaxed", "balanced"] | None = None
+
+
+class QuickEditResponse(BaseModel):
+    """极速微调响应：返回确定性优化后的新行程、变更摘要与耗时。"""
+
+    thread_id: str
+    action: QuickEditActionType
+    changed: bool
+    summary: str
+    affected_days: list[int] = Field(default_factory=list)
+    elapsed_ms: float = 0.0
+    summary_stale: bool = False
+    itinerary: TripItinerary
+
+
+class RestoreItineraryRequest(BaseModel):
+    """一键撤销请求体（空体即可，服务端仅从自身可信撤销栈出栈回滚，忽略客户端快照）。"""
+
+    model_config = {"extra": "ignore"}
+
+
+class RestoreItineraryResponse(BaseModel):
+    """一键撤销恢复后的持久化确认响应。"""
+
+    thread_id: str
+    restored: bool = True
+    itinerary: TripItinerary
+    remaining_undo_count: int = 0
+
+
+class RefreshSummaryResponse(BaseModel):
+    """按需刷新手账笔录响应。"""
+
+    thread_id: str
+    summary_markdown: str
+    itinerary: TripItinerary
 
 
 class UserPreferencesUpdate(BaseModel):

@@ -38,7 +38,7 @@ from trip_agent.schemas import (
     WeatherDay,
 )
 from trip_agent.storage import AppDatabase, open_sqlite_checkpointer
-from trip_agent.tools import shanghai_today
+from trip_agent.tools import override_shanghai_today, shanghai_today
 
 _PLACEHOLDER_RE = re.compile(r"\{\{(today(?:[+-]\d+)?|next_(?:monday|tuesday|friday))\}\}")
 _DAY_OF_RE = re.compile(r"\{\{day_of:([^}]+)\}\}")
@@ -757,49 +757,50 @@ async def run_l2_case(
     today: dt.date | None = None,
 ) -> L2CaseExecution:
     """Execute a single L2 benchmark case inside an isolated temporary SQLite workspace."""
-    resolved = resolve_case_placeholders(case_spec, today=today)
-    case_id = str(resolved.get("id") or "L2-UNKNOWN")
-    title = str(resolved.get("title") or case_id)
-    city = str(resolved.get("city") or "")
-    category = str(resolved.get("category") or "general")
-    live_eligible = bool(resolved.get("live_eligible", False))
-    assertions: dict[str, Any] = dict(resolved.get("assertions") or {})
+    with override_shanghai_today(today):
+        resolved = resolve_case_placeholders(case_spec, today=today)
+        case_id = str(resolved.get("id") or "L2-UNKNOWN")
+        title = str(resolved.get("title") or case_id)
+        city = str(resolved.get("city") or "")
+        category = str(resolved.get("category") or "general")
+        live_eligible = bool(resolved.get("live_eligible", False))
+        assertions: dict[str, Any] = dict(resolved.get("assertions") or {})
 
-    with tempfile.TemporaryDirectory(prefix="trip_l2_") as tmp_dir_str:
-        tmp_path = Path(tmp_dir_str)
-        settings = _build_case_settings(
-            mode=mode,
-            live_amap_mode=live_amap_mode,
-            cache_db_path=tmp_path / "cache.db",
-            live_amap_concurrency=live_amap_concurrency,
-        )
-        app_db = AppDatabase(tmp_path / "app.db")
-        await app_db.initialize()
-        user_id = f"l2_{case_id}_{uuid4().hex[:8]}"
+        with tempfile.TemporaryDirectory(prefix="trip_l2_") as tmp_dir_str:
+            tmp_path = Path(tmp_dir_str)
+            settings = _build_case_settings(
+                mode=mode,
+                live_amap_mode=live_amap_mode,
+                cache_db_path=tmp_path / "cache.db",
+                live_amap_concurrency=live_amap_concurrency,
+            )
+            app_db = AppDatabase(tmp_path / "app.db")
+            await app_db.initialize()
+            user_id = f"l2_{case_id}_{uuid4().hex[:8]}"
 
-        async with open_sqlite_checkpointer(
-            tmp_path / "checkpoints.db",
-            extra_models=AGENT_STATE_MODELS,
-        ) as ckpt:
-            runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
-            try:
-                return await _execute_case_with_runner(
-                    resolved=resolved,
-                    assertions=assertions,
-                    case_id=case_id,
-                    title=title,
-                    city=city,
-                    category=category,
-                    mode=mode,
-                    live_eligible=live_eligible,
-                    max_hitl_steps=max_hitl_steps,
-                    user_id=user_id,
-                    runner=runner,
-                    app_db=app_db,
-                    ckpt=ckpt,
-                )
-            finally:
-                await _close_runner_resources(runner)
+            async with open_sqlite_checkpointer(
+                tmp_path / "checkpoints.db",
+                extra_models=AGENT_STATE_MODELS,
+            ) as ckpt:
+                runner = TripSessionRunner(settings=settings, app_db=app_db, checkpointer=ckpt)
+                try:
+                    return await _execute_case_with_runner(
+                        resolved=resolved,
+                        assertions=assertions,
+                        case_id=case_id,
+                        title=title,
+                        city=city,
+                        category=category,
+                        mode=mode,
+                        live_eligible=live_eligible,
+                        max_hitl_steps=max_hitl_steps,
+                        user_id=user_id,
+                        runner=runner,
+                        app_db=app_db,
+                        ckpt=ckpt,
+                    )
+                finally:
+                    await _close_runner_resources(runner)
 
 
 async def _execute_case_with_runner(

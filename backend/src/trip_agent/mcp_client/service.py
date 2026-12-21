@@ -469,15 +469,90 @@ _SCENIC_FACILITY_TYPE_CUES: tuple[str, ...] = (
     "住宅区",
     "住宅小区",
 )
-_SCENIC_FACILITY_TYPECODES: tuple[str, ...] = (
-    "1509",
-    "1507",
-    "1505",
-    "070201",
-    "0703",
-    "2003",
-    "12",
+_SCENIC_NON_ATTRACTION_TYPE_CUES: tuple[str, ...] = (
+    "洗浴",
+    "足浴",
+    "足疗",
+    "推拿",
+    "按摩",
+    "桑拿",
+    "会所",
+    "美容",
+    "美发",
+    "美甲",
+    "棋牌",
+    "KTV",
+    "ktv",
+    "网吧",
+    "网咖",
+    "台球",
+    "生活服务",
+    "餐饮服务",
+    "住宿服务",
+    "金融保险",
+    "医疗保健",
+    "诊所",
+    "医院",
+    "药店",
+    "汽车服务",
+    "修理",
+    "公司企业",
+    "建材",
+    "五金",
+    "便利店",
+    "超市",
+    "专卖店",
 )
+_SCENIC_FACILITY_TYPECODES: tuple[str, ...] = (
+    "01",
+    "02",
+    "03",
+    "07",
+    "0803",
+    "0804",
+    "09",
+    "12",
+    "1505",
+    "1507",
+    "1509",
+    "16",
+    "17",
+    "2003",
+)
+_SCENIC_POSITIVE_NAME_CUES: tuple[str, ...] = (
+    "景区",
+    "公园",
+    "博物馆",
+    "博物院",
+    "美术馆",
+    "纪念馆",
+    "寺",
+    "观",
+    "塔",
+    "山",
+    "湖",
+    "园",
+    "院",
+    "广场",
+    "古镇",
+    "遗址",
+    "故居",
+    "乐园",
+    "动物园",
+    "海洋馆",
+    "科技馆",
+    "展览馆",
+    "剧场",
+    "书院",
+    "街区",
+    "风景",
+    "名胜",
+    "湿地",
+)
+_COMMERCIAL_BRANCH_RE = re.compile(
+    r"[（(][^）)]*(?:路店|街店|大道店|广场店|分店|营业厅|总店)[）)]$"
+)
+_COMMERCIAL_SUFFIX_RE = re.compile(r"(?:洗浴|足浴|足道|会所|美容|KTV|大药房|棋牌)$", re.IGNORECASE)
 
 
 def is_valid_scenic_poi(
@@ -486,7 +561,7 @@ def is_valid_scenic_poi(
     category: POICategory,
     raw_metadata: dict[str, Any] | None = None,
 ) -> bool:
-    """校验 POI 是否为真实可游览景点，拦截停车场、售票处、出入口、公厕与交通站等附属设施。"""
+    """校验 POI 是否为真实可游览景点，拦截附属设施、生活服务、商铺分店与足浴娱乐等。"""
     if category in ("hotel", "food"):
         return False
 
@@ -500,6 +575,13 @@ def is_valid_scenic_poi(
     meta_type = str((raw_metadata or {}).get("type") or "")
     combined_type = " ".join(part for part in (type_str or "", meta_type) if part).strip()
     if any(cue in combined_type for cue in _SCENIC_FACILITY_TYPE_CUES):
+        return False
+    if any(cue in combined_type for cue in _SCENIC_NON_ATTRACTION_TYPE_CUES):
+        return False
+
+    if not any(cue in clean_name for cue in _SCENIC_POSITIVE_NAME_CUES) and (
+        _COMMERCIAL_BRANCH_RE.search(clean_name) or _COMMERCIAL_SUFFIX_RE.search(clean_name)
+    ):
         return False
 
     digit_codes = [c.strip() for c in re.split(r"[|;,]", combined_type) if c.strip().isdigit()]
@@ -682,20 +764,38 @@ def _poi_name_similarity(query: str, target_name: str, city: str = "") -> float:
     stems = [v for v in (stem_norm, *aliases) if v and len(v) >= 2]
 
     best = 0.0
+    alias_set = set(q_aliases)
     for q_form in query_forms:
         for variant in variants:
             if q_form == variant:
                 return 1.0
             if len(q_form) >= 2 and q_form in variant:
                 best = max(best, 0.85)
-            best = max(best, difflib.SequenceMatcher(None, q_form, variant).ratio())
+            raw_ratio = difflib.SequenceMatcher(None, q_form, variant).ratio()
+            if len(variant) < len(q_form) and variant not in alias_set:
+                cov = len(variant) / len(q_form)
+                if cov < 0.55:
+                    raw_ratio = min(raw_ratio, cov)
+            best = max(best, raw_ratio)
 
         for stem in stems:
             if q_form == stem:
                 return 1.0
+            raw_ratio = difflib.SequenceMatcher(None, q_form, stem).ratio()
             if stem in q_form:
-                best = max(best, len(stem) / len(q_form))
-            best = max(best, difflib.SequenceMatcher(None, q_form, stem).ratio())
+                cov = len(stem) / len(q_form)
+                if cov < 0.55 and stem not in alias_set:
+                    raw_ratio = min(raw_ratio, cov)
+                    best = max(best, raw_ratio)
+                else:
+                    best = max(best, cov, raw_ratio)
+            elif len(stem) < len(q_form) and stem not in alias_set:
+                cov = len(stem) / len(q_form)
+                if cov < 0.55:
+                    raw_ratio = min(raw_ratio, cov)
+                best = max(best, raw_ratio)
+            else:
+                best = max(best, raw_ratio)
     return best
 
 
@@ -1578,7 +1678,9 @@ class MapService:
                 t_stem = _GENERIC_SUFFIX_RE.sub("", t_core)
                 sim = _poi_name_similarity(variant, raw_name, city=city)
                 core_overlap = (len(v_stem) >= 2 and v_stem in t_core) or (
-                    len(t_stem) >= 2 and t_stem in v_core
+                    len(t_stem) >= 2
+                    and t_stem in v_core
+                    and len(t_stem) / max(1, len(v_core)) >= 0.6
                 )
                 if sim >= 0.45 or (core_overlap and sim >= 0.35):
                     score = sim + (0.2 if core_overlap else 0.0)
@@ -1817,6 +1919,8 @@ class MapService:
                 used_fallback = True
             for i, (dist_m, dur_min) in enumerate(pairs):
                 if i != j:
+                    if dist_m <= 0 and pois[i].location.haversine_km(pois[j].location) >= 0.05:
+                        dist_m = _estimate_leg(pois[i].location, pois[j].location, mode)[0]
                     dist_matrix[i][j] = dist_m
                     dur_matrix[i][j] = dur_min
 

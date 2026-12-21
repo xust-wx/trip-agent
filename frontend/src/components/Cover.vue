@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowRight } from 'lucide-vue-next'
 import type { TripSummaryDTO } from '../types/api'
 
@@ -31,6 +31,7 @@ const STICKY_NOTES: ReadonlyArray<{ text: string; rotate: number }> = [
 ]
 
 const draft = ref<string>('')
+const coverInputRef = ref<HTMLTextAreaElement | null>(null)
 const placeholderIdx = ref<number>(0)
 let rotateTimer: ReturnType<typeof setInterval> | null = null
 
@@ -51,8 +52,10 @@ function handleKeydown(ev: KeyboardEvent): void {
   }
 }
 
-function handleNoteClick(text: string): void {
+async function handleNoteClick(text: string): Promise<void> {
   draft.value = text
+  await nextTick()
+  coverInputRef.value?.focus()
 }
 
 function formatShortDate(ts: number): string {
@@ -98,6 +101,7 @@ onBeforeUnmount(() => {
       <form class="space-y-3" @submit.prevent="handleSubmit">
         <div class="relative">
           <textarea
+            ref="coverInputRef"
             v-model="draft"
             data-testid="cover-input"
             rows="2"
@@ -122,13 +126,13 @@ onBeforeUnmount(() => {
       <!-- 三张倾斜便签建议 -->
       <div class="space-y-2.5 pt-2">
         <p class="font-hand-journal text-xs text-[var(--color-ink-500)]">折角便签，点一下填入</p>
-        <div class="flex flex-col gap-3">
+        <div class="flex flex-col gap-4 px-1">
           <button
             v-for="note in STICKY_NOTES"
             :key="note.text"
             type="button"
             data-testid="chat-starter-chip"
-            class="journal-transition relative cursor-pointer rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-3.5 py-2.5 text-left text-[13px] leading-[1.6] text-[var(--color-ink-900)] hover:border-[var(--color-vermilion-600)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
+            class="journal-transition relative flex cursor-pointer items-center justify-between gap-2 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-3.5 py-2.5 text-left text-[13px] leading-[1.6] text-[var(--color-ink-900)] hover:border-[var(--color-vermilion-600)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-vermilion-600)]"
             :style="{ transform: `rotate(${note.rotate}deg)` }"
             @click="handleNoteClick(note.text)"
           >
@@ -137,7 +141,18 @@ onBeforeUnmount(() => {
               class="tape-strip pointer-events-none absolute -top-1.5 left-5 h-3 w-10 -rotate-1"
               aria-hidden="true"
             />
-            <span>{{ note.text }}</span>
+            <span class="min-w-0 flex-1">{{ note.text }}</span>
+            <span
+              role="button"
+              tabindex="0"
+              aria-label="直接出发"
+              title="直接出发"
+              class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] text-[var(--color-vermilion-600)] hover:border-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-600)] hover:text-[var(--color-paper-50)]"
+              @click.stop="emit('send', note.text)"
+              @keydown.enter.stop.prevent="emit('send', note.text)"
+            >
+              <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.5" aria-hidden="true" />
+            </span>
           </button>
         </div>
       </div>

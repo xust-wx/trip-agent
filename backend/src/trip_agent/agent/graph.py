@@ -29,6 +29,8 @@ from trip_agent.agent.nodes_entry import (
     route_from_entry,
 )
 from trip_agent.agent.nodes_plan_synth import (
+    _SYNTHESIZER_SYSTEM_PROMPT,
+    _build_synthesizer_prompt,
     apply_conflict_resolution,
     conflict_mediator,
     conflict_wait,
@@ -511,6 +513,7 @@ class TripSessionRunner:
         map_service: MapService | None = None,
         weather_service: WeatherService | None = None,
         search_service: SearchService | None = None,
+        quota_guard: Any | None = None,
     ) -> None:
         self.settings = settings
         self.app_db = app_db
@@ -523,8 +526,14 @@ class TripSessionRunner:
             map_service=self.map_service,
         )
         self.search_service = search_service or SearchService(settings=settings)
+        self.quota_guard = quota_guard
         self._prefetch_store = HITL1PrefetchStore()
         self._prefetch_tasks: set[asyncio.Task[Any]] = set()
+
+    def invalidate_prefetch(self, thread_id: str) -> None:
+        """清理指定线程关联的 HITL #1 预取缓存与在途后台任务。"""
+        if thread_id:
+            self._prefetch_store.invalidate_thread(thread_id)
 
     async def aclose(self) -> None:
         """取消并等待全部 HITL #1 后台预取任务退出，释放内存缓存。"""
@@ -697,6 +706,7 @@ class TripSessionRunner:
         fingerprint = _prefetch_fingerprint(prefetch_req)
 
         async def _prefetch_job() -> None:
+            prefetch_tracer: TraceCollector | None = None
             try:
 
                 async def _noop_emit(_evt: str, _payload: dict[str, Any]) -> None:
@@ -766,6 +776,15 @@ class TripSessionRunner:
                     dest,
                     exc,
                 )
+            finally:
+                if prefetch_tracer is not None and self.quota_guard is not None:
+                    record_fn = getattr(self.quota_guard, "record_usage", None)
+                    if callable(record_fn):
+                        summary = prefetch_tracer.finalize()
+                        record_fn(
+                            tokens=int(summary.total_tokens or 0),
+                            map_calls=int(summary.map_api_calls or 0),
+                        )
 
         task = asyncio.create_task(_prefetch_job())
         self._prefetch_tasks.add(task)
@@ -809,6 +828,88 @@ class TripSessionRunner:
         if patch_values:
             await graph.aupdate_state(config, patch_values)
 
+    async def sync_itinerary_to_checkpoint(
+        self,
+        thread_id: str,
+        *,
+        updated_itinerary: TripItinerary,
+        updated_request: TripRequest | None = None,
+    ) -> None:
+        """将极速微调/一键撤销后的最新行程同步写回 checkpoints.db。"""
+        _, deps = self._build_run_deps("__sync_itinerary__", thread_id, event_sink=None)
+        graph = build_trip_agent_graph(deps, checkpointer=self.checkpointer)
+        config = {"configurable": {"thread_id": thread_id}}
+        ckpt_state = await graph.aget_state(config)
+        if not ckpt_state or not ckpt_state.values:
+            return
+        patch_values: dict[str, Any] = {
+            "current_itinerary": updated_itinerary,
+            "days": updated_itinerary.days,
+            "violations": updated_itinerary.violations,
+            "summary_markdown": updated_itinerary.summary_markdown,
+        }
+        if updated_request is not None:
+            patch_values["trip_request"] = updated_request
+        await graph.aupdate_state(config, patch_values)
+
+    async def get_thread_pools(self, thread_id: str) -> dict[str, Any]:
+        """读取线程 Checkpoint 中的候选景点、餐厅池、天气与行程请求供极速微调使用。"""
+        ckpt_state = await self._get_thread_state(thread_id)
+        values = dict(ckpt_state.values) if ckpt_state and ckpt_state.values else {}
+        return {
+            "trip_request": values.get("trip_request"),
+            "poi_pool": list(values.get("poi_pool") or []),
+            "restaurant_pool": list(values.get("restaurant_pool") or []),
+            "weather_days": list(values.get("weather_days") or []),
+            "return_hub_poi": values.get("return_hub_poi"),
+            "logistics_advice": values.get("logistics_advice"),
+            "raw_recall_poi_order": list(values.get("raw_recall_poi_order") or []),
+            "total_candidates": int(values.get("total_candidates") or 0),
+        }
+
+    async def refresh_itinerary_summary(
+        self,
+        thread_id: str,
+        itinerary: TripItinerary,
+    ) -> TripItinerary:
+        """按需重生成当前行程的手账笔录（同步累计每日 LLM 配额并写回 Checkpoint）。"""
+        pools = await self.get_thread_pools(thread_id)
+        scheduled_rest_ids = {
+            s.poi.poi_id
+            for day in itinerary.days
+            for s in day.stops
+            if s.meal_slot is not None or s.poi.category == "food"
+        }
+        extra_restaurants = [
+            r for r in (pools.get("restaurant_pool") or []) if r.poi_id not in scheduled_rest_ids
+        ]
+        user_prompt = _build_synthesizer_prompt(
+            itinerary,
+            itinerary.logistics or pools.get("logistics_advice"),
+            list(itinerary.sources),
+            extra_restaurants=extra_restaurants or None,
+        )
+
+        def _record_usage(usage: LLMUsage) -> None:
+            if self.quota_guard is not None:
+                record_fn = getattr(self.quota_guard, "record_usage", None)
+                if callable(record_fn):
+                    record_fn(tokens=int(usage.total_tokens or 0), map_calls=0)
+
+        llm_client = _bind_llm_for_run(
+            self._base_llm_client,
+            self.settings,
+            on_usage=_record_usage,
+        )
+        chunks: list[str] = []
+        async for chunk in llm_client.stream_text(_SYNTHESIZER_SYSTEM_PROMPT, user_prompt):
+            if chunk:
+                chunks.append(chunk)
+        new_summary = "".join(chunks).strip() or itinerary.summary_markdown
+        updated = itinerary.model_copy(update={"summary_markdown": new_summary})
+        await self.sync_itinerary_to_checkpoint(thread_id, updated_itinerary=updated)
+        return updated
+
     async def run_memory_extraction(
         self,
         user_id: str,
@@ -828,7 +929,17 @@ class TripSessionRunner:
                     channel_values = ckpt_tuple.checkpoint.get("channel_values", {})
                     msgs = list(channel_values.get("committed_user_messages") or [])
 
-        llm_client = self._base_llm_client or create_llm_client(self.settings)
+        def _record_usage(usage: LLMUsage) -> None:
+            if self.quota_guard is not None:
+                record_fn = getattr(self.quota_guard, "record_usage", None)
+                if callable(record_fn):
+                    record_fn(tokens=int(usage.total_tokens or 0), map_calls=0)
+
+        llm_client = _bind_llm_for_run(
+            self._base_llm_client,
+            self.settings,
+            on_usage=_record_usage,
+        )
         return await extract_and_save_preferences(
             user_id=user_id,
             confirmed_itinerary=itinerary,
@@ -1177,6 +1288,20 @@ class TripSessionRunner:
                 trace_payload=trace_summary.model_dump(),
             )
         )
+        if latest_itinerary is not None:
+            try:
+                existing_trip = await self.app_db.get_trip_for_user(thread_id, user_id)
+                prev_itin = existing_trip.latest_itinerary
+                if prev_itin is not None and prev_itin.model_dump(
+                    exclude={"summary_markdown"}
+                ) != latest_itinerary.model_dump(exclude={"summary_markdown"}):
+                    await self.app_db.push_undo_snapshot(thread_id, prev_itin)
+            except Exception:
+                logger.warning(
+                    "Failed to push undo snapshot for thread=%s",
+                    thread_id,
+                    exc_info=True,
+                )
         await self.app_db.release_run_lock(
             thread_id=thread_id,
             run_id=run_id,
@@ -1227,6 +1352,7 @@ class TripSessionRunner:
             )
 
             if values.get("restart_requested") is True:
+                self.invalidate_prefetch(thread_id)
                 old_status: TripStatus = (
                     prev_status
                     if prev_status in ("completed", "waiting_hitl")

@@ -139,6 +139,52 @@ const ledgerRows = computed<Array<{ label: string; value: string }>>(() => {
   return rows
 })
 
+const NODE_LABEL_MAP: Record<string, string> = {
+  load_memory_and_route: '意图解析与记忆载入',
+  clarify_responder: '多轮追问补齐偏好',
+  mark_restart: '开启新行程分支',
+  general_responder: '顾问回应',
+  destination_weather_advisor: '目的地与气象研判',
+  hitl1_wait: '待确认目的地与日期',
+  apply_hitl1_decision: '锁定出行参数',
+  dispatch_workers: '并行检索分发',
+  worker_pois: '景点检索与对齐',
+  worker_hotels: '携程酒店检索与锚定',
+  worker_restaurants: '口碑餐饮检索',
+  pool_merger: '候选池合并排序',
+  hitl2_wait: '待确认清单与忌口',
+  revise_router: '修订范围路由',
+  validate_custom_pois: '自定义地点校验',
+  delta_planner: '局部调整解析',
+  delta_fetch: '增量候选补齐',
+  spatio_temporal_optimizer: '时空动线求解',
+  hard_constraint_critic: '硬约束核查',
+  local_repair: '局部冲突修复',
+  conflict_mediator: '冲突协商建议',
+  conflict_wait: '待选择妥协方案',
+  apply_conflict_resolution: '应用调整重算',
+  synthesizer: '手账攻略生成',
+}
+
+const BASELINE_LABELS: Record<string, string> = {
+  recall_order: '原始召回顺序',
+  greedy_nearest_neighbor: '最近邻贪心',
+  pure_llm: '纯大模型直出',
+}
+
+function formatNodeLabel(raw: string): string {
+  return NODE_LABEL_MAP[raw] ?? raw
+}
+
+function formatBaselineName(raw: string): string {
+  return BASELINE_LABELS[raw] ?? raw
+}
+
+const showParallelEfficiency = computed<boolean>(() => {
+  const t = activeTrace.value
+  return Boolean(t && (t.worker_sum_ms > 0 || t.worker_wall_ms > 0))
+})
+
 const workerMaxMs = computed<number>(() => {
   const t = activeTrace.value
   if (!t) return 1
@@ -232,8 +278,13 @@ const workerMaxMs = computed<number>(() => {
           </div>
         </div>
 
-        <!-- 并行加速比双条对比 -->
-        <section class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3.5" aria-label="并行加速比">
+        <!-- 并行加速比双条对比（仅在有并行批次耗时数据时显示） -->
+        <section
+          v-if="showParallelEfficiency"
+          data-testid="trace-parallel-efficiency"
+          class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3.5"
+          aria-label="并行加速比"
+        >
           <div class="mb-2 flex items-baseline justify-between gap-2">
             <h3 class="font-serif-journal text-sm font-semibold text-[var(--color-ink-900)]">并行效率</h3>
             <span class="font-hand-journal text-xs text-[var(--color-vermilion-600)]">
@@ -307,7 +358,7 @@ const workerMaxMs = computed<number>(() => {
                       />
                     </div>
                     <span class="font-mono-id tabular-nums shrink-0 text-[11px] text-[var(--color-ink-700)]">
-                      {{ span.worker_id || span.node }} · {{ span.elapsed_ms }}ms
+                      {{ formatNodeLabel(span.worker_id || span.node) }} · {{ span.elapsed_ms }}ms
                     </span>
                   </div>
                 </div>
@@ -328,11 +379,38 @@ const workerMaxMs = computed<number>(() => {
                   />
                 </div>
                 <span class="font-mono-id tabular-nums shrink-0 text-[11px] text-[var(--color-ink-700)]">
-                  {{ grp.spans[0].node }} · {{ grp.spans[0].elapsed_ms }}ms
+                  {{ formatNodeLabel(grp.spans[0].node) }} · {{ grp.spans[0].elapsed_ms }}ms
                 </span>
               </div>
             </template>
           </div>
+        </section>
+
+        <!-- 基线对比摘要 -->
+        <section
+          v-if="baselines.length > 0"
+          data-testid="trace-baseline-summary"
+          class="rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] p-3.5"
+          aria-label="基线对比摘要"
+        >
+          <h3 class="font-serif-journal mb-2 text-sm font-semibold text-[var(--color-ink-900)]">
+            基线对比摘要
+          </h3>
+          <ul class="divide-y divide-[var(--color-paper-200)] text-xs">
+            <li
+              v-for="b in baselines"
+              :key="b.baseline_name"
+              class="flex items-center justify-between gap-2 py-1.5"
+            >
+              <span class="truncate text-[var(--color-ink-700)]">{{ formatBaselineName(b.baseline_name) }}</span>
+              <span class="font-mono-id tabular-nums shrink-0 text-[var(--color-ink-900)]">
+                {{ b.total_transit_min }} min
+                <span v-if="b.violation_count > 0" class="text-[var(--color-vermilion-600)]">
+                  · {{ b.violation_count }} 冲突
+                </span>
+              </span>
+            </li>
+          </ul>
         </section>
 
         <!-- 账本两列表格 -->

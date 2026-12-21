@@ -381,6 +381,7 @@ class HITL2Payload(BaseModel):
     default_hotel_id: str | None = None
     dietary_options: list[str] = Field(default_factory=list)
     validation_errors: list[str] = Field(default_factory=list)
+    has_rainy_days: bool = False
     selected_poi_ids: list[str] | None = None
     selected_hotel_id: str | None = None
     custom_pois: list[str] = Field(default_factory=list)
@@ -437,6 +438,20 @@ class UnscheduledPOI(BaseModel):
     reason_detail: str = ""
 
 
+class PaceVariantOption(BaseModel):
+    """同一测距矩阵下生成的节奏双方案对比摘要（从容版 / 均衡版）。"""
+
+    pace: Literal["relaxed", "balanced"]
+    label: str
+    description: str = ""
+    total_stops: int = 0
+    avg_stops_per_day: float = 0.0
+    avg_end_minute: int = 0
+    total_transit_min: int = 0
+    unscheduled_count: int = 0
+    is_current: bool = False
+
+
 class TripItinerary(BaseModel):
     """最终输出的完整旅游规划方案。"""
 
@@ -448,6 +463,7 @@ class TripItinerary(BaseModel):
     weather: list[WeatherDay] = Field(default_factory=list)
     violations: list[ConstraintViolation] = Field(default_factory=list)
     metrics: ItineraryMetrics = Field(default_factory=ItineraryMetrics)
+    pace_variants: list[PaceVariantOption] = Field(default_factory=list)
     sources: list[dict[str, str]] = Field(default_factory=list)
     summary_markdown: str = ""
 

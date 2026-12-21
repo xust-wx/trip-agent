@@ -9,8 +9,10 @@ from trip_agent.optimizer.critic import (
 )
 from trip_agent.optimizer.engine import (
     OptimizationResult,
+    QuickEditOutcome,
     RepairStepOutcome,
     apply_partial_replan,
+    apply_quick_edit,
     compute_baselines,
     compute_single_repair_step,
     optimize_itinerary,
@@ -40,8 +42,10 @@ __all__ = [
     "DayContext",
     "DayScheduleResult",
     "OptimizationResult",
+    "QuickEditOutcome",
     "RepairStepOutcome",
     "apply_partial_replan",
+    "apply_quick_edit",
     "cluster_pois_into_days",
     "compute_baselines",
     "compute_single_repair_step",

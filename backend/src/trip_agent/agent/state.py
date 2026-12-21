@@ -242,6 +242,7 @@ class TripGraphState(TypedDict, total=False):
     conflict_payload: ConflictMediationPayload | None
     conflict_decision: ConflictResumeInput | None
     conflict_mediation_done: bool
+    replan_noop_notice: str
     summary_markdown: str
     error_message: str | None
 

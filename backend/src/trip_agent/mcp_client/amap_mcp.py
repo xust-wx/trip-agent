@@ -397,10 +397,33 @@ class AMapMCPProvider(MapProvider):
             transits = data.get("transits") or data.get("route", {}).get("transits") or []
             transit = transits[0] if transits else {}
             distance_m = _safe_int(
-                transit.get("distance") or data.get("route", {}).get("distance"), 0
+                transit.get("distance")
+                or data.get("distance")
+                or data.get("route", {}).get("distance"),
+                0,
             )
+            if distance_m <= 0:
+                seg_dist = 0
+                for seg in transit.get("segments") or []:
+                    if not isinstance(seg, dict):
+                        continue
+                    walking = seg.get("walking")
+                    if isinstance(walking, dict):
+                        seg_dist += _safe_int(walking.get("distance"), 0)
+                    bus = seg.get("bus")
+                    if isinstance(bus, dict):
+                        buslines = bus.get("buslines") or []
+                        if buslines and isinstance(buslines[0], dict):
+                            seg_dist += _safe_int(buslines[0].get("distance"), 0)
+                    railway = seg.get("railway")
+                    if isinstance(railway, dict):
+                        seg_dist += _safe_int(railway.get("distance"), 0)
+                distance_m = seg_dist
             duration_s = _safe_int(transit.get("duration"), 0)
             polyline = []
+
+        if distance_m <= 0 and origin.haversine_km(destination) >= 0.05:
+            distance_m = _estimate_leg(origin, destination, mode)[0]
 
         if duration_s <= 0 and origin.haversine_km(destination) >= 0.05:
             est_dist_m, est_dur_min = _estimate_leg(origin, destination, mode)

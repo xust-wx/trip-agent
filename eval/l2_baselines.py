@@ -329,7 +329,13 @@ async def _ground_raw_itinerary(
                 grounded_stop_count += 1
                 bucket.append((raw_stop, grounded))
 
-    return pure_hotel, grouped_days, raw_stop_count, grounded_stop_count, hallucinated_stops
+    return (
+        pure_hotel,
+        grouped_days,
+        raw_stop_count,
+        grounded_stop_count,
+        hallucinated_stops,
+    )
 
 
 def _assemble_pure_days(

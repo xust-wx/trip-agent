@@ -17,6 +17,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from trip_agent.agent import AGENT_STATE_MODELS, InvalidResumeStateError, TripSessionRunner
 from trip_agent.api.deps import AppContainer, MissingUserIdError
+from trip_agent.api.rate_limit import (
+    DailyQuotaExceededError,
+    DailyQuotaGuard,
+    RateLimitExceededError,
+    SlidingWindowRateLimiter,
+)
 from trip_agent.api.routes_meta import router as meta_router
 from trip_agent.api.routes_stream import router as stream_router
 from trip_agent.api.routes_trips import router as trips_router
@@ -74,6 +80,12 @@ _EXCEPTION_MAP: tuple[tuple[type[Exception], int, str, str], ...] = (
         "INVALID_HITL_STATE",
         "Trip is not awaiting human-in-the-loop input",
     ),
+    (
+        DailyQuotaExceededError,
+        429,
+        "DAILY_QUOTA_EXCEEDED",
+        "Daily usage quota exceeded",
+    ),
 )
 
 
@@ -111,6 +123,81 @@ def _register_exception_handlers(app: FastAPI) -> None:
             return _handler
 
         app.add_exception_handler(exc_type, _make_handler())
+
+
+class _RateLimitMiddleware:
+    """按真实 client_ip 与 X-User-Id 双桶独立实施 60s 滑窗限流，放行健康检查与静态资源。"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    @staticmethod
+    def _resolve_client_ip(scope: Scope, *, trust_proxy_headers: bool) -> str:
+        headers = scope.get("headers") or ()
+        if trust_proxy_headers:
+            real_ip = ""
+            forwarded_for = ""
+            for k, v in headers:
+                kl = k.lower()
+                if kl == b"x-real-ip" and not real_ip:
+                    real_ip = v.decode("latin-1").strip()
+                elif kl == b"x-forwarded-for" and not forwarded_for:
+                    forwarded_for = v.decode("latin-1").strip()
+            if real_ip:
+                return real_ip[:64]
+            if forwarded_for:
+                first_hop = forwarded_for.split(",", 1)[0].strip()
+                if first_hop:
+                    return first_hop[:64]
+        client = scope.get("client")
+        return str(client[0])[:64] if client else "unknown"
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        if not path.startswith("/api/") or path == "/api/v1/health":
+            await self.app(scope, receive, send)
+            return
+        fastapi_app = scope.get("app")
+        state = getattr(fastapi_app, "state", None)
+        container = getattr(state, "container", None)
+        limiter: SlidingWindowRateLimiter | None = (
+            getattr(container, "rate_limiter", None) if container is not None else None
+        )
+        if limiter is None or not limiter.enabled:
+            await self.app(scope, receive, send)
+            return
+
+        settings = getattr(container, "settings", None)
+        trust_proxy = bool(getattr(settings, "trust_proxy_headers", True))
+        real_ip = self._resolve_client_ip(scope, trust_proxy_headers=trust_proxy)
+        user_id = ""
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"x-user-id":
+                user_id = v.decode("latin-1").strip()[:128]
+                break
+        bucket_keys = [f"ip:{real_ip}"]
+        if user_id:
+            bucket_keys.append(f"uid:{user_id}")
+        try:
+            limiter.check_and_record_many(bucket_keys)
+        except RateLimitExceededError as exc:
+            payload = ErrorResponse(
+                code="RATE_LIMITED",
+                message="Too many requests, please slow down.",
+                detail=str(exc),
+            )
+            resp = JSONResponse(
+                status_code=429,
+                content=payload.model_dump(),
+                headers={"Retry-After": str(exc.retry_after_seconds)},
+            )
+            await resp(scope, receive, send)
+            return
+
+        await self.app(scope, receive, send)
 
 
 class _DynamicCORSMiddleware:
@@ -196,6 +283,14 @@ def create_app(
             effective_settings.resolved_checkpoint_db_path,
             extra_models=AGENT_STATE_MODELS,
         ) as checkpointer:
+            rate_limiter = SlidingWindowRateLimiter(
+                enabled=effective_settings.rate_limit_enabled,
+                max_requests_per_minute=effective_settings.rate_limit_rpm,
+            )
+            quota_guard = DailyQuotaGuard(
+                daily_token_budget=effective_settings.daily_llm_token_budget,
+                daily_map_api_budget=effective_settings.daily_map_api_budget,
+            )
             runner = TripSessionRunner(
                 settings=effective_settings,
                 app_db=app_db,
@@ -204,8 +299,13 @@ def create_app(
                 map_service=effective_map,
                 weather_service=effective_weather,
                 search_service=effective_search,
+                quota_guard=quota_guard,
             )
-            run_manager = RunManager(runner=runner, heartbeat_seconds=effective_heartbeat)
+            run_manager = RunManager(
+                runner=runner,
+                heartbeat_seconds=effective_heartbeat,
+                quota_guard=quota_guard,
+            )
             fastapi_app.state.container = AppContainer(
                 settings=effective_settings,
                 app_db=app_db,
@@ -213,6 +313,8 @@ def create_app(
                 runner=runner,
                 run_manager=run_manager,
                 recovered_stale_runs=recovered_stale_runs,
+                rate_limiter=rate_limiter,
+                quota_guard=quota_guard,
             )
             cleanup_task = asyncio.create_task(_periodic_event_cleanup())
             warmup_task = (
@@ -253,6 +355,7 @@ def create_app(
     )
 
     static_origins = tuple(settings.cors_origins) if settings is not None else None
+    fastapi_app.add_middleware(_RateLimitMiddleware)
     fastapi_app.add_middleware(
         _DynamicCORSMiddleware,
         static_origins=static_origins,

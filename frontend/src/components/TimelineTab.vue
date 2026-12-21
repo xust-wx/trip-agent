@@ -1,18 +1,26 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
+  ArrowDown,
+  ArrowUp,
   Bus,
   Car,
   CloudRain,
   ExternalLink,
   Footprints,
+  Navigation,
+  Plus,
+  RefreshCw,
   Star,
   Sun,
+  Trash2,
+  Utensils,
 } from 'lucide-vue-next'
 import type {
   ConstraintViolation,
   DayPlan,
   POICategory,
+  QuickEditRequest,
   ScheduledStop,
   TransportMode,
   TripItinerary,
@@ -21,6 +29,7 @@ import type {
   WeatherDay,
 } from '../types/api'
 import { detectSourcePlatform, sanitizeExternalUrl, type SourcePlatformMeta } from '../utils/safeRender'
+import { buildAmapNavigationUrl, buildAmapRouteUrl } from '../utils/tripExport'
 import PinIcon from './ui/PinIcon.vue'
 import SafeMarkdown from './SafeMarkdown.vue'
 
@@ -30,9 +39,17 @@ const props = withDefaults(
     selectedDayIndex: number
     selectedPoiId: string | null
     compactInStrip?: boolean
+    changedPoiIds?: string[]
+    quickEditPending?: boolean
+    summaryStale?: boolean
+    summaryRefreshing?: boolean
   }>(),
   {
     compactInStrip: false,
+    changedPoiIds: () => [],
+    quickEditPending: false,
+    summaryStale: false,
+    summaryRefreshing: false,
   },
 )
 
@@ -40,7 +57,15 @@ const emit = defineEmits<{
   (e: 'select-day', dayIndex: number): void
   (e: 'select-poi', poiId: string, dayIndex: number): void
   (e: 'replace-unscheduled-poi', payload: { poiName: string; dayIndex: number }): void
+  (e: 'quick-edit', req: QuickEditRequest): void
+  (e: 'refresh-summary'): void
 }>()
+
+const changedPoiIdSet = computed<Set<string>>(() => new Set(props.changedPoiIds ?? []))
+
+function isStopMeal(stop: ScheduledStop): boolean {
+  return stop.meal_slot !== null || stop.poi.category === 'food'
+}
 
 const unscheduledPois = computed<UnscheduledPOI[]>(() => props.itinerary?.unscheduled_pois ?? [])
 
@@ -63,7 +88,7 @@ function unscheduledReasonLabel(reason: UnscheduledReason): string {
   }
 }
 
-const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
+const WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'] as const
 
 const activeDay = computed<DayPlan | null>(() => {
   if (!props.itinerary || props.itinerary.days.length === 0) return null
@@ -103,7 +128,7 @@ function getWeekdayLabel(day: DayPlan): string {
   if (day.date) {
     const d = new Date(`${day.date}T00:00:00`)
     if (!Number.isNaN(d.getTime())) {
-      return WEEKDAY_NAMES[d.getDay()]
+      return WEEKDAY_NAMES[(d.getDay() + 6) % 7]
     }
   }
   return ''
@@ -350,11 +375,22 @@ const hasSocialSource = computed<boolean>(() =>
               >
                 等待 {{ stop.wait_minute }} 分钟（未开门）
               </span>
+              <a
+                v-if="stopIdx > 0"
+                :href="buildAmapRouteUrl(activeDay.stops[stopIdx - 1].poi, stop.poi, stop.transit_from_prev.mode)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-0.5 text-[11px] text-[var(--color-indigo-700)] underline decoration-dotted underline-offset-2 hover:text-[var(--color-vermilion-600)]"
+              >
+                <Navigation class="h-2.5 w-2.5" :stroke-width="1.6" aria-hidden="true" />
+                <span>导航</span>
+              </a>
             </div>
 
             <!-- 站点行 -->
-            <button
-              type="button"
+            <div
+              role="button"
+              tabindex="0"
               :data-poi-id="stop.poi.poi_id"
               :data-selected="selectedPoiId === stop.poi.poi_id ? 'true' : 'false'"
               :aria-current="selectedPoiId === stop.poi.poi_id ? 'true' : undefined"
@@ -362,7 +398,9 @@ const hasSocialSource = computed<boolean>(() =>
               :class="[
                 selectedPoiId === stop.poi.poi_id
                   ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30'
-                  : 'border-transparent hover:border-[var(--color-paper-200)] hover:bg-[var(--color-paper-100)]/60',
+                  : changedPoiIdSet.has(stop.poi.poi_id)
+                    ? 'border-[var(--color-vermilion-600)]/55 bg-[var(--color-vermilion-100)]/20'
+                    : 'border-transparent hover:border-[var(--color-paper-200)] hover:bg-[var(--color-paper-100)]/60',
                 getStopViolation(activeDay.day_index, stop.poi.name)?.severity === 'error'
                   ? 'border-l-2 border-l-[var(--color-vermilion-600)]'
                   : getStopViolation(activeDay.day_index, stop.poi.name)
@@ -370,6 +408,7 @@ const hasSocialSource = computed<boolean>(() =>
                     : '',
               ]"
               @click="emit('select-poi', stop.poi.poi_id, activeDay.day_index)"
+              @keydown.enter.prevent="emit('select-poi', stop.poi.poi_id, activeDay.day_index)"
             >
               <!-- 左列：到达 / 离开等宽时间 -->
               <div class="font-mono-id tabular-nums flex w-14 shrink-0 flex-col justify-start pt-0.5 text-right">
@@ -402,6 +441,13 @@ const hasSocialSource = computed<boolean>(() =>
                 <div class="flex items-start justify-between gap-2">
                   <span class="font-serif-journal line-clamp-2 text-base font-semibold leading-snug text-[var(--color-ink-900)]">
                     {{ stop.poi.name }}
+                    <span
+                      v-if="changedPoiIdSet.has(stop.poi.poi_id)"
+                      data-testid="stop-updated-badge"
+                      class="ml-1 inline-block rounded-[2px] border border-[var(--color-vermilion-600)]/50 bg-[var(--color-vermilion-100)]/60 px-1 py-0 align-middle font-sans text-[10px] font-medium leading-tight text-[var(--color-vermilion-600)]"
+                    >
+                      已更新
+                    </span>
                   </span>
 
                   <span
@@ -421,19 +467,113 @@ const hasSocialSource = computed<boolean>(() =>
                   </span>
                   <span>·</span>
                   <span>{{ stop.poi.suggested_duration_min }} min</span>
-                  <span v-if="stop.poi.estimated_cost_cny > 0">
+                  <span v-if="stop.poi.estimated_cost_cny > 0" class="inline-flex items-center gap-1">
                     · ¥{{ Math.round(stop.poi.estimated_cost_cny) }}<span
                       v-if="stop.poi.price_source === 'default_heuristic'"
                       class="font-hand-journal ml-0.5"
                     >约</span>
+                    <span
+                      v-if="(stop.meal_slot !== null || stop.poi.category === 'food') && stop.poi.estimated_cost_cny >= 250"
+                      data-testid="high-meal-cost-badge"
+                      class="rounded-[2px] border border-[var(--color-vermilion-600)]/40 bg-[var(--color-vermilion-100)]/40 px-1 py-0 font-sans text-[10px] text-[var(--color-vermilion-600)]"
+                    >高人均</span>
                   </span>
                 </div>
 
                 <p v-if="stop.notes" class="font-hand-journal text-xs leading-relaxed text-[var(--color-ink-500)]">
                   {{ stop.notes }}
                 </p>
+
+                <!-- 极速微调 + 高德导航快捷栏 -->
+                <div
+                  v-if="!props.compactInStrip"
+                  class="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]"
+                >
+                  <button
+                    v-if="stopIdx > 0"
+                    type="button"
+                    data-testid="quick-move-up-btn"
+                    :disabled="props.quickEditPending"
+                    title="上移一站"
+                    class="journal-transition inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-1.5 py-0.5 text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)] disabled:cursor-not-allowed disabled:opacity-50"
+                    @click.stop="
+                      emit('quick-edit', {
+                        action: 'move_stop',
+                        day_index: activeDay.day_index,
+                        poi_id: stop.poi.poi_id,
+                        direction: 'up',
+                      })
+                    "
+                  >
+                    <ArrowUp class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <span>上移</span>
+                  </button>
+                  <button
+                    v-if="stopIdx < activeDay.stops.length - 1"
+                    type="button"
+                    data-testid="quick-move-down-btn"
+                    :disabled="props.quickEditPending"
+                    title="下移一站"
+                    class="journal-transition inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-1.5 py-0.5 text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)] disabled:cursor-not-allowed disabled:opacity-50"
+                    @click.stop="
+                      emit('quick-edit', {
+                        action: 'move_stop',
+                        day_index: activeDay.day_index,
+                        poi_id: stop.poi.poi_id,
+                        direction: 'down',
+                      })
+                    "
+                  >
+                    <ArrowDown class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <span>下移</span>
+                  </button>
+                  <button
+                    v-if="isStopMeal(stop)"
+                    type="button"
+                    data-testid="quick-swap-restaurant-btn"
+                    :disabled="props.quickEditPending"
+                    class="journal-transition inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-ochre-500)]/60 bg-[var(--color-paper-50)] px-1.5 py-0.5 text-[var(--color-ink-700)] hover:border-[var(--color-ochre-500)] disabled:cursor-not-allowed disabled:opacity-50"
+                    @click.stop="
+                      emit('quick-edit', {
+                        action: 'swap_restaurant',
+                        day_index: activeDay.day_index,
+                        poi_id: stop.poi.poi_id,
+                      })
+                    "
+                  >
+                    <Utensils class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <span>换家顺路餐厅</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="quick-remove-stop-btn"
+                    :disabled="props.quickEditPending"
+                    class="journal-transition inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)] px-1.5 py-0.5 text-[var(--color-ink-500)] hover:border-[var(--color-vermilion-600)] hover:text-[var(--color-vermilion-600)] disabled:cursor-not-allowed disabled:opacity-50"
+                    @click.stop="
+                      emit('quick-edit', {
+                        action: 'remove_stop',
+                        day_index: activeDay.day_index,
+                        poi_id: stop.poi.poi_id,
+                      })
+                    "
+                  >
+                    <Trash2 class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <span>移入备选</span>
+                  </button>
+                  <a
+                    :href="buildAmapNavigationUrl(stop.poi)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="stop-amap-nav-link"
+                    class="journal-transition inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--color-indigo-500)]/40 bg-[var(--color-indigo-100)]/30 px-1.5 py-0.5 text-[var(--color-indigo-700)] hover:border-[var(--color-indigo-700)]"
+                    @click.stop
+                  >
+                    <Navigation class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                    <span>高德导航</span>
+                  </a>
+                </div>
               </div>
-            </button>
+            </div>
           </li>
         </ol>
       </div>
@@ -444,9 +584,33 @@ const hasSocialSource = computed<boolean>(() =>
         class="border-t border-dashed border-[var(--color-paper-300)] pt-4"
         aria-label="行程攻略摘要"
       >
-        <h3 class="font-serif-journal mb-2 text-sm font-semibold text-[var(--color-ink-900)]">
-          随行笔录
-        </h3>
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-serif-journal text-sm font-semibold text-[var(--color-ink-900)]">
+            随行笔录
+          </h3>
+          <button
+            v-if="props.summaryStale"
+            type="button"
+            data-testid="refresh-summary-btn"
+            :disabled="props.summaryRefreshing"
+            class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30 px-2 py-0.5 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-60"
+            @click="emit('refresh-summary')"
+          >
+            <RefreshCw
+              class="h-3 w-3"
+              :class="{ 'animate-spin': props.summaryRefreshing }"
+              :stroke-width="1.6"
+              aria-hidden="true"
+            />
+            <span>{{ props.summaryRefreshing ? '刷新中…' : '刷新手账笔录' }}</span>
+          </button>
+        </div>
+        <p
+          v-if="props.summaryStale"
+          class="mb-2 text-[11px] text-[var(--color-ink-500)]"
+        >
+          刚才的极速调整已即时更新日程与地图，点击右侧按钮可同步重写下方笔录。
+        </p>
         <SafeMarkdown :content="itinerary.summary_markdown" variant="compact" />
       </section>
 
@@ -481,19 +645,37 @@ const hasSocialSource = computed<boolean>(() =>
                 {{ item.reason_detail }}
               </p>
             </div>
-            <button
-              type="button"
-              data-testid="replace-unscheduled-btn"
-              class="shrink-0 cursor-pointer rounded-[2px] border border-[var(--color-ink-900)] bg-[var(--color-paper-50)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
-              @click="
-                emit('replace-unscheduled-poi', {
-                  poiName: item.poi.name,
-                  dayIndex: replaceTargetDayIndex,
-                })
-              "
-            >
-              替换第 {{ replaceTargetDayIndex }} 天
-            </button>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="quick-insert-unscheduled-btn"
+                :disabled="props.quickEditPending"
+                class="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[2px] border border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30 px-2 py-1 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-50"
+                @click="
+                  emit('quick-edit', {
+                    action: 'insert_unscheduled',
+                    day_index: replaceTargetDayIndex,
+                    poi_id: item.poi.poi_id,
+                  })
+                "
+              >
+                <Plus class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+                <span>极速加入本日</span>
+              </button>
+              <button
+                type="button"
+                data-testid="replace-unscheduled-btn"
+                class="shrink-0 cursor-pointer rounded-[2px] border border-[var(--color-ink-900)] bg-[var(--color-paper-50)] px-2 py-1 text-[11px] font-medium text-[var(--color-ink-900)] hover:bg-[var(--color-paper-100)]"
+                @click="
+                  emit('replace-unscheduled-poi', {
+                    poiName: item.poi.name,
+                    dayIndex: replaceTargetDayIndex,
+                  })
+                "
+              >
+                替换第 {{ replaceTargetDayIndex }} 天
+              </button>
+            </div>
           </li>
         </ul>
       </section>

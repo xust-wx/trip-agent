@@ -32,6 +32,7 @@ from l2_driver import L2CaseExecution, L2CaseOutcome, run_l2_case
 from trip_agent.core import Settings
 from trip_agent.llm import create_llm_client
 from trip_agent.mcp_client import MapService
+from trip_agent.tools import override_shanghai_today
 
 DEFAULT_L2_CASES_PATH = EVAL_DIR / "l2_cases.json"
 _WINDOWS_ABS_PATH_RE = re.compile(r"[a-zA-Z]:\\")
@@ -253,12 +254,18 @@ def _summarize_outcomes(
     edit_outcomes = [o for spec, o in pairs if _is_edit_case(spec, o)]
     edit_cases = len(edit_outcomes)
     edit_intent_rate = (
-        round(sum(1 for o in edit_outcomes if o.edit_intent_fulfilled is True) / edit_cases, 4)
+        round(
+            sum(1 for o in edit_outcomes if o.edit_intent_fulfilled is True) / edit_cases,
+            4,
+        )
         if edit_cases > 0
         else None
     )
     edit_zero_reg_rate = (
-        round(sum(1 for o in edit_outcomes if o.edit_zero_regression is True) / edit_cases, 4)
+        round(
+            sum(1 for o in edit_outcomes if o.edit_zero_regression is True) / edit_cases,
+            4,
+        )
         if edit_cases > 0
         else None
     )
@@ -449,43 +456,44 @@ async def run_l2_evaluation(
     judge_results: list[PairwiseJudgeResult] = []
     case_records: list[dict[str, Any]] = []
 
-    for idx, case_spec in enumerate(cases):
-        exec_res = await _run_case_safely(
-            case_spec,
-            mode=mode,
-            live_amap_mode=live_amap_mode,
-            live_amap_concurrency=live_amap_concurrency,
-            today=today,
-        )
-        if (
-            effective_delay > 0.0
-            and (do_compare or enable_judge)
-            and exec_res.final_itinerary is not None
-        ):
-            await asyncio.sleep(effective_delay)
+    with override_shanghai_today(today):
+        for idx, case_spec in enumerate(cases):
+            exec_res = await _run_case_safely(
+                case_spec,
+                mode=mode,
+                live_amap_mode=live_amap_mode,
+                live_amap_concurrency=live_amap_concurrency,
+                today=today,
+            )
+            if (
+                effective_delay > 0.0
+                and (do_compare or enable_judge)
+                and exec_res.final_itinerary is not None
+            ):
+                await asyncio.sleep(effective_delay)
 
-        pure_comp, judge_res = await _run_optional_baselines(
-            exec_res,
-            mode=mode,
-            live_amap_mode=live_amap_mode,
-            live_amap_concurrency=live_amap_concurrency,
-            do_compare=do_compare,
-            enable_judge=enable_judge,
-            seed=idx,
-        )
+            pure_comp, judge_res = await _run_optional_baselines(
+                exec_res,
+                mode=mode,
+                live_amap_mode=live_amap_mode,
+                live_amap_concurrency=live_amap_concurrency,
+                do_compare=do_compare,
+                enable_judge=enable_judge,
+                seed=idx,
+            )
 
-        pairs.append((case_spec, exec_res.outcome))
-        record = exec_res.outcome.model_dump()
-        if pure_comp is not None:
-            pure_results.append(pure_comp)
-            record["pure_llm"] = pure_comp.model_dump()
-        if judge_res is not None:
-            judge_results.append(judge_res)
-            record["judge"] = judge_res.model_dump()
-        case_records.append(record)
+            pairs.append((case_spec, exec_res.outcome))
+            record = exec_res.outcome.model_dump()
+            if pure_comp is not None:
+                pure_results.append(pure_comp)
+                record["pure_llm"] = pure_comp.model_dump()
+            if judge_res is not None:
+                judge_results.append(judge_res)
+                record["judge"] = judge_res.model_dump()
+            case_records.append(record)
 
-        if effective_delay > 0.0 and idx < len(cases) - 1:
-            await asyncio.sleep(effective_delay)
+            if effective_delay > 0.0 and idx < len(cases) - 1:
+                await asyncio.sleep(effective_delay)
 
     simulated = mode == "mock"
     summary = _summarize_outcomes(pairs)

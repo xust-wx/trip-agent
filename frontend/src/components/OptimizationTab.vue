@@ -59,6 +59,16 @@ function barScaleRatio(transitMin: number): number {
   return Number(ratio.toFixed(4))
 }
 
+const BASELINE_LABELS: Record<string, string> = {
+  recall_order: '原始召回顺序',
+  greedy_nearest_neighbor: '最近邻贪心',
+  pure_llm: '纯大模型直出',
+}
+
+function formatBaselineName(name: string): string {
+  return BASELINE_LABELS[name] ?? name
+}
+
 const savedPctLabel = computed<string | null>(() => {
   const pct = props.itinerary?.metrics?.transit_saved_percent
   if (typeof pct !== 'number' || !Number.isFinite(pct) || pct <= 0) return null
@@ -135,8 +145,8 @@ const savedPctLabel = computed<string | null>(() => {
           <!-- 基线方案（paper-300 条） -->
           <div v-for="b in effectiveBaselines" :key="b.baseline_name" class="space-y-1">
             <div class="flex items-center justify-between gap-2 text-[13px]">
-              <span class="text-[var(--color-ink-700)]">{{ b.baseline_name }}</span>
-              <div class="font-mono-id tabular-nums flex items-center gap-1.5 text-xs">
+              <span class="min-w-0 truncate text-[var(--color-ink-700)]">{{ formatBaselineName(b.baseline_name) }}</span>
+              <div class="font-mono-id tabular-nums flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs">
                 <span class="text-[var(--color-ink-500)]">{{ b.total_transit_min }} 分钟</span>
                 <span
                   v-if="b.violation_count > 0"
@@ -175,8 +185,8 @@ const savedPctLabel = computed<string | null>(() => {
           </p>
         </div>
 
-        <div class="rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3.5">
-          <div class="flex items-center justify-between gap-2">
+        <div class="overflow-hidden rounded-[4px] border border-[var(--color-paper-200)] bg-[var(--color-paper-50)] p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
             <span class="text-xs text-[var(--color-ink-500)]">约束冲突数</span>
             <Stamp
               v-if="itinerary.metrics.violation_count === 0"

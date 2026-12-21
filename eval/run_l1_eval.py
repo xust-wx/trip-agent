@@ -382,7 +382,8 @@ def _build_case_record(
 
     recall_b = next((b for b in metrics.baselines if b.baseline_name == "recall_order"), None)
     greedy_b = next(
-        (b for b in metrics.baselines if b.baseline_name == "greedy_nearest_neighbor"), None
+        (b for b in metrics.baselines if b.baseline_name == "greedy_nearest_neighbor"),
+        None,
     )
     recall_min = recall_b.total_transit_min if recall_b is not None else None
     greedy_min = greedy_b.total_transit_min if greedy_b is not None else None
@@ -590,7 +591,10 @@ def _summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
         else 0.0
     )
     avg_per_stop = (
-        round(sum(r["avg_transit_per_stop_min"] for r in comparable_all) / len(comparable_all), 2)
+        round(
+            sum(r["avg_transit_per_stop_min"] for r in comparable_all) / len(comparable_all),
+            2,
+        )
         if comparable_all
         else 0.0
     )
@@ -624,12 +628,8 @@ def _summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
     feasible_total_violations = sum(
         r["error_violation_count"] + r["warning_violation_count"] for r in feasible_records
     )
-    recall_total_violations = sum(
-        int(r.get("recall_violation_count", 0)) for r in feasible_records
-    )
-    greedy_total_violations = sum(
-        int(r.get("greedy_violation_count", 0)) for r in feasible_records
-    )
+    recall_total_violations = sum(int(r.get("recall_violation_count", 0)) for r in feasible_records)
+    greedy_total_violations = sum(int(r.get("greedy_violation_count", 0)) for r in feasible_records)
 
     return {
         "total_cases": total_cases,

@@ -44,11 +44,13 @@ class RunManager:
         self,
         runner: TripSessionRunner,
         heartbeat_seconds: float = 15.0,
+        quota_guard: Any | None = None,
     ) -> None:
         if heartbeat_seconds <= 0:
             raise ValueError("heartbeat_seconds must be positive")
         self.runner = runner
         self.heartbeat_seconds = float(heartbeat_seconds)
+        self.quota_guard = quota_guard
         self._active_by_key: dict[tuple[str, str], _ActiveExecution] = {}
         self._active_by_thread: dict[str, _ActiveExecution] = {}
         self._memory_tasks: set[asyncio.Task[None]] = set()
@@ -180,6 +182,9 @@ class RunManager:
     ) -> dict[str, Any]:
         """校验归属并取消活跃后台任务或释放残留 DB 锁，等待清理完成后幂等返回状态。"""
         trip = await self.runner.app_db.get_trip_for_user(thread_id, user_id)
+        invalidate_fn = getattr(self.runner, "invalidate_prefetch", None)
+        if callable(invalidate_fn):
+            invalidate_fn(thread_id)
         exec_handle = self._active_by_key.get((thread_id, run_id))
 
         if exec_handle is not None and not exec_handle.done.is_set():
@@ -202,6 +207,9 @@ class RunManager:
     async def cancel_active_for_thread(self, *, user_id: str, thread_id: str) -> None:
         """在删除行程前安全中止并等待该线程关联的活跃后台任务完全退出。"""
         trip = await self.runner.app_db.get_trip_for_user(thread_id, user_id)
+        invalidate_fn = getattr(self.runner, "invalidate_prefetch", None)
+        if callable(invalidate_fn):
+            invalidate_fn(thread_id)
         exec_handle = self._active_by_thread.get(thread_id)
         if exec_handle is not None and not exec_handle.done.is_set():
             await self._cancel_execution_handle(exec_handle)
@@ -406,6 +414,14 @@ class RunManager:
         finally:
             if not exec_handle.done.is_set():
                 self._cleanup_execution(exec_handle)
+
+        if result is not None and result.trace is not None and self.quota_guard is not None:
+            record_fn = getattr(self.quota_guard, "record_usage", None)
+            if callable(record_fn):
+                record_fn(
+                    tokens=int(getattr(result.trace, "total_tokens", 0) or 0),
+                    map_calls=int(getattr(result.trace, "map_api_calls", 0) or 0),
+                )
 
         if result is not None and result.status == "completed" and result.itinerary is not None:
             self._schedule_memory_task(user_id=user_id, result=result)

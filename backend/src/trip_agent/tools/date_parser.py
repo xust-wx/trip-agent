@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import contextvars
 import datetime as dt
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel
+
+_SHANGHAI_TODAY_OVERRIDE: contextvars.ContextVar[dt.date | None] = contextvars.ContextVar(
+    "_SHANGHAI_TODAY_OVERRIDE",
+    default=None,
+)
 
 _ISO_DATE_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _CN_SHORT_RANGE_RE = re.compile(
@@ -13,8 +21,24 @@ _CN_SHORT_RANGE_RE = re.compile(
 _CN_DATE_RE = re.compile(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]?")
 
 
+@contextmanager
+def override_shanghai_today(target: dt.date | None) -> Iterator[None]:
+    """在当前异步/同步上下文内临时固定 shanghai_today() 返回值（None 时不覆盖）。"""
+    if target is None:
+        yield
+        return
+    token = _SHANGHAI_TODAY_OVERRIDE.set(target)
+    try:
+        yield
+    finally:
+        _SHANGHAI_TODAY_OVERRIDE.reset(token)
+
+
 def shanghai_today() -> dt.date:
-    """获取当前北京时间（Asia/Shanghai / UTC+8）日期。"""
+    """获取当前北京时间（Asia/Shanghai / UTC+8）日期，支持上下文覆盖以保评测可复现。"""
+    override = _SHANGHAI_TODAY_OVERRIDE.get()
+    if override is not None:
+        return override
     try:
         tz: dt.tzinfo = ZoneInfo("Asia/Shanghai")
     except ZoneInfoNotFoundError:

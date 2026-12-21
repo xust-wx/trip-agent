@@ -12,8 +12,18 @@ from trip_agent.schemas import BudgetScope, GeoPoint, GroundedPOI
 logger = logging.getLogger(__name__)
 
 HOTEL_MAX_CENTROID_KM = 6.0
+HOTEL_SUBURB_PENALTY_START_KM = 8.0
+HOTEL_FAR_SUBURB_KM = 15.0
 HOTEL_AROUND_RADIUS_M = 6000
 _HOTEL_BUDGET_SHARE = 0.40
+
+
+def _distance_penalty(dist_km: float) -> float:
+    """距核心景点质心 ≤8km 线性计分；>8km 施加陡峭超线性惩罚避免郊区锚点漂移。"""
+    if dist_km <= HOTEL_SUBURB_PENALTY_START_KM:
+        return dist_km
+    over = dist_km - HOTEL_SUBURB_PENALTY_START_KM
+    return dist_km + 12.0 + (over**1.6) * 2.5
 
 
 def weighted_geo_centroid(pois: list[GroundedPOI]) -> GeoPoint:
@@ -173,7 +183,7 @@ def rank_hotels_by_centroid(
         formal_bonus = -0.6 if is_formal_hotel else 0.0
         ctrip_price_bonus = -0.3 if hotel.price_source == "ctrip_reference" else 0.0
         total_cost = (
-            dist_km
+            _distance_penalty(dist_km)
             + rating_penalty
             + p_penalty
             + formal_bonus
@@ -230,10 +240,10 @@ async def select_or_enrich_hotels(
         budget_scope=budget_scope,
         traveler_count=traveler_count,
     )
-    if min_km <= HOTEL_MAX_CENTROID_KM:
-        return ranked
-
     centroid = weighted_geo_centroid(pois)
+    top_dist_km = centroid.haversine_km(ranked[0].location) if ranked else float("inf")
+    if min_km <= HOTEL_MAX_CENTROID_KM and top_dist_km <= HOTEL_SUBURB_PENALTY_START_KM:
+        return ranked
     try:
         raw_hits = await map_service.search_around(
             centroid,
@@ -303,4 +313,15 @@ async def select_or_enrich_hotels(
         budget_scope=budget_scope,
         traveler_count=traveler_count,
     )
+    has_urban = any(
+        centroid.haversine_km(h.location) <= HOTEL_SUBURB_PENALTY_START_KM for h in enriched_ranked
+    )
+    if has_urban:
+        near_or_mid = [
+            h for h in enriched_ranked if centroid.haversine_km(h.location) <= HOTEL_FAR_SUBURB_KM
+        ]
+        far_suburb = [
+            h for h in enriched_ranked if centroid.haversine_km(h.location) > HOTEL_FAR_SUBURB_KM
+        ]
+        return [*near_or_mid, *far_suburb]
     return enriched_ranked

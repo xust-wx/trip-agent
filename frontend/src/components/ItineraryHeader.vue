@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ChevronDown, ChevronRight } from 'lucide-vue-next'
-import type { ConstraintViolation, TripItinerary } from '../types/api'
+import { Calendar, ChevronDown, ChevronRight, Printer, Undo2, X } from 'lucide-vue-next'
+import type {
+  ConstraintViolation,
+  ItineraryVisualDiff,
+  PaceVariantOption,
+  TripItinerary,
+} from '../types/api'
 import Annotation from './ui/Annotation.vue'
 
 export type DetailTabKey = 'timeline' | 'logistics' | 'optimization'
@@ -9,12 +14,30 @@ export type DetailTabKey = 'timeline' | 'logistics' | 'optimization'
 const props = defineProps<{
   itinerary: TripItinerary
   activeTab: DetailTabKey
+  latestDiff?: ItineraryVisualDiff | null
+  canUndo?: boolean
+  quickEditPending?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'update:activeTab', tab: DetailTabKey): void
   (e: 'focus-violation', violation: ConstraintViolation): void
+  (e: 'undo'): void
+  (e: 'dismiss-diff'): void
+  (e: 'switch-pace', pace: 'relaxed' | 'balanced'): void
+  (e: 'export-ics'): void
+  (e: 'print-pdf'): void
 }>()
+
+const paceVariants = computed<PaceVariantOption[]>(() => props.itinerary.pace_variants ?? [])
+
+function formatEndTime(minutes: number): string {
+  if (!minutes || minutes <= 0) return '—'
+  const clamped = Math.min(1440, Math.max(0, Math.round(minutes)))
+  const h = Math.floor(clamped / 60)
+  const m = clamped % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+}
 
 const warningsExpanded = ref<boolean>(false)
 
@@ -109,16 +132,110 @@ const savedPercent = computed<number | null>(() => {
       <span class="font-medium text-[var(--color-ink-900)]">预估 ¥{{ estimatedTotalCost }}</span>
     </p>
 
-    <!-- 优化节省手写批注 -->
-    <p v-if="savedPercent !== null" class="mt-2.5">
+    <!-- 优化节省手写批注 & 导出动作 -->
+    <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
       <button
+        v-if="savedPercent !== null"
         type="button"
         class="font-hand-journal cursor-pointer text-[13px] text-[var(--color-ink-900)] underline decoration-[var(--color-vermilion-600)] decoration-2 underline-offset-4 hover:text-[var(--color-vermilion-600)]"
         @click="emit('update:activeTab', 'optimization')"
       >
         比朴素排法少走了 {{ savedPercent }}%
       </button>
-    </p>
+      <span v-else />
+
+      <div class="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="export-ics-btn"
+          class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)]/70 px-2 py-1 text-[11px] text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]"
+          @click="emit('export-ics')"
+        >
+          <Calendar class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+          <span>导出日历 (.ics)</span>
+        </button>
+        <button
+          type="button"
+          data-testid="print-pdf-btn"
+          class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)]/70 px-2 py-1 text-[11px] text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]"
+          @click="emit('print-pdf')"
+        >
+          <Printer class="h-3 w-3" :stroke-width="1.5" aria-hidden="true" />
+          <span>打印 / PDF</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 微调变更摘要条（Visual Diff）+ 一键撤销 -->
+    <div
+      v-if="props.latestDiff"
+      data-testid="visual-diff-banner"
+      class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--color-vermilion-600)]/45 bg-[var(--color-vermilion-100)]/35 px-3 py-2 text-xs text-[var(--color-ink-900)]"
+    >
+      <p class="min-w-0 flex-1 leading-snug">{{ props.latestDiff.summary }}</p>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          v-if="props.canUndo"
+          type="button"
+          data-testid="undo-edit-btn"
+          :disabled="props.quickEditPending"
+          class="journal-transition inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--color-vermilion-600)] bg-[var(--color-paper-50)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-vermilion-600)] hover:bg-[var(--color-vermilion-100)]/60 disabled:cursor-not-allowed disabled:opacity-50"
+          @click="emit('undo')"
+        >
+          <Undo2 class="h-3 w-3" :stroke-width="1.6" aria-hidden="true" />
+          <span>撤销本次调整</span>
+        </button>
+        <button
+          type="button"
+          aria-label="关闭变更摘要"
+          class="cursor-pointer rounded p-0.5 text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)]"
+          @click="emit('dismiss-diff')"
+        >
+          <X class="h-3.5 w-3.5" :stroke-width="1.6" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+
+    <!-- 双节奏方案一键对比切换（从容版 vs 均衡版） -->
+    <div
+      v-if="paceVariants.length >= 2"
+      data-testid="pace-variants-switcher"
+      class="mt-3 grid grid-cols-2 gap-2"
+      role="group"
+      aria-label="节奏双方案对比切换"
+    >
+      <button
+        v-for="variant in paceVariants"
+        :key="variant.pace"
+        type="button"
+        :data-testid="`pace-variant-${variant.pace}`"
+        :aria-pressed="variant.is_current"
+        :disabled="props.quickEditPending"
+        class="journal-transition flex cursor-pointer flex-col items-start gap-0.5 rounded-[4px] border px-2.5 py-2 text-left disabled:cursor-not-allowed disabled:opacity-60"
+        :class="
+          variant.is_current
+            ? 'border-[var(--color-vermilion-600)] bg-[var(--color-vermilion-100)]/30 text-[var(--color-ink-900)]'
+            : 'border-[var(--color-paper-300)] bg-[var(--color-paper-100)]/50 text-[var(--color-ink-700)] hover:border-[var(--color-ink-500)]'
+        "
+        @click="!variant.is_current && emit('switch-pace', variant.pace)"
+      >
+        <div class="flex w-full items-center justify-between gap-1">
+          <span class="font-serif-journal text-xs font-semibold">{{ variant.label }}</span>
+          <span
+            v-if="variant.is_current"
+            class="rounded-[2px] bg-[var(--color-vermilion-600)] px-1 py-0 text-[10px] leading-tight text-[var(--color-paper-50)]"
+          >
+            当前
+          </span>
+        </div>
+        <span class="font-mono-id tabular-nums text-[10px] text-[var(--color-ink-500)]">
+          日均 {{ variant.avg_stops_per_day }} 站 · 约 {{ formatEndTime(variant.avg_end_minute) }} 结束
+        </span>
+        <span class="font-mono-id tabular-nums text-[10px] text-[var(--color-ink-500)]">
+          总通勤 {{ variant.total_transit_min }}m<template v-if="variant.unscheduled_count > 0"> · 备选 {{ variant.unscheduled_count }}</template>
+        </span>
+      </button>
+    </div>
 
     <!-- 冲突与提醒批注 -->
     <div v-if="errorViolations.length > 0 || warningViolations.length > 0" class="mt-4 space-y-2">

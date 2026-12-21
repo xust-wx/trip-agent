@@ -6,8 +6,10 @@ import LogisticsTab from '../LogisticsTab.vue'
 import OptimizationTab from '../OptimizationTab.vue'
 import PreferencesDrawer from '../PreferencesDrawer.vue'
 import TraceDrawer from '../TraceDrawer.vue'
+import TripHistoryDrawer from '../TripHistoryDrawer.vue'
 import DayStrip from '../DayStrip.vue'
 import ItineraryHeader from '../ItineraryHeader.vue'
+import PrintableJournal from '../PrintableJournal.vue'
 import type {
   BaselineMetrics,
   GroundedPOI,
@@ -1052,6 +1054,142 @@ describe('App workbench integration', () => {
     })
     expect(wrapper.get('[data-testid="opt-baseline-violations"]').text()).toContain('含 3 处冲突')
     expect(wrapper.text()).toContain('无冲突')
+    expect(wrapper.text()).toContain('原始召回顺序')
+    expect(wrapper.text()).toContain('最近邻贪心')
+  })
+
+  it('test_timeline_tab_fixes_weekday_offset_and_marks_high_meal_cost', () => {
+    const itinerary = makeItinerary()
+    itinerary.days[0].date = '2026-12-22'
+    itinerary.days[0].weekday = 1 // Python date.weekday() == 1 -> 周二
+    itinerary.days[0].stops.push({
+      poi: makePoi({
+        poi_id: 'food-expensive',
+        name: '西子湖四季餐厅',
+        category: 'food',
+        estimated_cost_cny: 380,
+      }),
+      arrival_minute: 1080,
+      departure_minute: 1170,
+      wait_minute: 0,
+      transit_from_prev: null,
+      meal_slot: 'dinner',
+      notes: '',
+    })
+
+    const wrapper = mount(TimelineTab, {
+      props: { itinerary, selectedDayIndex: 1, selectedPoiId: null },
+    })
+    expect(wrapper.text()).toContain('周二')
+    expect(wrapper.find('[data-testid="high-meal-cost-badge"]').text()).toContain('高人均')
+  })
+
+  it('test_preferences_drawer_enter_does_not_submit_and_pace_stays_selected', async () => {
+    const wrapper = mount(PreferencesDrawer, {
+      props: {
+        open: true,
+        preferences: {
+          user_id: 'u-1',
+          origin_city: '上海',
+          travelers: '情侣',
+          pace: 'balanced',
+          budget_cny: 3000,
+          budget_scope: 'total',
+          dietary_restrictions: [],
+          preferences: [],
+          avoid: [],
+          transport_mode: 'transit',
+        },
+        saving: false,
+      },
+    })
+
+    const dietInput = wrapper.find('input[data-testid="pref-dietary"]')
+    await dietInput.setValue('香菜')
+    await dietInput.trigger('keydown.enter')
+    expect(wrapper.emitted('save')).toBeUndefined()
+    expect(wrapper.text()).toContain('香菜')
+
+    // 二次点击已选中的节奏按钮不得清空为 null
+    await wrapper.find('button[data-testid="pref-pace-balanced"]').trigger('click')
+    await wrapper.find('form[data-testid="preferences-form"]').trigger('submit.prevent')
+    const saved = wrapper.emitted('save')
+    expect(saved?.[0]?.[0]).toMatchObject({ pace: 'balanced', dietary_restrictions: ['香菜'] })
+  })
+
+  it('test_trace_drawer_hides_empty_parallel_and_localizes_real_nodes', () => {
+    const wrapper = mount(TraceDrawer, {
+      props: {
+        open: true,
+        latestTrace: {
+          run_id: 'run-seq',
+          thread_id: 't-1',
+          total_elapsed_ms: 900,
+          llm_calls: 1,
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          total_tokens: 150,
+          worker_wall_ms: 0,
+          worker_sum_ms: 0,
+          parallel_speedup: 1,
+          cache_hits_delta: 0,
+          cache_misses_delta: 1,
+          cache_hit_rate: 0,
+          map_api_calls: 0,
+          repair_rounds: 0,
+          data_sources: {},
+          spans: [
+            {
+              node: 'worker_hotels',
+              worker_id: null,
+              status: 'completed',
+              elapsed_ms: 500,
+              summary: 'done',
+            },
+          ],
+        },
+        tracesHistory: [],
+        baselines: [
+          {
+            baseline_name: 'recall_order',
+            total_transit_min: 180,
+            avg_transit_per_stop_min: 30,
+            violation_count: 2,
+            grounded_rate: 1,
+          },
+        ],
+        loading: false,
+      },
+    })
+    expect(wrapper.find('[data-testid="trace-parallel-efficiency"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('携程酒店检索与锚定')
+    expect(wrapper.text()).toContain('原始召回顺序')
+  })
+
+  it('test_history_drawer_shows_start_date_and_days_metadata', () => {
+    const wrapper = mount(TripHistoryDrawer, {
+      props: {
+        open: true,
+        trips: [
+          {
+            thread_id: 't-hz-1',
+            parent_thread_id: null,
+            title: '杭州之旅',
+            destination: '杭州',
+            start_date: '2026-12-22',
+            days: 3,
+            status: 'completed',
+            active_run_id: null,
+            has_itinerary: true,
+            created_at: 1765000000,
+            updated_at: 1765000000,
+          },
+        ],
+        activeThreadId: null,
+        loading: false,
+      },
+    })
+    expect(wrapper.get('[data-testid="history-trip-meta"]').text()).toContain('2026-12-22 出发 · 3 天')
   })
 
   it('test_timeline_tab_renders_unscheduled_pois_and_emits_replace', async () => {
@@ -1082,5 +1220,120 @@ describe('App workbench integration', () => {
       poiName: '宋城千古情',
       dayIndex: 1,
     })
+  })
+
+  it('test_itinerary_header_diff_undo_pace_variants_and_export_events', async () => {
+    const itinerary = makeItinerary()
+    itinerary.pace_variants = [
+      {
+        pace: 'relaxed',
+        label: '从容版',
+        total_stops: 4,
+        avg_stops_per_day: 2.0,
+        avg_end_minute: 1020,
+        total_transit_min: 35,
+        unscheduled_count: 1,
+        is_current: false,
+      },
+      {
+        pace: 'balanced',
+        label: '均衡版',
+        total_stops: 6,
+        avg_stops_per_day: 3.0,
+        avg_end_minute: 1140,
+        total_transit_min: 50,
+        unscheduled_count: 0,
+        is_current: true,
+      },
+    ]
+
+    const wrapper = mount(ItineraryHeader, {
+      props: {
+        itinerary,
+        activeTab: 'timeline',
+        latestDiff: {
+          summary: '已更新 Day 1：加入「灵隐寺」',
+          changedDays: [1],
+          unchangedDays: [2],
+          changedPoiIds: ['poi-new'],
+          removedNames: [],
+        },
+        canUndo: true,
+      },
+    })
+
+    expect(wrapper.get('[data-testid="visual-diff-banner"]').text()).toContain('灵隐寺')
+    await wrapper.get('[data-testid="undo-edit-btn"]').trigger('click')
+    expect(wrapper.emitted('undo')).toHaveLength(1)
+
+    await wrapper.get('[data-testid="pace-variant-relaxed"]').trigger('click')
+    expect(wrapper.emitted('switch-pace')?.[0]).toEqual(['relaxed'])
+
+    await wrapper.get('[data-testid="export-ics-btn"]').trigger('click')
+    expect(wrapper.emitted('export-ics')).toHaveLength(1)
+
+    await wrapper.get('[data-testid="print-pdf-btn"]').trigger('click')
+    expect(wrapper.emitted('print-pdf')).toHaveLength(1)
+  })
+
+  it('test_timeline_tab_quick_edit_amap_nav_updated_badge_and_refresh_summary', async () => {
+    const itinerary = makeItinerary()
+    const firstPoiId = itinerary.days[0].stops[0].poi.poi_id
+    itinerary.summary_markdown = '旧的手账笔录'
+    itinerary.unscheduled_pois = [
+      {
+        poi: makePoi({ poi_id: 'poi-alt', name: '宋城千古情' }),
+        reason: 'capacity_limit',
+      },
+    ]
+
+    const wrapper = mount(TimelineTab, {
+      props: {
+        itinerary,
+        selectedDayIndex: 1,
+        selectedPoiId: null,
+        changedPoiIds: [firstPoiId],
+        summaryStale: true,
+      },
+    })
+
+    expect(wrapper.get('[data-testid="stop-updated-badge"]').text()).toBe('已更新')
+    expect(wrapper.get('[data-testid="stop-amap-nav-link"]').attributes('href')).toContain(
+      'https://uri.amap.com/marker?',
+    )
+
+    await wrapper.get('[data-testid="quick-remove-stop-btn"]').trigger('click')
+    expect(wrapper.emitted('quick-edit')?.[0]?.[0]).toEqual({
+      action: 'remove_stop',
+      day_index: 1,
+      poi_id: firstPoiId,
+    })
+
+    await wrapper.get('[data-testid="quick-insert-unscheduled-btn"]').trigger('click')
+    expect(wrapper.emitted('quick-edit')?.[1]?.[0]).toEqual({
+      action: 'insert_unscheduled',
+      day_index: 1,
+      poi_id: 'poi-alt',
+    })
+
+    await wrapper.get('[data-testid="refresh-summary-btn"]').trigger('click')
+    expect(wrapper.emitted('refresh-summary')).toHaveLength(1)
+  })
+
+  it('test_printable_journal_renders_safe_markdown_without_raw_symbols', () => {
+    const itinerary = makeItinerary()
+    itinerary.summary_markdown =
+      '### 行程亮点\n\n推荐 **西湖断桥** 晨游。<script>alert(1)</script>'
+
+    const wrapper = mount(PrintableJournal, {
+      props: { itinerary },
+    })
+
+    const html = wrapper.html()
+    expect(wrapper.find('h3').text()).toBe('行程亮点')
+    expect(wrapper.find('strong').text()).toBe('西湖断桥')
+    expect(html).not.toContain('### ')
+    expect(html).not.toContain('**西湖断桥**')
+    expect(html).not.toContain('<script>')
   })
 })

@@ -29,6 +29,7 @@ from trip_agent.optimizer.hotel_anchor import select_or_enrich_hotels
 from trip_agent.optimizer.meals import (
     DINNER_WINDOW,
     LUNCH_WINDOW,
+    filter_restaurants_by_dietary,
     insert_meals_into_day,
 )
 from trip_agent.optimizer.tsptw import DistanceFn, solve_day_tsptw
@@ -41,6 +42,7 @@ from trip_agent.schemas import (
     GroundedPOI,
     ItineraryMetrics,
     PaceMode,
+    PaceVariantOption,
     POICandidate,
     ScheduledStop,
     TransitLeg,
@@ -71,6 +73,7 @@ class OptimizationResult(BaseModel):
     elapsed_ms: float = 0.0
     matrix_is_estimated: bool = False
     attraction_transit_min: int = 0
+    replan_noop_notice: str = ""
 
 
 class RepairStepOutcome(BaseModel):
@@ -1799,6 +1802,25 @@ async def optimize_itinerary(
         unscheduled_pois.append(item)
         seen_unscheduled_ids.add(pid)
 
+    pace_variants = await _build_pace_variants(
+        request=request,
+        active_pois=active_pois,
+        day_contexts=day_contexts,
+        current_days=days,
+        current_unscheduled_count=len(unscheduled_pois),
+        dist_m=dist_m,
+        dur_m=dur_m,
+        index_map=index_map,
+        core_pois=core_pois,
+        leg_source=leg_source,
+        distance_fn=distance_fn,
+        must_visit_ids=must_visit_ids,
+        must_tokens=must_tokens,
+        hotel_anchor=current_hotel,
+        return_hub_poi=resolved_hub,
+        candidate_restaurants=filtered_restaurants if repair_rounds > 0 else initial_restaurants,
+        existing_memo=route_proxy._route_memo,
+    )
     itinerary = TripItinerary(
         request=request,
         hotel_anchor=current_hotel,
@@ -1807,6 +1829,7 @@ async def optimize_itinerary(
         weather=weather_days,
         violations=violations,
         metrics=metrics,
+        pace_variants=pace_variants,
         sources=[_default_map_source(map_service.mode)],
         summary_markdown=_build_summary_markdown(
             request, current_hotel, days, violations, meal_warnings
@@ -2159,17 +2182,48 @@ def _finalize_replan_result(
     map_service: MapService,
     t0: float,
     unscheduled_pois: list[UnscheduledPOI] | None = None,
+    recall_order_pois: list[GroundedPOI] | None = None,
+    total_candidates: int | None = None,
+    grounded_count_override: int | None = None,
+    replan_noop_notice: str = "",
 ) -> OptimizationResult:
     violations = evaluate_itinerary(req, days, orig_itinerary.weather, hotel_anchor=hotel_anchor)
+    scheduled_attractions = _dedup_pois(
+        [p for bucket in _extract_scenic_buckets(days) for p in bucket]
+    )
+    scheduled_ids = {p.poi_id for p in scheduled_attractions}
+    recall_source = recall_order_pois if recall_order_pois is not None else all_attractions
+    recall_ordered_scheduled = _dedup_pois(
+        [
+            *[p for p in recall_source if p.poi_id in scheduled_ids],
+            *scheduled_attractions,
+        ]
+    )
     baselines = compute_baselines(
-        req, all_attractions, dist_m, dur_m, index_map, hotel_anchor, orig_itinerary.weather
+        request=req,
+        pois=recall_ordered_scheduled,
+        dist_matrix=dist_m,
+        dur_matrix=dur_m,
+        index_map=index_map,
+        hotel_anchor=hotel_anchor,
+        weather=orig_itinerary.weather,
+    )
+    eff_grounded = (
+        grounded_count_override
+        if grounded_count_override is not None
+        else max(len(all_attractions), orig_itinerary.metrics.grounded_count)
+    )
+    eff_total_candidates = max(
+        total_candidates or 0,
+        orig_itinerary.metrics.total_candidates,
+        eff_grounded,
     )
     metrics = _compute_metrics(
         days,
         violations,
         baselines,
-        grounded_count=len(all_attractions),
-        total_candidates=max(orig_itinerary.metrics.total_candidates, len(all_attractions)),
+        grounded_count=eff_grounded,
+        total_candidates=eff_total_candidates,
         attraction_transit_min=attraction_transit_min,
         request=req,
         hotel_anchor=hotel_anchor,
@@ -2184,8 +2238,10 @@ def _finalize_replan_result(
         violations=violations,
         metrics=metrics,
         sources=list(orig_itinerary.sources) or [_default_map_source(map_service.mode)],
-        summary_markdown=_build_summary_markdown(
-            req, hotel_anchor, days, violations, meal_warnings
+        summary_markdown=(
+            orig_itinerary.summary_markdown
+            if replan_noop_notice
+            else _build_summary_markdown(req, hotel_anchor, days, violations, meal_warnings)
         ),
     )
     return OptimizationResult(
@@ -2194,6 +2250,7 @@ def _finalize_replan_result(
         elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         matrix_is_estimated=is_estimated,
         attraction_transit_min=attraction_transit_min,
+        replan_noop_notice=replan_noop_notice,
     )
 
 
@@ -2204,6 +2261,8 @@ async def apply_partial_replan(
     candidate_pois: list[GroundedPOI] | None = None,
     candidate_hotels: list[GroundedPOI] | None = None,
     candidate_restaurants: list[GroundedPOI] | None = None,
+    recall_order_pois: list[GroundedPOI] | None = None,
+    total_candidates: int | None = None,
 ) -> OptimizationResult:
     """Apply localized itinerary edits while strictly freezing untouched days or hotel order."""
     t0 = time.perf_counter()
@@ -2227,6 +2286,112 @@ async def apply_partial_replan(
         req, itinerary.weather, indoor_only_days=set(patch.indoor_only_days)
     )
     ctx_by_idx = {c.day_index: c for c in day_contexts}
+
+    # Pure indoor-only edit noop check: if affected days are already all indoor, reply directly
+    is_pure_indoor_patch = (
+        bool(patch.indoor_only_days)
+        and not patch.add_pois
+        and not patch.remove_poi_ids
+        and not patch.replace_hotel
+        and patch.pace_override is None
+        and not patch.meal_preference_override
+    )
+    if is_pure_indoor_patch and affected_days:
+        must_tokens_check = [_normalize_token(m) for m in req.must_visit if m.strip()]
+        all_already_indoor = True
+        existing_indoor_names: list[str] = []
+        used_ids_check: set[str] = set()
+        for d in itinerary.days:
+            for s in d.stops:
+                if s.meal_slot is None and s.poi.category != "food":
+                    used_ids_check.add(s.poi.poi_id)
+        for idx in sorted(affected_days):
+            orig_day = day_map.get(idx)
+            if orig_day is None:
+                continue
+            for s in orig_day.stops:
+                if s.meal_slot is not None or s.poi.category == "food":
+                    continue
+                if s.poi.indoor:
+                    existing_indoor_names.append(s.poi.name)
+                elif not _is_must_visit(s.poi, must_tokens_check):
+                    all_already_indoor = False
+                    break
+            if not all_already_indoor:
+                break
+
+        if all_already_indoor:
+            day_label = "、".join(f"第 {idx} 天" for idx in sorted(affected_days))
+            existing_str = "、".join(existing_indoor_names[:3]) or "室内场馆"
+            alt_pool = list(candidate_pois or [])
+            alt_indoor = [
+                p.name
+                for p in alt_pool
+                if p.indoor
+                and p.poi_id not in used_ids_check
+                and p.category not in ("hotel", "food")
+                and all(ctx_by_idx[i].weekday not in p.closed_weekdays for i in affected_days)
+            ]
+            alt_hint = (
+                f"若需替换为其他室内馆，可试试：{'、'.join(dict.fromkeys(alt_indoor[:3]))}，"
+                "或直接告诉我偏好的场馆名。"
+                if alt_indoor
+                else "如需切换具体场馆，请直接告诉我偏好的室内景点名称。"
+            )
+            noop_notice = (
+                f"{day_label}原本已全部安排为室内场馆（{existing_str}），无需额外更换。{alt_hint}"
+            )
+            frozen_all_days = [
+                day_map[idx].model_copy(deep=True)
+                if idx in day_map
+                else DayPlan(
+                    day_index=idx,
+                    date=ctx_by_idx[idx].date,
+                    weekday=ctx_by_idx[idx].weekday,
+                    theme=_EMPTY_DAY_FALLBACK_THEME,
+                )
+                for idx in range(1, req.days + 1)
+            ]
+            all_attr_noop = _dedup_pois(
+                [
+                    s.poi
+                    for d in frozen_all_days
+                    for s in d.stops
+                    if s.meal_slot is None and s.poi.category != "food"
+                ]
+            )
+            _, dist_m_n, dur_m_n, index_map_n, _, is_est_n = await _build_core_matrix(
+                all_attr_noop, hotel_anchor, resolved_hub, map_service, req.transport_mode
+            )
+            dist_fn_n = _make_distance_fn(dist_m_n, dur_m_n, index_map_n, req.transport_mode)
+            core_transit_n = sum(
+                _compute_core_chain_transit_min(
+                    day=d,
+                    hotel_anchor=hotel_anchor,
+                    end_anchor=_day_end_anchor(req, d.day_index, hotel_anchor, resolved_hub),
+                    distance_fn=dist_fn_n,
+                )
+                for d in frozen_all_days
+            )
+            return _finalize_replan_result(
+                orig_itinerary=itinerary,
+                req=req,
+                hotel_anchor=hotel_anchor,
+                days=frozen_all_days,
+                all_attractions=all_attr_noop,
+                dist_m=dist_m_n,
+                dur_m=dur_m_n,
+                index_map=index_map_n,
+                is_estimated=is_est_n,
+                attraction_transit_min=core_transit_n,
+                meal_warnings=[],
+                map_service=map_service,
+                t0=t0,
+                unscheduled_pois=list(itinerary.unscheduled_pois),
+                recall_order_pois=recall_order_pois,
+                total_candidates=total_candidates,
+                replan_noop_notice=noop_notice,
+            )
 
     # Fast path: pure hotel swap -> preserve exact POI IDs and stop order across every day.
     if not affected_days:
@@ -2287,6 +2452,9 @@ async def apply_partial_replan(
             meal_warnings=[],
             map_service=map_service,
             t0=t0,
+            unscheduled_pois=list(itinerary.unscheduled_pois),
+            recall_order_pois=recall_order_pois,
+            total_candidates=total_candidates,
         )
 
     # Day-scoped partial replanning: untouched days are deep-copied verbatim (unless hotel changed)
@@ -2387,6 +2555,24 @@ async def apply_partial_replan(
                 map_service=map_service,
             )
 
+    # 强制对受影响天执行节奏容量上限（保护必去与本次新添加景点）
+    aff_buckets_list = [affected_buckets[idx] for idx in sorted_affected]
+    aff_ctxs_list = [ctx_by_idx[idx] for idx in sorted_affected]
+    protected_tokens = list(must_tokens)
+    for idx in sorted_affected:
+        for p in affected_buckets[idx]:
+            if p.poi_id in added_ids:
+                protected_tokens.append(_normalize_token(p.name))
+    capacity_dropped = _enforce_pace_day_capacity(
+        buckets=aff_buckets_list,
+        day_contexts=aff_ctxs_list,
+        pace=req.pace,
+        must_tokens=protected_tokens,
+        day_start_minute=req.day_start_minute,
+    )
+    for idx, bucket in zip(sorted_affected, aff_buckets_list, strict=True):
+        affected_buckets[idx] = bucket
+
     restaurants = await _resolve_restaurants(map_service, req.destination, candidate_restaurants)
     filtered_restaurants = [r for r in restaurants if r.poi_id not in remove_set]
 
@@ -2455,14 +2641,30 @@ async def apply_partial_replan(
         for idx in range(1, req.days + 1)
     ]
     final_scheduled_ids = {s.poi.poi_id for d in final_days for s in d.stops if s.meal_slot is None}
-    unscheduled_replan: list[UnscheduledPOI] = []
+    merged_unscheduled: list[UnscheduledPOI] = []
     seen_unscheduled: set[str] = set()
+    for item in capacity_dropped:
+        pid = item.poi.poi_id
+        if pid in final_scheduled_ids or pid in remove_set or pid in seen_unscheduled:
+            continue
+        merged_unscheduled.append(item)
+        seen_unscheduled.add(pid)
     for p in dropped_replan:
-        if p.poi_id in final_scheduled_ids or p.poi_id in seen_unscheduled:
+        if (
+            p.poi_id in final_scheduled_ids
+            or p.poi_id in remove_set
+            or p.poi_id in seen_unscheduled
+        ):
             continue
         reason, reason_detail = _classify_tsptw_dropped(p, day_contexts, req)
-        unscheduled_replan.append(UnscheduledPOI(poi=p, reason=reason, reason_detail=reason_detail))
+        merged_unscheduled.append(UnscheduledPOI(poi=p, reason=reason, reason_detail=reason_detail))
         seen_unscheduled.add(p.poi_id)
+    for prev_item in itinerary.unscheduled_pois:
+        pid = prev_item.poi.poi_id
+        if pid in final_scheduled_ids or pid in remove_set or pid in seen_unscheduled:
+            continue
+        merged_unscheduled.append(prev_item)
+        seen_unscheduled.add(pid)
 
     return _finalize_replan_result(
         orig_itinerary=itinerary,
@@ -2478,5 +2680,726 @@ async def apply_partial_replan(
         meal_warnings=meal_warnings,
         map_service=map_service,
         t0=t0,
-        unscheduled_pois=unscheduled_replan,
+        unscheduled_pois=merged_unscheduled,
+        recall_order_pois=recall_order_pois,
+        total_candidates=total_candidates,
+    )
+
+
+class _OfflineMatrixRouteProxy:
+    """Zero-API route proxy reusing in-memory matrix + memo, falling back to haversine."""
+
+    def __init__(
+        self,
+        *,
+        core_pois: list[GroundedPOI],
+        dist_matrix: list[list[int]],
+        dur_matrix: list[list[int]],
+        index_map: dict[str, int],
+        leg_source: _LegSource,
+        existing_memo: dict[tuple[str, str, TransportMode, str], TransitLeg] | None = None,
+    ) -> None:
+        self._dist_matrix = dist_matrix
+        self._dur_matrix = dur_matrix
+        self._leg_source = leg_source
+        self._coord_to_idx: dict[str, int] = {
+            poi.location.to_amap_str(): index_map[poi.poi_id]
+            for poi in core_pois
+            if poi.poi_id in index_map
+        }
+        self._memo: dict[tuple[str, str, TransportMode, str], TransitLeg] = (
+            dict(existing_memo) if existing_memo else {}
+        )
+
+    async def get_route(
+        self,
+        origin: GeoPoint,
+        destination: GeoPoint,
+        mode: TransportMode,
+        city: str = "",
+    ) -> TransitLeg:
+        orig_s = origin.to_amap_str()
+        dest_s = destination.to_amap_str()
+        key = (orig_s, dest_s, mode, city.strip())
+        cached = self._memo.get(key)
+        if cached is not None:
+            return cached
+        ia = self._coord_to_idx.get(orig_s)
+        ib = self._coord_to_idx.get(dest_s)
+        if ia is not None and ib is not None:
+            leg = TransitLeg(
+                from_poi_id=orig_s,
+                to_poi_id=dest_s,
+                mode=mode,
+                distance_m=self._dist_matrix[ia][ib],
+                duration_min=self._dur_matrix[ia][ib],
+                polyline=[origin, destination],
+                source=self._leg_source,
+            )
+            self._memo[key] = leg
+            return leg
+        dist_m, dur_min = _estimate_leg(origin, destination, mode)
+        leg = TransitLeg(
+            from_poi_id=orig_s,
+            to_poi_id=dest_s,
+            mode=mode,
+            distance_m=dist_m,
+            duration_min=dur_min,
+            polyline=[origin, destination],
+            source="haversine_fallback",
+        )
+        self._memo[key] = leg
+        return leg
+
+
+def _summarize_pace_variant(
+    pace: Literal["relaxed", "balanced"],
+    days: list[DayPlan],
+    unscheduled_count: int,
+    *,
+    is_current: bool,
+) -> PaceVariantOption:
+    total_stops = sum(len(d.stops) for d in days)
+    day_count = len(days) or 1
+    non_empty_ends = [d.stops[-1].departure_minute for d in days if d.stops]
+    avg_end = round(sum(non_empty_ends) / len(non_empty_ends)) if non_empty_ends else 0
+    total_transit = sum(d.total_transit_min for d in days)
+    label = "从容版" if pace == "relaxed" else "均衡版"
+    desc = (
+        "节奏舒缓、留足拍照与休整时间，晚间更早结束"
+        if pace == "relaxed"
+        else "覆盖核心必打卡与餐饮动线，兼顾丰富度与舒适度"
+    )
+    return PaceVariantOption(
+        pace=pace,
+        label=label,
+        description=desc,
+        total_stops=total_stops,
+        avg_stops_per_day=round(total_stops / day_count, 1),
+        avg_end_minute=avg_end,
+        total_transit_min=total_transit,
+        unscheduled_count=unscheduled_count,
+        is_current=is_current,
+    )
+
+
+async def _build_pace_variants(
+    *,
+    request: TripRequest,
+    active_pois: list[GroundedPOI],
+    day_contexts: list[DayContext],
+    current_days: list[DayPlan],
+    current_unscheduled_count: int,
+    dist_m: list[list[int]],
+    dur_m: list[list[int]],
+    index_map: dict[str, int],
+    core_pois: list[GroundedPOI],
+    leg_source: _LegSource,
+    distance_fn: DistanceFn,
+    must_visit_ids: set[str],
+    must_tokens: list[str],
+    hotel_anchor: GroundedPOI | None,
+    return_hub_poi: GroundedPOI | None,
+    candidate_restaurants: list[GroundedPOI],
+    existing_memo: dict[tuple[str, str, TransportMode, str], TransitLeg] | None = None,
+) -> list[PaceVariantOption]:
+    """零额外地图 API 生成 relaxed / balanced 双节奏摘要供扉页一键对比。"""
+    if not active_pois:
+        return []
+    offline_proxy = _OfflineMatrixRouteProxy(
+        core_pois=core_pois,
+        dist_matrix=dist_m,
+        dur_matrix=dur_m,
+        index_map=index_map,
+        leg_source=leg_source,
+        existing_memo=existing_memo,
+    )
+    sub_dur = _submatrix_duration(active_pois, dur_m, index_map)
+    variants: list[PaceVariantOption] = []
+    for pace_target in ("relaxed", "balanced"):
+        if request.pace == pace_target:
+            variants.append(
+                _summarize_pace_variant(
+                    pace_target,
+                    current_days,
+                    current_unscheduled_count,
+                    is_current=True,
+                )
+            )
+            continue
+        alt_req = request.model_copy(update={"pace": pace_target})
+        buckets = cluster_pois_into_days(
+            pois=active_pois,
+            day_contexts=day_contexts,
+            pace=pace_target,
+            duration_matrix_min=sub_dur if active_pois else None,
+            must_visit_names=alt_req.must_visit,
+        )
+        if active_pois and any(not b for b in buckets):
+            _backfill_empty_buckets(
+                buckets,
+                active_pois,
+                day_contexts,
+                must_tokens,
+                alt_req.day_start_minute,
+                pace=pace_target,
+            )
+        cap_dropped = _enforce_pace_day_capacity(
+            buckets, day_contexts, pace_target, must_tokens, alt_req.day_start_minute
+        )
+        alt_days, alt_dropped, _warns, _core_t = await _build_all_days(
+            request=alt_req,
+            day_contexts=day_contexts,
+            buckets=buckets,
+            distance_fn=distance_fn,
+            leg_source=leg_source,
+            must_visit_ids=must_visit_ids,
+            hotel_anchor=hotel_anchor,
+            return_hub_poi=return_hub_poi,
+            candidate_restaurants=candidate_restaurants,
+            map_service=offline_proxy,  # type: ignore[arg-type]
+        )
+        scheduled_ids = {s.poi.poi_id for d in alt_days for s in d.stops if s.meal_slot is None}
+        dropped_ids = {
+            item.poi.poi_id for item in cap_dropped if item.poi.poi_id not in scheduled_ids
+        }
+        dropped_ids.update(p.poi_id for p in alt_dropped if p.poi_id not in scheduled_ids)
+        variants.append(
+            _summarize_pace_variant(
+                pace_target,
+                alt_days,
+                len(dropped_ids),
+                is_current=False,
+            )
+        )
+    return variants
+
+
+QuickEditAction = Literal[
+    "remove_stop",
+    "move_stop",
+    "swap_restaurant",
+    "insert_unscheduled",
+    "switch_pace_variant",
+]
+
+
+class QuickEditOutcome(BaseModel):
+    """结构化极速微调结果（零 LLM 调用）。"""
+
+    itinerary: TripItinerary
+    action: QuickEditAction
+    summary: str
+    affected_days: list[int] = Field(default_factory=list)
+    elapsed_ms: float = 0.0
+    changed: bool = True
+
+
+async def _rebuild_day_legs_and_retime(
+    *,
+    day: DayPlan,
+    request: TripRequest,
+    hotel_anchor: GroundedPOI | None,
+    return_hub_poi: GroundedPOI | None,
+    map_service: MapService,
+) -> DayPlan:
+    """Recompute pairwise transit legs for a manually edited day stop list and retime."""
+    if not day.stops:
+        return day.model_copy(update={"total_transit_min": 0, "total_distance_m": 0})
+    updated_stops: list[ScheduledStop] = []
+    for idx, stop in enumerate(day.stops):
+        if idx == 0:
+            updated_stops.append(stop.model_copy(update={"transit_from_prev": None}))
+            continue
+        prev = day.stops[idx - 1].poi
+        dist_m, dur_min = _estimate_leg(prev.location, stop.poi.location, request.transport_mode)
+        leg = TransitLeg(
+            from_poi_id=prev.poi_id,
+            to_poi_id=stop.poi.poi_id,
+            mode=request.transport_mode,
+            distance_m=dist_m,
+            duration_min=dur_min,
+            polyline=[prev.location, stop.poi.location],
+            source="haversine_fallback",
+        )
+        updated_stops.append(stop.model_copy(update={"transit_from_prev": leg}))
+    patched_day = day.model_copy(update={"stops": updated_stops})
+    return await _retime_day_with_anchors(
+        day=patched_day,
+        request=request,
+        hotel_anchor=hotel_anchor,
+        return_hub_poi=return_hub_poi,
+        map_service=map_service,
+    )
+
+
+async def apply_quick_edit(
+    *,
+    itinerary: TripItinerary,
+    action: QuickEditAction,
+    map_service: MapService,
+    day_index: int | None = None,
+    poi_id: str | None = None,
+    direction: Literal["up", "down"] | None = None,
+    pace_target: Literal["relaxed", "balanced"] | None = None,
+    poi_pool: list[GroundedPOI] | None = None,
+    restaurant_pool: list[GroundedPOI] | None = None,
+    weather_days: list[WeatherDay] | None = None,
+    return_hub_poi: GroundedPOI | None = None,
+    recall_order_pois: list[GroundedPOI] | None = None,
+    total_candidates: int | None = None,
+) -> QuickEditOutcome:
+    """零 LLM 极速确定性微调（<200ms）：删除站点、上下调序、换顺路餐厅、插入备选、切换节奏。"""
+    t0 = time.perf_counter()
+    req = itinerary.request.model_copy(deep=True)
+    days = [d.model_copy(deep=True) for d in itinerary.days]
+    unscheduled = [u.model_copy(deep=True) for u in itinerary.unscheduled_pois]
+    eff_weather = list(weather_days) if weather_days is not None else list(itinerary.weather)
+    hotel = itinerary.hotel_anchor
+    resolved_hub = return_hub_poi
+    all_rest_pool = _dedup_pois(
+        [
+            *(restaurant_pool or []),
+            *[
+                s.poi
+                for d in days
+                for s in d.stops
+                if s.meal_slot is not None or s.poi.category == "food"
+            ],
+        ]
+    )
+
+    affected_days: list[int] = []
+    summary = "未检测到变更"
+    changed = False
+
+    if action == "switch_pace_variant":
+        target = pace_target or ("relaxed" if req.pace != "relaxed" else "balanced")
+        if target == req.pace and itinerary.pace_variants:
+            return QuickEditOutcome(
+                itinerary=itinerary,
+                action=action,
+                summary=f"当前已是{'从容版' if target == 'relaxed' else '均衡版'}",
+                affected_days=[],
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                changed=False,
+            )
+        all_attractions = _dedup_pois(
+            [
+                *[s.poi for d in days for s in d.stops if s.meal_slot is None],
+                *[u.poi for u in unscheduled],
+                *(poi_pool or []),
+            ]
+        )
+        # 仅保留当前已选与备选池内的景点，避免把用户未勾选的候选项误塞进来
+        active_ids = {
+            *[s.poi.poi_id for d in days for s in d.stops if s.meal_slot is None],
+            *[u.poi.poi_id for u in unscheduled],
+        }
+        active_attractions = [p for p in all_attractions if p.poi_id in active_ids]
+        switched_req = req.model_copy(update={"pace": target})
+        opt = await optimize_itinerary(
+            request=switched_req,
+            pois=active_attractions,
+            map_service=map_service,
+            weather=eff_weather,
+            hotels=[hotel] if hotel is not None else [],
+            restaurants=all_rest_pool,
+            selected_hotel=hotel,
+            return_hub_poi=resolved_hub,
+            recall_order_pois=recall_order_pois,
+            total_candidates=total_candidates or itinerary.metrics.total_candidates,
+            max_repair_rounds=1,
+        )
+        preserved = opt.itinerary.model_copy(
+            update={
+                "logistics": itinerary.logistics,
+                "sources": list(itinerary.sources),
+            }
+        )
+        label = "从容版" if target == "relaxed" else "均衡版"
+        return QuickEditOutcome(
+            itinerary=preserved,
+            action=action,
+            summary=f"已切换为「{label}」，站点密度与每日结束时间已重算",
+            affected_days=[d.day_index for d in preserved.days],
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            changed=True,
+        )
+
+    day_by_idx = {d.day_index: i for i, d in enumerate(days)}
+
+    if action == "remove_stop":
+        if not poi_id:
+            return QuickEditOutcome(
+                itinerary=itinerary,
+                action=action,
+                summary="缺少待移出的站点 ID",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                changed=False,
+            )
+        target_pos = None
+        if day_index is not None and day_index in day_by_idx:
+            d_pos = day_by_idx[day_index]
+            s_idx = next(
+                (i for i, s in enumerate(days[d_pos].stops) if s.poi.poi_id == poi_id),
+                None,
+            )
+            if s_idx is not None:
+                target_pos = (d_pos, s_idx)
+        if target_pos is None:
+            for d_pos, d in enumerate(days):
+                s_idx = next((i for i, s in enumerate(d.stops) if s.poi.poi_id == poi_id), None)
+                if s_idx is not None:
+                    target_pos = (d_pos, s_idx)
+                    break
+        if target_pos is not None:
+            d_pos, s_idx = target_pos
+            removed = days[d_pos].stops.pop(s_idx)
+            days[d_pos] = await _rebuild_day_legs_and_retime(
+                day=days[d_pos],
+                request=req,
+                hotel_anchor=hotel,
+                return_hub_poi=resolved_hub,
+                map_service=map_service,
+            )
+            if removed.meal_slot is None and all(
+                u.poi.poi_id != removed.poi.poi_id for u in unscheduled
+            ):
+                unscheduled.append(
+                    UnscheduledPOI(
+                        poi=removed.poi.model_copy(deep=True),
+                        reason="other",
+                        reason_detail="已手动移入备选池",
+                    )
+                )
+            affected_days = [days[d_pos].day_index]
+            summary = (
+                f"已将「{removed.poi.name}」移入备选池（Day {days[d_pos].day_index} 已顺延重排）"
+            )
+            changed = True
+
+    elif action == "move_stop":
+        if (
+            day_index is None
+            or day_index not in day_by_idx
+            or not poi_id
+            or direction
+            not in (
+                "up",
+                "down",
+            )
+        ):
+            return QuickEditOutcome(
+                itinerary=itinerary,
+                action=action,
+                summary="调整顺序参数不完整",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                changed=False,
+            )
+        d_pos = day_by_idx[day_index]
+        stops = days[d_pos].stops
+        s_idx = next((i for i, s in enumerate(stops) if s.poi.poi_id == poi_id), None)
+        if s_idx is not None:
+            swap_idx = s_idx - 1 if direction == "up" else s_idx + 1
+            if 0 <= swap_idx < len(stops):
+                stops[s_idx], stops[swap_idx] = stops[swap_idx], stops[s_idx]
+                moved_name = stops[swap_idx].poi.name
+                days[d_pos] = await _rebuild_day_legs_and_retime(
+                    day=days[d_pos],
+                    request=req,
+                    hotel_anchor=hotel,
+                    return_hub_poi=resolved_hub,
+                    map_service=map_service,
+                )
+                affected_days = [day_index]
+                dir_label = "上移" if direction == "up" else "下移"
+                summary = f"已在 Day {day_index} 将「{moved_name}」{dir_label}并重算通勤时间"
+                changed = True
+
+    elif action == "swap_restaurant":
+        if day_index is None or day_index not in day_by_idx or not poi_id:
+            return QuickEditOutcome(
+                itinerary=itinerary,
+                action=action,
+                summary="缺少待替换的餐厅参数",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                changed=False,
+            )
+        d_pos = day_by_idx[day_index]
+        stops = days[d_pos].stops
+        s_idx = next((i for i, s in enumerate(stops) if s.poi.poi_id == poi_id), None)
+        if s_idx is not None:
+            old_stop = stops[s_idx]
+            used_all_ids = {
+                s.poi.poi_id for d in days for s in d.stops if s.poi.poi_id != old_stop.poi.poi_id
+            }
+            anchor_points: list[GeoPoint] = []
+            if s_idx > 0:
+                anchor_points.append(stops[s_idx - 1].poi.location)
+            if s_idx + 1 < len(stops):
+                anchor_points.append(stops[s_idx + 1].poi.location)
+            if not anchor_points:
+                anchor_points.append(old_stop.poi.location)
+
+            def _avg_dist_km(poi: GroundedPOI) -> float:
+                return sum(poi.location.haversine_km(pt) for pt in anchor_points) / len(
+                    anchor_points
+                )
+
+            diet_pool = (
+                filter_restaurants_by_dietary(all_rest_pool, req.dietary_restrictions)
+                if req.dietary_restrictions
+                else all_rest_pool
+            )
+            eligible_pool = diet_pool or all_rest_pool
+            cands = [
+                r
+                for r in eligible_pool
+                if r.poi_id != old_stop.poi.poi_id and r.poi_id not in used_all_ids
+            ]
+            if not cands:
+                cands = [r for r in eligible_pool if r.poi_id != old_stop.poi.poi_id]
+            if cands:
+                cands.sort(
+                    key=lambda r: (
+                        round(_avg_dist_km(r) / 2.0),
+                        -(1 if (r.raw_metadata or {}).get("social_hot") else 0),
+                        -(r.rating if r.rating is not None else 0.0),
+                        _avg_dist_km(r),
+                    )
+                )
+                chosen = cands[0]
+                sig = [
+                    str(x).strip()
+                    for x in ((chosen.raw_metadata or {}).get("signature_items") or [])
+                    if str(x).strip()
+                ]
+                note = f"顺路替换为 {chosen.name}"
+                if sig:
+                    note += f"（必点：{'、'.join(sig[:2])}）"
+                stops[s_idx] = old_stop.model_copy(
+                    update={"poi": chosen.model_copy(deep=True), "notes": note}
+                )
+                days[d_pos] = await _rebuild_day_legs_and_retime(
+                    day=days[d_pos],
+                    request=req,
+                    hotel_anchor=hotel,
+                    return_hub_poi=resolved_hub,
+                    map_service=map_service,
+                )
+                affected_days = [day_index]
+                summary = (
+                    f"已将 Day {day_index}「{old_stop.poi.name}」替换为顺路餐厅「{chosen.name}」"
+                )
+                changed = True
+            else:
+                summary = "当前备选池暂无其他可替换餐厅"
+
+    elif action == "insert_unscheduled":
+        if not poi_id:
+            return QuickEditOutcome(
+                itinerary=itinerary,
+                action=action,
+                summary="缺少待插入的备选景点 ID",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                changed=False,
+            )
+        target_item = next((u for u in unscheduled if u.poi.poi_id == poi_id), None)
+        if target_item is not None and days:
+            if day_index is not None and day_index in day_by_idx:
+                d_pos = day_by_idx[day_index]
+            else:
+                d_pos = min(
+                    range(len(days)),
+                    key=lambda i: sum(1 for s in days[i].stops if s.meal_slot is None),
+                )
+            chosen_day = days[d_pos]
+            existing_scenic = [s.poi for s in chosen_day.stops if s.meal_slot is None]
+            bucket = _dedup_pois([*existing_scenic, target_item.poi])
+            all_attractions = _dedup_pois(
+                [
+                    *[s.poi for d in days for s in d.stops if s.meal_slot is None],
+                    *[u.poi for u in unscheduled],
+                    *(poi_pool or []),
+                ]
+            )
+            day_contexts = _build_day_contexts(req, eff_weather)
+            ctx = day_contexts[d_pos]
+            (
+                core_pois,
+                dist_m,
+                dur_m,
+                index_map,
+                leg_source,
+                _is_estimated,
+            ) = await _build_core_matrix(
+                bucket, hotel, resolved_hub, map_service, req.transport_mode
+            )
+            route_proxy = _OfflineMatrixRouteProxy(
+                core_pois=core_pois,
+                dist_matrix=dist_m,
+                dur_matrix=dur_m,
+                index_map=index_map,
+                leg_source=leg_source,
+            )
+            distance_fn = _make_distance_fn(dist_m, dur_m, index_map, req.transport_mode)
+            must_ids = _resolve_must_visit_ids(all_attractions, req.must_visit)
+            used_other_rest = {
+                s.poi.poi_id
+                for idx_i, d in enumerate(days)
+                if idx_i != d_pos
+                for s in d.stops
+                if s.meal_slot is not None
+            }
+            rebuilt_day, dropped_day, _warns, _core_t = await _build_single_day_plan(
+                request=req,
+                day_ctx=ctx,
+                bucket=bucket,
+                distance_fn=distance_fn,
+                leg_source=leg_source,
+                must_visit_ids=must_ids,
+                hotel_anchor=hotel,
+                return_hub_poi=resolved_hub,
+                candidate_restaurants=all_rest_pool,
+                used_restaurant_ids=used_other_rest,
+                map_service=route_proxy,  # type: ignore[arg-type]
+            )
+            rebuilt_ids = {s.poi.poi_id for s in rebuilt_day.stops if s.meal_slot is None}
+            if target_item.poi.poi_id in rebuilt_ids:
+                days[d_pos] = rebuilt_day
+                unscheduled = [u for u in unscheduled if u.poi.poi_id != target_item.poi.poi_id]
+                for dp in dropped_day:
+                    if dp.poi_id not in rebuilt_ids and all(
+                        u.poi.poi_id != dp.poi_id for u in unscheduled
+                    ):
+                        reason, detail = _classify_tsptw_dropped(dp, day_contexts, req)
+                        unscheduled.append(
+                            UnscheduledPOI(poi=dp, reason=reason, reason_detail=detail)
+                        )
+                affected_days = [chosen_day.day_index]
+                summary = f"已将备选景点「{target_item.poi.name}」加入 Day {chosen_day.day_index}"
+                changed = True
+            else:
+                summary = (
+                    f"Day {chosen_day.day_index} 时间窗或闭馆日冲突，"
+                    f"无法插入「{target_item.poi.name}」"
+                )
+
+    if not changed:
+        return QuickEditOutcome(
+            itinerary=itinerary,
+            action=action,
+            summary=summary,
+            affected_days=[],
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            changed=False,
+        )
+
+    violations = evaluate_itinerary(req, days, eff_weather, hotel_anchor=hotel)
+    orig_scheduled_ids = {
+        s.poi.poi_id for d in itinerary.days for s in d.stops if s.meal_slot is None
+    }
+    scheduled_attractions = _dedup_pois(
+        [s.poi for d in days for s in d.stops if s.meal_slot is None]
+    )
+    scheduled_ids = {p.poi_id for p in scheduled_attractions}
+
+    # 构建纯内存零外部 API 的景点+锚点矩阵，严格按不含午晚餐口径重算核心通勤与基线
+    metric_entities: list[GroundedPOI] = list(scheduled_attractions)
+    if hotel is not None and all(e.poi_id != hotel.poi_id for e in metric_entities):
+        metric_entities.append(hotel)
+    if resolved_hub is not None and all(e.poi_id != resolved_hub.poi_id for e in metric_entities):
+        metric_entities.append(resolved_hub)
+    m_size = len(metric_entities)
+    m_dist = [[0] * m_size for _ in range(m_size)]
+    m_dur = [[0] * m_size for _ in range(m_size)]
+    m_index = {ent.poi_id: idx for idx, ent in enumerate(metric_entities)}
+    for i in range(m_size):
+        for j in range(m_size):
+            if i == j:
+                continue
+            leg_dist, leg_dur = _estimate_leg(
+                metric_entities[i].location,
+                metric_entities[j].location,
+                req.transport_mode,
+            )
+            m_dist[i][j] = leg_dist
+            m_dur[i][j] = leg_dur
+    metric_distance_fn = _make_distance_fn(m_dist, m_dur, m_index, req.transport_mode)
+    core_transit_total = sum(
+        _compute_core_chain_transit_min(
+            day=d,
+            hotel_anchor=hotel,
+            end_anchor=_day_end_anchor(req, d.day_index, hotel, resolved_hub),
+            distance_fn=metric_distance_fn,
+        )
+        for d in days
+    )
+
+    attraction_set_changed = (
+        action in ("remove_stop", "insert_unscheduled") or scheduled_ids != orig_scheduled_ids
+    )
+    if attraction_set_changed and scheduled_attractions:
+        recall_source = (
+            recall_order_pois if recall_order_pois is not None else scheduled_attractions
+        )
+        recall_ordered_scheduled = _dedup_pois(
+            [
+                *[p for p in recall_source if p.poi_id in scheduled_ids],
+                *scheduled_attractions,
+            ]
+        )
+        eff_baselines = compute_baselines(
+            request=req,
+            pois=recall_ordered_scheduled,
+            dist_matrix=m_dist,
+            dur_matrix=m_dur,
+            index_map=m_index,
+            hotel_anchor=hotel,
+            weather=eff_weather,
+        )
+    elif attraction_set_changed:
+        eff_baselines = []
+    else:
+        eff_baselines = list(itinerary.metrics.baselines)
+
+    eff_grounded_count = max(len(scheduled_attractions), itinerary.metrics.grounded_count)
+    eff_total_candidates = max(
+        total_candidates or itinerary.metrics.total_candidates,
+        eff_grounded_count,
+    )
+    metrics = _compute_metrics(
+        days=days,
+        violations=violations,
+        baselines=eff_baselines,
+        grounded_count=eff_grounded_count,
+        total_candidates=eff_total_candidates,
+        attraction_transit_min=core_transit_total,
+        request=req,
+        hotel_anchor=hotel,
+    )
+    updated_variants = [
+        _summarize_pace_variant(v.pace, days, len(unscheduled), is_current=True)
+        if v.pace == req.pace
+        else v.model_copy(update={"is_current": False})
+        for v in itinerary.pace_variants
+    ]
+    updated_itinerary = itinerary.model_copy(
+        update={
+            "request": req,
+            "days": days,
+            "unscheduled_pois": unscheduled,
+            "violations": violations,
+            "metrics": metrics,
+            "pace_variants": updated_variants,
+        }
+    )
+    return QuickEditOutcome(
+        itinerary=updated_itinerary,
+        action=action,
+        summary=summary,
+        affected_days=affected_days,
+        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        changed=True,
     )

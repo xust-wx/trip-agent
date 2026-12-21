@@ -2,6 +2,10 @@ import type {
   CancelRunResponse,
   DeleteTripResponse,
   HealthResponse,
+  QuickEditRequest,
+  QuickEditResponse,
+  RefreshSummaryResponse,
+  RestoreItineraryResponse,
   RunEventsResponse,
   TripDetailResponse,
   TripListResponse,
@@ -206,6 +210,38 @@ export async function updateTripOrigin(
     method: 'POST',
     body: JSON.stringify(payload),
   })
+}
+
+export async function quickEditTrip(
+  threadId: string,
+  payload: QuickEditRequest,
+): Promise<QuickEditResponse> {
+  return apiJson<QuickEditResponse>(
+    `/api/v1/trips/${encodeURIComponent(threadId)}/quick-edit`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export async function restoreTripItinerary(threadId: string): Promise<RestoreItineraryResponse> {
+  return apiJson<RestoreItineraryResponse>(
+    `/api/v1/trips/${encodeURIComponent(threadId)}/restore`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  )
+}
+
+export async function refreshTripSummary(threadId: string): Promise<RefreshSummaryResponse> {
+  return apiJson<RefreshSummaryResponse>(
+    `/api/v1/trips/${encodeURIComponent(threadId)}/refresh-summary`,
+    {
+      method: 'POST',
+    },
+  )
 }
 
 export async function getTripTraces(threadId: string): Promise<TripTracesResponse> {

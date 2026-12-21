@@ -45,6 +45,8 @@ async def chat_stream(
     container: ContainerDep,
 ) -> StreamingResponse:
     """在建流前完成鉴权、归属校验与原子抢锁，随后返回实时规划 SSE 流。"""
+    if container.quota_guard is not None:
+        container.quota_guard.check_allowed()
     prepared, stream = await container.run_manager.start_chat_stream(
         user_id=user_id,
         message=body.message,
@@ -65,6 +67,8 @@ async def resume_stream(
     container: ContainerDep,
 ) -> StreamingResponse:
     """在建流前校验 HITL 挂起态与原子抢锁，随后恢复后台任务并返回 SSE 流。"""
+    if container.quota_guard is not None:
+        container.quota_guard.check_allowed()
     prepared, stream = await container.run_manager.start_resume_stream(
         user_id=user_id,
         thread_id=thread_id,

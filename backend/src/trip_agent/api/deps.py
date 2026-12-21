@@ -7,6 +7,7 @@ from fastapi import Depends, Header, Request
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from trip_agent.agent import TripSessionRunner
+from trip_agent.api.rate_limit import DailyQuotaGuard, SlidingWindowRateLimiter
 from trip_agent.api.run_manager import RunManager
 from trip_agent.core import Settings
 from trip_agent.storage import AppDatabase
@@ -26,6 +27,8 @@ class AppContainer:
     runner: TripSessionRunner
     run_manager: RunManager
     recovered_stale_runs: int = 0
+    rate_limiter: SlidingWindowRateLimiter | None = None
+    quota_guard: DailyQuotaGuard | None = None
 
 
 async def require_user_id(

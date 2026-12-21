@@ -31,7 +31,15 @@ interface AMapInfoWindowLike {
 interface AMapMapLike {
   add: (overlays: unknown[]) => void
   remove: (overlays: unknown[]) => void
-  setFitView?: (overlays: unknown[], immediately?: boolean, avoid?: number[]) => void
+  setFitView?: (
+    overlays: unknown[],
+    immediately?: boolean,
+    avoid?: number[],
+    maxZoom?: number,
+  ) => void
+  getZoom?: () => number
+  setZoom?: (zoom: number) => void
+  setCenter?: (pos: [number, number]) => void
   resize?: () => void
   zoomIn?: () => void
   zoomOut?: () => void
@@ -640,10 +648,67 @@ function handleSelectPoi(poiId: string, dayIndex: number): void {
   emit('select-poi', poiId, dayIndex)
 }
 
+function fitAMapOverlays(
+  overlays: unknown[],
+  immediate = false,
+  leftInset = props.leftInsetPx,
+  bottomInset = props.bottomInsetPx,
+): void {
+  const map = amapInstanceRef.value
+  if (!map || overlays.length === 0) return
+
+  const rect = amapContainerRef.value?.getBoundingClientRect()
+  const containerW = rect && rect.width > 0 ? rect.width : typeof window !== 'undefined' ? window.innerWidth : 1280
+  const containerH = rect && rect.height > 0 ? rect.height : typeof window !== 'undefined' ? window.innerHeight : 720
+
+  const safeTop = Math.min(64, Math.round(containerH * 0.12))
+  const safeRight = Math.min(48, Math.round(containerW * 0.15))
+  const safeLeft = leftInset > 0 ? Math.min(Math.round(leftInset + 24), Math.round(containerW * 0.45)) : Math.min(24, Math.round(containerW * 0.08))
+  const safeBottom = Math.min(Math.max(48, Math.round(bottomInset)), Math.round(containerH * 0.55))
+
+  map.setFitView?.(overlays, immediate, [safeTop, safeRight, safeBottom, safeLeft], 16)
+
+  const pts: GeoPoint[] = []
+  if (props.itinerary) {
+    for (const day of visibleDays.value) {
+      for (const stop of day.stops) {
+        if (isValidGeoPoint(stop.poi.location)) pts.push(stop.poi.location)
+      }
+    }
+    if (isValidGeoPoint(props.itinerary.hotel_anchor?.location)) {
+      pts.push(props.itinerary.hotel_anchor.location)
+    }
+  } else {
+    for (const p of props.candidatePois) {
+      if (isValidGeoPoint(p.location)) pts.push(p.location)
+    }
+    for (const h of props.candidateHotels) {
+      if (isValidGeoPoint(h.location)) pts.push(h.location)
+    }
+  }
+  if (pts.length > 0 && typeof map.getZoom === 'function') {
+    const lngs = pts.map((p) => p.lng)
+    const lats = pts.map((p) => p.lat)
+    const minLng = Math.min(...lngs)
+    const maxLng = Math.max(...lngs)
+    const minLat = Math.min(...lats)
+    const maxLat = Math.max(...lats)
+    const isSameCitySpan = maxLng - minLng < 1.5 && maxLat - minLat < 1.5
+    const currentZoom = map.getZoom()
+    if (typeof currentZoom === 'number' && Number.isFinite(currentZoom)) {
+      if (currentZoom > 16) {
+        map.setZoom?.(16)
+      } else if (isSameCitySpan && currentZoom < 10) {
+        map.setZoom?.(11)
+        map.setCenter?.([(minLng + maxLng) / 2, (minLat + maxLat) / 2])
+      }
+    }
+  }
+}
+
 function handleFitAll(): void {
   if (mapMode.value === 'amap' && amapInstanceRef.value && amapOverlaysRef.value.length > 0) {
-    const avoid = [80, 80, Math.max(80, props.bottomInsetPx), Math.max(80, props.leftInsetPx + 40)]
-    amapInstanceRef.value.setFitView?.(amapOverlaysRef.value, false, avoid)
+    fitAMapOverlays(amapOverlaysRef.value, false)
     return
   }
   svgZoom.value = 1
@@ -1126,8 +1191,7 @@ function renderAMapOverlays(): void {
     if (overlays.length > 0) {
       map.add(overlays)
       amapOverlaysRef.value = overlays
-      const avoid = [80, 80, Math.max(80, props.bottomInsetPx), Math.max(80, props.leftInsetPx + 40)]
-      map.setFitView?.(overlays, false, avoid)
+      fitAMapOverlays(overlays, false)
     }
 
     if (props.selectedPoiId) {
@@ -1221,11 +1285,42 @@ watch(
   { deep: true },
 )
 
+function findGeoPointByPoiId(poiId: string | null): GeoPoint | null {
+  if (!poiId) return null
+  if (props.itinerary) {
+    if (props.itinerary.hotel_anchor?.poi_id === poiId && isValidGeoPoint(props.itinerary.hotel_anchor.location)) {
+      return props.itinerary.hotel_anchor.location
+    }
+    for (const day of props.itinerary.days) {
+      for (const stop of day.stops) {
+        if (stop.poi.poi_id === poiId && isValidGeoPoint(stop.poi.location)) {
+          return stop.poi.location
+        }
+      }
+    }
+  }
+  for (const poi of props.candidatePois) {
+    if (poi.poi_id === poiId && isValidGeoPoint(poi.location)) {
+      return poi.location
+    }
+  }
+  for (const hotel of props.candidateHotels) {
+    if (hotel.poi_id === poiId && isValidGeoPoint(hotel.location)) {
+      return hotel.location
+    }
+  }
+  return null
+}
+
 watch(
   () => props.selectedPoiId,
   (nextPoiId) => {
     if (mapMode.value === 'amap' && amapInstanceRef.value) {
       syncAMapSelectionVisuals(nextPoiId)
+      const pt = findGeoPointByPoiId(nextPoiId)
+      if (pt) {
+        amapInstanceRef.value.setCenter?.([pt.lng, pt.lat])
+      }
     }
   },
 )
@@ -1241,8 +1336,8 @@ watch(
       debouncedLeftInset.value = nextLeft
       debouncedBottomInset.value = nextBottom
       if (mapMode.value === 'amap' && amapInstanceRef.value && amapOverlaysRef.value.length > 0) {
-        const avoid = [80, 80, Math.max(80, nextBottom), Math.max(80, nextLeft + 40)]
-        amapInstanceRef.value.setFitView?.(amapOverlaysRef.value, false, avoid)
+        amapInstanceRef.value.resize?.()
+        fitAMapOverlays(amapOverlaysRef.value, false, nextLeft, nextBottom)
       }
     }, 220)
   },
@@ -1696,7 +1791,7 @@ onBeforeUnmount(() => {
 
       <!-- 图例卡片 -->
       <footer
-        class="paper-shadow pointer-events-auto flex flex-col items-end gap-1.5 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)]/95 px-3 py-2 text-xs text-[var(--color-ink-700)]"
+        class="paper-shadow pointer-events-auto flex max-w-[276px] flex-col items-end gap-1.5 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-50)]/95 px-3 py-2 text-xs text-[var(--color-ink-700)]"
       >
         <div class="flex flex-wrap items-center justify-end gap-3">
           <span class="inline-flex items-center gap-1">

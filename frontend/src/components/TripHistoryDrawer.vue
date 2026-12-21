@@ -162,6 +162,16 @@ function confirmDelete(threadId: string): void {
                   {{ trip.title }}
                 </p>
 
+                <p
+                  v-if="trip.start_date || trip.days"
+                  data-testid="history-trip-meta"
+                  class="font-mono-id tabular-nums mt-0.5 text-[11px] text-[var(--color-ink-500)]"
+                >
+                  <span v-if="trip.start_date">{{ trip.start_date }} 出发</span>
+                  <span v-if="trip.start_date && trip.days"> · </span>
+                  <span v-if="trip.days">{{ trip.days }} 天</span>
+                </p>
+
                 <div class="mt-2.5 flex flex-wrap items-center gap-2">
                   <Stamp
                     :text="STATUS_STAMP[trip.status]?.label ?? trip.status"

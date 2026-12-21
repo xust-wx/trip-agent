@@ -1024,4 +1024,59 @@ describe('Hitl2Card ctrip rating & chain hotel priority', () => {
     expect(wrapper.text()).toContain('携程参考')
     expect(wrapper.text()).not.toContain('高德核验')
   })
+
+  it('test_hitl2_renders_indoor_rain_priority_and_closed_weekday_badges', () => {
+    const payload: HITL2Payload = {
+      pois: [
+        {
+          poi_id: 'P_MUSEUM',
+          name: '浙江省博物馆',
+          city: '杭州',
+          address: '孤山路25号',
+          location: { lng: 120.141, lat: 30.252 },
+          category: 'museum',
+          rating: 4.9,
+          open_window: { open_minute: 540, close_minute: 1020 },
+          closed_weekdays: [0],
+          suggested_duration_min: 120,
+          estimated_cost_cny: 0,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 5,
+          indoor: true,
+          source: 'mock',
+          raw_metadata: {},
+        },
+        {
+          poi_id: 'P_LAKE',
+          name: '西湖风景名胜区',
+          city: '杭州',
+          address: '龙井路1号',
+          location: { lng: 120.15, lat: 30.25 },
+          category: 'scenic',
+          rating: 4.9,
+          open_window: { open_minute: 0, close_minute: 1440 },
+          closed_weekdays: [],
+          suggested_duration_min: 120,
+          estimated_cost_cny: 0,
+          price_source: 'amap_verified',
+          price_confidence: 'high',
+          priority: 5,
+          indoor: false,
+          source: 'mock',
+          raw_metadata: {},
+        },
+      ],
+      hotels: [],
+      default_hotel_id: null,
+      dietary_options: [],
+      validation_errors: [],
+      has_rainy_days: true,
+    }
+
+    const wrapper = mount(Hitl2Card, { props: { payload } })
+    expect(wrapper.get('[data-testid="poi-indoor-rain-badge"]').text()).toBe('室内·雨天优先')
+    expect(wrapper.get('[data-testid="poi-closed-badge"]').text()).toBe('周一闭馆')
+    expect(wrapper.text()).toContain('室外')
+  })
 })

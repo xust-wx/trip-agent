@@ -663,4 +663,75 @@ describe('amapLoader & ItineraryMap', () => {
       vi.useRealTimers()
     }
   })
+
+  it('clamps setFitView padding and zooms in for narrow mobile viewport', async () => {
+    const mockSetFitView = vi.fn()
+    const mockSetZoom = vi.fn()
+    const mockSetCenter = vi.fn()
+    const mapInstance = {
+      add: vi.fn(),
+      remove: vi.fn(),
+      setFitView: mockSetFitView,
+      getZoom: vi.fn(() => 6),
+      setZoom: mockSetZoom,
+      setCenter: mockSetCenter,
+      resize: vi.fn(),
+      destroy: vi.fn(),
+    }
+    const origAppend = document.head.appendChild.bind(document.head)
+    vi.spyOn(document.head, 'appendChild').mockImplementation((node: Node) => {
+      const ret = origAppend(node)
+      if (node instanceof HTMLScriptElement) {
+        ;(window as unknown as Record<string, unknown>).AMap = {
+          Map: vi.fn(function () {
+            return mapInstance
+          }),
+          Polyline: vi.fn(function () {
+            return { setzIndex: vi.fn() }
+          }),
+          Marker: vi.fn(function () {
+            return { on: vi.fn(), setzIndex: vi.fn() }
+          }),
+          InfoWindow: vi.fn(function () {
+            return { setContent: vi.fn(), open: vi.fn(), close: vi.fn() }
+          }),
+        }
+        node.onload?.(new Event('load'))
+      }
+      return ret
+    })
+
+    const prevW = window.innerWidth
+    const prevH = window.innerHeight
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+
+    try {
+      const wrapper = mount(ItineraryMap, {
+        props: {
+          itinerary: makeSampleItinerary(),
+          selectedDayIndex: 0,
+          selectedPoiId: null,
+          amapJsKey: 'live-amap-key-mobile',
+          amapSecurityJsCode: 'live-sec-mobile',
+          leftInsetPx: 460,
+          bottomInsetPx: 600,
+        },
+      })
+      await flushPromises()
+      expect(mockSetFitView).toHaveBeenCalled()
+      const avoid = mockSetFitView.mock.calls[0][2] as number[]
+      expect(avoid[3]).toBeLessThanOrEqual(Math.round(390 * 0.45))
+      expect(avoid[2]).toBeLessThanOrEqual(Math.round(844 * 0.55))
+      expect(mockSetZoom).toHaveBeenCalledWith(11)
+      expect(mockSetCenter).toHaveBeenCalled()
+      mockSetCenter.mockClear()
+      await wrapper.setProps({ selectedPoiId: 'poi-d2-1' })
+      expect(mockSetCenter).toHaveBeenCalledWith([120.1014, 30.2408])
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevW })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevH })
+    }
+  })
 })

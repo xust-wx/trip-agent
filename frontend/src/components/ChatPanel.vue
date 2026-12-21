@@ -32,12 +32,14 @@ const props = withDefaults(
     isStreaming: boolean
     isCancelling?: boolean
     hasItinerary?: boolean
+    latestSummaryMarkdown?: string | null
     hitl1ConfirmedSummary?: string | null
     hitl2ConfirmedSummary?: string | null
   }>(),
   {
     isCancelling: false,
     hasItinerary: false,
+    latestSummaryMarkdown: null,
     hitl1ConfirmedSummary: null,
     hitl2ConfirmedSummary: null,
   },
@@ -51,7 +53,27 @@ const emit = defineEmits<{
   (e: 'new-trip'): void
   (e: 'focus-poi', poiId: string): void
   (e: 'hitl2-selection-change', sel: HitlCandidateSelection): void
+  (e: 'view-itinerary'): void
 }>()
+
+const expandedSummaryMsgIdxs = ref<Set<number>>(new Set())
+
+function isDuplicateSummaryMessage(msg: TripMessageDTO, idx: number): boolean {
+  if (!props.hasItinerary || msg.role !== 'assistant') return false
+  if (expandedSummaryMsgIdxs.value.has(idx)) return false
+  const latest = (props.latestSummaryMarkdown || '').trim()
+  const content = (msg.content || '').trim()
+  if (!latest || !content) return false
+  if (content === latest) return true
+  return content.length > 120 && latest.length > 120 && content.slice(0, 120) === latest.slice(0, 120)
+}
+
+function toggleExpandSummaryMsg(idx: number): void {
+  const next = new Set(expandedSummaryMsgIdxs.value)
+  if (next.has(idx)) next.delete(idx)
+  else next.add(idx)
+  expandedSummaryMsgIdxs.value = next
+}
 
 const scrollContainerRef = ref<HTMLElement | null>(null)
 const autoScrollPinned = ref<boolean>(true)
@@ -215,7 +237,30 @@ watch(
           </button>
         </div>
 
-        <!-- Agent 消息：左对齐纸面直接排印 -->
+        <!-- Agent 消息：左对齐纸面直接排印（重复攻略长文自动折叠） -->
+        <div
+          v-else-if="isDuplicateSummaryMessage(msg, idx)"
+          data-testid="duplicate-summary-collapsed"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--color-paper-300)] bg-[var(--color-paper-100)] px-3.5 py-2.5 text-xs text-[var(--color-ink-700)]"
+        >
+          <span class="font-hand-journal">行程攻略已同步至「行程手账 · 随行笔录」</span>
+          <div class="flex items-center gap-2.5">
+            <button
+              type="button"
+              class="cursor-pointer font-medium text-[var(--color-vermilion-600)] hover:underline"
+              @click="emit('view-itinerary')"
+            >
+              查看行程手账
+            </button>
+            <button
+              type="button"
+              class="cursor-pointer text-[var(--color-ink-500)] hover:text-[var(--color-ink-900)] hover:underline"
+              @click="toggleExpandSummaryMsg(idx)"
+            >
+              展开原文
+            </button>
+          </div>
+        </div>
         <div v-else class="mr-auto w-full text-[var(--color-ink-900)]">
           <SafeMarkdown :content="msg.content" />
         </div>

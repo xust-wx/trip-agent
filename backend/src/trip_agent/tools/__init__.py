@@ -1,4 +1,9 @@
-from trip_agent.tools.date_parser import ParsedDateRange, parse_date_expression, shanghai_today
+from trip_agent.tools.date_parser import (
+    ParsedDateRange,
+    override_shanghai_today,
+    parse_date_expression,
+    shanghai_today,
+)
 from trip_agent.tools.search import (
     BochaSearchProvider,
     DuckDuckGoSearchProvider,
@@ -38,6 +43,7 @@ __all__ = [
     "WeatherProvider",
     "WeatherService",
     "format_search_results_for_prompt",
+    "override_shanghai_today",
     "parse_date_expression",
     "rank_date_windows",
     "score_weather_day",
