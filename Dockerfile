@@ -1,4 +1,4 @@
-FROM node:20-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-builder
 
 WORKDIR /frontend
 
@@ -14,9 +14,11 @@ ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
 COPY frontend/package.json frontend/package-lock.json ./
 
 RUN if [ -n "$NPM_REGISTRY" ]; then \
-        npm config set registry "$NPM_REGISTRY"; \
-    fi \
-    && npm ci
+        (npm config set registry "$NPM_REGISTRY" && npm ci) \
+        || (npm config set registry https://registry.npmjs.org && npm ci); \
+    else \
+        npm ci; \
+    fi
 
 COPY frontend/ ./
 
@@ -24,7 +26,7 @@ RUN npm run build
 
 FROM python:3.11-slim
 
-ARG PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
+ARG PIP_INDEX_URL="https://mirrors.aliyun.com/pypi/simple"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -42,7 +44,8 @@ COPY backend/pyproject.toml ./
 COPY backend/src ./src
 
 RUN if [ -n "$PIP_INDEX_URL" ]; then \
-        pip install --no-cache-dir -i "$PIP_INDEX_URL" .; \
+        pip install --no-cache-dir -i "$PIP_INDEX_URL" --extra-index-url https://pypi.org/simple . \
+        || pip install --no-cache-dir --index-url https://pypi.org/simple .; \
     else \
         pip install --no-cache-dir .; \
     fi \
