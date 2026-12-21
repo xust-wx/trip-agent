@@ -1318,6 +1318,7 @@ async def synthesizer(state: TripGraphState, deps: GraphDependencies) -> dict[st
                 "violations": preserved_itinerary.violations,
                 "general_reply": noop_notice,
                 "replan_noop_notice": "",
+                "itinerary_updated_this_turn": False,
             }
         scheduled_rest_ids = {
             s.poi.poi_id
@@ -1386,4 +1387,5 @@ async def synthesizer(state: TripGraphState, deps: GraphDependencies) -> dict[st
             "violations": updated_itinerary.violations,
             "summary_markdown": summary_text,
             "general_reply": summary_text,
+            "itinerary_updated_this_turn": True,
         }

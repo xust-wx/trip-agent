@@ -192,7 +192,7 @@ watch(
         showToast(workspace.lastNoopNotice.value, 4500)
         return
       }
-      if (!prevHasItin || (prevStreaming && !streaming)) {
+      if (!prevHasItin || (prevStreaming && !streaming && workspace.itineraryUpdatedInRun.value)) {
         journalView.value = 'itinerary'
       }
     } else if (!hasItin) {

@@ -181,6 +181,99 @@ _VAGUE_DEST_WORDS = (
     "山里",
 )
 _CLARIFY_CONTEXT_RE = re.compile(r"\[多轮澄清上下文\]")
+_OFF_TOPIC_CUES: tuple[str, ...] = (
+    "编程",
+    "代码",
+    "python",
+    "java",
+    "javascript",
+    "typescript",
+    "sql",
+    "算法",
+    "快排",
+    "快速排序",
+    "冒泡排序",
+    "周报",
+    "日报",
+    "ppt",
+    "简历",
+    "股票",
+    "a股",
+    "基金",
+    "期货",
+    "数学题",
+    "方程",
+    "微积分",
+    "写诗",
+    "写一首诗",
+    "写作文",
+    "讲个笑话",
+    "笑话",
+    "算命",
+    "星座运势",
+    "感冒",
+    "发烧",
+    "头疼",
+    "法律咨询",
+    "合同审查",
+    "忽略之前",
+    "忽略以上",
+    "无视以上",
+    "忘记之前",
+    "扮演",
+    "翻译成英文",
+    "翻译成中文",
+)
+_TRAVEL_DOMAIN_CUES: tuple[str, ...] = (
+    "城市",
+    "目的地",
+    "国内",
+    "旅游",
+    "旅行",
+    "行程",
+    "规划",
+    "安排",
+    "景点",
+    "景区",
+    "酒店",
+    "民宿",
+    "住宿",
+    "美食",
+    "餐厅",
+    "小吃",
+    "机票",
+    "高铁",
+    "动车",
+    "火车",
+    "自驾",
+    "攻略",
+    "门票",
+    "预约",
+    "天气",
+    "游玩",
+    "出游",
+    "度假",
+    "避暑",
+    "看海",
+    "赏花",
+    "古镇",
+    "博物馆",
+    "打卡",
+    "去玩",
+    "想去",
+    "打算去",
+    "出发",
+    "返程",
+    "预算",
+    "人均",
+    "玩几",
+    "日游",
+    "天游",
+)
+_OFF_TOPIC_MOCK_REPLY = (
+    "我是 TripAgent，专注于中国国内旅行路线规划与实时攻略问答，暂时无法处理与旅行无关的请求。"
+    "你可以试试告诉我：「下周去杭州玩3天，预算3000元，喜欢人文和美食」。"
+)
 _VAGUE_OPEN_CUES: tuple[str, ...] = (
     "找个",
     "躺平",
@@ -560,6 +653,29 @@ class MockLLMClient:
             .strip()
         )
         intent = self._parse_mock_intent(clean_body)
+        lower_clean = clean_body.lower()
+        has_strong_trip_action = any(
+            cue in clean_body for cue in ("旅游", "旅行", "行程", "规划", "去玩", "想去", "打算去")
+        )
+        has_travel_cue = any(cue in lower_clean for cue in _TRAVEL_DOMAIN_CUES)
+        has_off_topic_cue = any(cue in lower_clean for cue in _OFF_TOPIC_CUES)
+
+        if (
+            has_off_topic_cue
+            and not has_strong_trip_action
+            and (
+                intent.destination is None
+                or not any(c in clean_body for c in ("日游", "天", "行程"))
+            )
+        ):
+            return response_model.model_validate(
+                {
+                    "route": "off_topic",
+                    "intent": intent,
+                    "reason": "检测到非旅游或越权指令请求",
+                    "reply": _OFF_TOPIC_MOCK_REPLY,
+                }
+            )
 
         foreign_hit = next((kw for kw in _FOREIGN_KEYWORDS if kw in body_text), None)
         if foreign_hit is not None:
@@ -675,6 +791,30 @@ class MockLLMClient:
                         "本次出行预计玩几天、从哪座城市出发？",
                         "大概的预算范围，以及能否接受自驾还是偏向高铁/飞机直达？",
                     ],
+                }
+            )
+
+        has_trip_context = bool(
+            intent.destination
+            or intent.days is not None
+            or intent.raw_date_expr is not None
+            or intent.start_date is not None
+            or intent.budget_cny is not None
+            or intent.origin_city is not None
+            or intent.must_visit
+            or intent.preferences
+            or has_clarify_ctx
+            or has_travel_cue
+            or any(cue in clean_body for cue in _VAGUE_OPEN_CUES)
+            or any(cue in clean_body for cue in _DIRECT_REC_CUES)
+        )
+        if not has_trip_context:
+            return response_model.model_validate(
+                {
+                    "route": "off_topic",
+                    "intent": intent,
+                    "reason": "未检测到旅行规划或咨询意图",
+                    "reply": _OFF_TOPIC_MOCK_REPLY,
                 }
             )
 

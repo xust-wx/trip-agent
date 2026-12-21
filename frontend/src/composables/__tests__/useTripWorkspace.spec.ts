@@ -1525,4 +1525,68 @@ describe('useTripWorkspace composable', () => {
     await ws.undoLastEdit()
     expect(ws.summaryStale.value).toBe(true)
   })
+
+  it('test_itinerary_updated_in_run_stays_false_for_qa_and_off_topic_replies', () => {
+    const ws = useTripWorkspace({ retryBaseDelayMs: 0 })
+    const tracePayload = {
+      run_id: 'r-qa',
+      thread_id: 't-1',
+      total_elapsed_ms: 80,
+      llm_calls: 1,
+      prompt_tokens: 10,
+      completion_tokens: 20,
+      total_tokens: 30,
+      worker_wall_ms: 0,
+      worker_sum_ms: 0,
+      parallel_speedup: 1,
+      cache_hits_delta: 0,
+      cache_misses_delta: 0,
+      cache_hit_rate: 0,
+      map_api_calls: 0,
+      repair_rounds: 0,
+      data_sources: {},
+      spans: [],
+    }
+
+    ws._handleSseEvent({
+      type: 'run_started',
+      seq: 1,
+      run_id: 'r-qa',
+      thread_id: 't-1',
+      parent_thread_id: null,
+    })
+    ws._handleSseEvent({
+      type: 'token_delta',
+      seq: 2,
+      run_id: 'r-qa',
+      thread_id: 't-1',
+      delta: '暂时无法处理非旅游请求',
+    })
+    ws._handleSseEvent({
+      type: 'trace_completed',
+      seq: 3,
+      run_id: 'r-qa',
+      thread_id: 't-1',
+      status: 'completed',
+      trace: tracePayload,
+    })
+    expect(ws.itineraryUpdatedInRun.value).toBe(false)
+
+    ws._handleSseEvent({
+      type: 'run_started',
+      seq: 1,
+      run_id: 'r-itin',
+      thread_id: 't-1',
+      parent_thread_id: null,
+    })
+    ws._handleSseEvent({
+      type: 'itinerary_updated',
+      seq: 2,
+      run_id: 'r-itin',
+      thread_id: 't-1',
+      is_skeleton: false,
+      itinerary: makeItinerary('杭州', '北京'),
+    })
+    expect(ws.itineraryUpdatedInRun.value).toBe(true)
+  })
 })

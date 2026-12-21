@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { MoreHorizontal } from 'lucide-vue-next'
 import type { TripStatus, TripSummaryDTO } from '../types/api'
 import Annotation from './ui/Annotation.vue'
@@ -29,6 +29,19 @@ const emit = defineEmits<{
 
 const menuOpenId = ref<string | null>(null)
 const pendingDeleteId = ref<string | null>(null)
+
+const visibleTrips = computed<TripSummaryDTO[]>(() =>
+  props.trips.filter(
+    (trip) =>
+      !(
+        trip.status === 'completed' &&
+        !trip.has_itinerary &&
+        !trip.destination &&
+        trip.title === '新行程' &&
+        trip.thread_id !== props.activeThreadId
+      ),
+  ),
+)
 
 watch(
   () => props.open,
@@ -106,7 +119,7 @@ function confirmDelete(threadId: string): void {
       </Annotation>
 
       <!-- 静态纸条加载骨架（不使用 shimmer） -->
-      <div v-if="loading && trips.length === 0" class="space-y-3" aria-label="正在加载历史行程">
+      <div v-if="loading && visibleTrips.length === 0" class="space-y-3" aria-label="正在加载历史行程">
         <div
           v-for="n in 3"
           :key="n"
@@ -116,7 +129,7 @@ function confirmDelete(threadId: string): void {
 
       <!-- 线稿旅行箱空态 -->
       <div
-        v-else-if="trips.length === 0"
+        v-else-if="visibleTrips.length === 0"
         class="flex flex-col items-center justify-center rounded-[4px] border border-dashed border-[var(--color-paper-300)] px-5 py-12 text-center"
       >
         <svg class="mb-3 h-12 w-12 text-[var(--color-ink-500)]" viewBox="0 0 48 48" fill="none" aria-hidden="true">
@@ -132,7 +145,7 @@ function confirmDelete(threadId: string): void {
 
       <!-- 旧车票/票根列表 -->
       <ul v-else class="space-y-3">
-        <li v-for="trip in trips" :key="trip.thread_id">
+        <li v-for="trip in visibleTrips" :key="trip.thread_id">
           <div
             data-testid="history-trip-item"
             class="journal-transition rounded-[4px] border p-3.5"

@@ -41,6 +41,7 @@ RouteType = Literal[
     "general_qa",
     "unsupported_region",
     "clarify",
+    "off_topic",
 ]
 
 
@@ -243,6 +244,7 @@ class TripGraphState(TypedDict, total=False):
     conflict_decision: ConflictResumeInput | None
     conflict_mediation_done: bool
     replan_noop_notice: str
+    itinerary_updated_this_turn: bool
     summary_markdown: str
     error_message: str | None
 

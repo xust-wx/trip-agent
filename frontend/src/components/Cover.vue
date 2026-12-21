@@ -36,7 +36,19 @@ const placeholderIdx = ref<number>(0)
 let rotateTimer: ReturnType<typeof setInterval> | null = null
 
 const activePlaceholder = computed<string>(() => PLACEHOLDERS[placeholderIdx.value])
-const recentTrips = computed<TripSummaryDTO[]>(() => props.trips.slice(0, 3))
+const recentTrips = computed<TripSummaryDTO[]>(() =>
+  props.trips
+    .filter(
+      (trip) =>
+        !(
+          trip.status === 'completed' &&
+          !trip.has_itinerary &&
+          !trip.destination &&
+          trip.title === '新行程'
+        ),
+    )
+    .slice(0, 3),
+)
 
 function handleSubmit(): void {
   const clean = draft.value.trim()

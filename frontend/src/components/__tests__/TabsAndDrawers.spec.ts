@@ -1336,4 +1336,45 @@ describe('App workbench integration', () => {
     expect(html).not.toContain('**西湖断桥**')
     expect(html).not.toContain('<script>')
   })
+
+  it('test_history_drawer_hides_empty_off_topic_chat_shells', () => {
+    const wrapper = mount(TripHistoryDrawer, {
+      props: {
+        open: true,
+        trips: [
+          {
+            thread_id: 't-shell',
+            parent_thread_id: null,
+            title: '新行程',
+            destination: null,
+            status: 'completed',
+            active_run_id: null,
+            has_itinerary: false,
+            created_at: 1700000000,
+            updated_at: 1700000100,
+          },
+          {
+            thread_id: 't-real',
+            parent_thread_id: null,
+            title: '杭州之旅',
+            destination: '杭州',
+            start_date: '2026-12-22',
+            days: 3,
+            status: 'completed',
+            active_run_id: null,
+            has_itinerary: true,
+            created_at: 1700000000,
+            updated_at: 1700000200,
+          },
+        ],
+        activeThreadId: 't-real',
+        loading: false,
+      },
+    })
+
+    const items = wrapper.findAll('[data-testid="history-trip-item"]')
+    expect(items).toHaveLength(1)
+    expect(items[0].text()).toContain('杭州')
+    expect(wrapper.text()).not.toContain('新行程')
+  })
 })

@@ -423,7 +423,12 @@ class RunManager:
                     map_calls=int(getattr(result.trace, "map_api_calls", 0) or 0),
                 )
 
-        if result is not None and result.status == "completed" and result.itinerary is not None:
+        if (
+            result is not None
+            and result.status == "completed"
+            and result.itinerary is not None
+            and getattr(result, "itinerary_changed", True)
+        ):
             self._schedule_memory_task(user_id=user_id, result=result)
 
     async def _finalize_cancelled_execution(

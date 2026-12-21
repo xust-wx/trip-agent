@@ -127,6 +127,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
   const quickEditPending = ref<boolean>(false)
   const summaryRefreshing = ref<boolean>(false)
   const lastNoopNotice = ref<string | null>(null)
+  const itineraryUpdatedInRun = ref<boolean>(false)
 
   const canUndo = computed<boolean>(() => undoStack.value.length > 0)
 
@@ -266,6 +267,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
       if (isNewRun) {
         pendingInterrupt.value = null
         streamError.value = null
+        itineraryUpdatedInRun.value = false
         if (isThreadSwitch) {
           // restart_trip 切换到新子线程时清空旧城市消息残影，仅保留触发重开的当前用户消息
           const lastMsg = messages.value[messages.value.length - 1]
@@ -333,6 +335,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
           itinerary.value = ev.itinerary
           break
         }
+        itineraryUpdatedInRun.value = true
         const prevItin = itinerary.value
         if (
           prevItin &&
@@ -687,6 +690,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     latestDiff.value = null
     summaryStale.value = false
     lastNoopNotice.value = null
+    itineraryUpdatedInRun.value = false
   }
 
   async function startNewTripSession(): Promise<void> {
@@ -780,6 +784,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     const previousMessages = [...messages.value]
     streamError.value = null
     lastNoopNotice.value = null
+    itineraryUpdatedInRun.value = false
     nodeUpdates.value = []
     streamingText.value = ''
     latestTrace.value = null
@@ -828,6 +833,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
 
     streamError.value = null
     lastNoopNotice.value = null
+    itineraryUpdatedInRun.value = false
     nodeUpdates.value = []
     streamingText.value = ''
     latestTrace.value = null
@@ -1108,6 +1114,7 @@ export function useTripWorkspace(options: UseTripWorkspaceOptions = {}) {
     quickEditPending,
     summaryRefreshing,
     lastNoopNotice,
+    itineraryUpdatedInRun,
     // 操作方法
     bootstrap,
     loadTrips,

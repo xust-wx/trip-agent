@@ -115,6 +115,8 @@ class SessionRunResult(BaseModel):
     thread_id: str
     parent_thread_id: str | None = None
     status: TripStatus
+    route: str | None = None
+    itinerary_changed: bool = False
     interrupt_type: Literal["hitl1", "hitl2", "conflict"] | None = None
     interrupt_payload: dict[str, Any] | None = None
     response_text: str = ""
@@ -1456,7 +1458,16 @@ class TripSessionRunner:
                         run_id=run_id,
                     )
 
-                if final_status == "completed" and itinerary is not None and run_background_memory:
+                route_val = values.get("route")
+                itinerary_changed = (
+                    bool(values.get("itinerary_updated_this_turn")) and itinerary is not None
+                )
+                if (
+                    final_status == "completed"
+                    and itinerary is not None
+                    and itinerary_changed
+                    and run_background_memory
+                ):
                     committed_msgs = list(values.get("committed_user_messages") or [])
                     try:
                         await self.run_memory_extraction(
@@ -1477,6 +1488,8 @@ class TripSessionRunner:
                     thread_id=thread_id,
                     parent_thread_id=parent_thread_id,
                     status=final_status,
+                    route=str(route_val) if route_val is not None else None,
+                    itinerary_changed=itinerary_changed,
                     interrupt_type=interrupt_type,
                     interrupt_payload=interrupt_payload,
                     response_text=response_text,
